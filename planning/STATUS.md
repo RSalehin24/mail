@@ -2,6 +2,12 @@
 
 Updated 2026-11-21 (after the UI, notification mail, OS update and cleanup work). Resume here; decisions are in [DECISIONS](DECISIONS.md) (D-001 to D-063), procedures in [RUNBOOK](RUNBOOK.md), the original plan in [PLAN](PLAN.md).
 
+## Pending work: Rust rewrite and subdomain mail (2026-12-01, D-134 to D-138)
+- Question: `no-reply@library.rsalehin24.me`. The app is single-domain by design; design in [SUBDOMAINS](SUBDOMAINS.md) (a Maddy-based design, now superseded by the Rust plan but its DNS, Cloudflare and Brevo steps still apply).
+- Owner decision: replace Maddy and the whole backend with a new Rust application; the React frontend stays and changes only for subdomain management (D-137, D-138). Plan outline in [RUST-MAIL](RUST-MAIL.md).
+- Next action: open a new session and paste the prompt in [NEW-SESSION-PROMPT](NEW-SESSION-PROMPT.md); it produces the detailed plans in `planning/rust/` and asks the open decisions (crate policy, code location, Maddy interim for subdomains, Restic).
+- Nothing built, installed or changed in production. Uncommitted docs: SUBDOMAINS.md, RUST-MAIL.md, NEW-SESSION-PROMPT.md, DECISIONS.md rows D-134 to D-138, this section.
+
 ## Current state (production, healthy)
 - One VM `rsalehin24-mail` (us-east1-c), STANDARD-tier ephemeral IP (now 35.211.40.80; the boot service `mail-admin-dns-update` fixes the `mail.rsalehin24.me` A record, proven by a real IP change). Firewall: 25, 587, 993, 443 and key-only SSH; $0.01 budget alert `zero-cost-guard`.
 - One compose project in `/opt/mail-admin`: `maddy` and `mail-admin` (image `mail-admin:stage27`, see D-118 to D-132; rollback `rollback-v27.sh` to stage26), both uid 10001 with all capabilities dropped. The dashboard runs the host operations in-process; no root helper.
