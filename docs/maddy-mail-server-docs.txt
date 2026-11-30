@@ -205,14 +205,14 @@ Step 4 - Start Maddy and the auto-renewal watcher:
 
 Step 5 - Create login credentials for each mail account:
 
-  docker exec -it maddy maddy creds create mail@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create cloud@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create library@rsalehin24.me :  r1124.S@gobi#
-  docker exec -it maddy maddy creds create reyan@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create salehin@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create dev_01@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create dev_02@rsalehin24.me : r1124.S@gobi#
-  docker exec -it maddy maddy creds create demo_user.library@rsalehin24.me : r1124.S@gobi#
+  docker exec -it maddy maddy creds create mail@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create cloud@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create library@rsalehin24.me :  <password>
+  docker exec -it maddy maddy creds create reyan@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create salehin@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create dev_01@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create dev_02@rsalehin24.me : <password>
+  docker exec -it maddy maddy creds create demo_user.library@rsalehin24.me : <password>
 
 Step 6 - Create IMAP mailboxes for each account:
 
