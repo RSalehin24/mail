@@ -2,7 +2,7 @@
 
 Self-hosted mail for `rsalehin24.me`: the Maddy mail server and the Mail Admin
 dashboard on one small VM.
-Plans and decisions: [planning/](planning/STATUS.md) (start with `STATUS.md`).
+Plans and decisions: [docs/](docs/archive/STATUS.md) (production status in `docs/archive/STATUS.md`; the rewrite plan in `docs/plan/`).
 
 The HTTPS web application never has Docker access. It runs the host operations
 in-process (the former root helper's code) against Maddy's data directory; the
@@ -68,4 +68,4 @@ sessions, mailbox management, client configuration, DNS/Maddy diagnostics, encry
 relay settings, delivery confirmation, backups and recovery. Email OTP and permanent
 deletion default to disabled. No incoming mailbox password is stored in plaintext.
 
-Before maintenance read [planning/RUNBOOK.md](planning/RUNBOOK.md).
+Before maintenance read [docs/archive/RUNBOOK.md](docs/archive/RUNBOOK.md).
