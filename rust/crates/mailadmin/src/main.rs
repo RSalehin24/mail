@@ -1,0 +1,77 @@
+//! `mailadmin`: the single mail application.
+//!
+//! Stage R0 only proves the build: the command line has `--version` and `selftest`, which
+//! exercise every approved dependency (runtime, TLS provider, SQLite) and report resource use.
+
+mod health;
+mod selftest;
+
+use std::io::Write as _;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: mailadmin --version | selftest | serve --test-mode [ADDRESS]";
+const DEFAULT_TEST_ADDRESS: &str = "127.0.0.1:0";
+
+fn main() -> ExitCode {
+    // `args_os`: a non-UTF-8 argument must end in the usage message, not a panic.
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|value| value.to_string_lossy().into_owned())
+        .collect();
+    match arguments
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--version"] => print_line(&format!("mailadmin {}", env!("CARGO_PKG_VERSION"))),
+        ["selftest"] => run_selftest(),
+        ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
+        ["serve", "--test-mode", address] => run_test_server(address),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_selftest() -> ExitCode {
+    match selftest::run() {
+        Ok(report) => print_line(&report),
+        Err(error) => {
+            eprintln!("selftest failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `println!` panics when stdout is closed or full; report that as a failure instead.
+fn print_line(line: &str) -> ExitCode {
+    match writeln!(std::io::stdout(), "{line}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn run_test_server(address: &str) -> ExitCode {
+    match serve_test_mode(address) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("test server failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve_test_mode(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let address = health::loopback_address(address)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        writeln!(std::io::stdout(), "listening on {}", listener.local_addr()?)?;
+        health::serve(listener).await;
+        Ok(())
+    })
+}

@@ -13,3 +13,4 @@ local-state/
 
 # Agent worktrees
 .claude/worktrees/
+rust/target/

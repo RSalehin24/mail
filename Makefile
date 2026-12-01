@@ -3,7 +3,7 @@ PYTHON ?= .venv/bin/python
 # Every Docker suite rebuilds and retags mail-admin:qualification; parallel runs replace each other's image.
 .NOTPARALLEL:
 
-.PHONY: fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
+.PHONY: rust-check rust-musl fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
 fixture-space:
 	$(PYTHON) tools/check_fixture_disk.py
 restic:
@@ -37,3 +37,16 @@ browser: build
 reads:
 	cd frontend && npm run test:reads
 check: lint typecheck reads unit integration
+
+# Rust application (docs/plan, stage R0): format, lints as errors, tests, supply-chain policy.
+rust-check:
+	cd rust && cargo fmt --all --check
+	cd rust && cargo clippy --workspace --all-targets --locked -- -D warnings
+	cd rust && cargo test --workspace --locked
+	cd rust && cargo deny check
+	sh rust/deploy/test-deploy.sh
+	$(PYTHON) -m ruff check rust/harness
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s rust/harness
+# Static musl release binary built in a pinned builder container (workstation only, never on the server).
+rust-musl:
+	sh rust/build/musl-build.sh
