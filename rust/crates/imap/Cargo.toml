@@ -1,0 +1,23 @@
+[package]
+name = "mailadmin-imap"
+description = "IMAP4rev1 session over the mail store (no network I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+mailadmin-core = { path = "../core", version = "0.0.1" }
+mailadmin-store = { path = "../store", version = "0.0.1" }
+imap-codec = { workspace = true }
+imap-types = { workspace = true }
+mail-parser = { workspace = true }
+time = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

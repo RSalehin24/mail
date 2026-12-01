@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/auth",
     "crates/core",
+    "crates/imap",
     "crates/mailadmin",
     "crates/net",
     "crates/smtp",
@@ -29,6 +30,10 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 thiserror = "=2.0.21"
 tempfile = "=3.27.0"
 smtp-proto = "=0.2.5"
+imap-codec = { version = "=2.0.0-alpha.10", features = ["ext_id", "ext_namespace"] }
+imap-types = { version = "=2.0.0-alpha.8", features = ["ext_id", "ext_namespace"] }
+imap-next = { version = "=0.3.4", default-features = false, features = ["ext_id", "ext_namespace"] }
+mail-parser = "=1.0.3"
 serde = { version = "=1.0.229", default-features = false, features = ["std", "derive"] }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "json"] }
