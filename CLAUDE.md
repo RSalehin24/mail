@@ -54,7 +54,7 @@ Old Python application and frontend:
 `make lint typecheck reads unit integration` (or `make check`), `make build` (needs Docker + Buildx), `make browser`. Setup: Python 3.15 `.venv` from `requirements-dev.lock`, `npm --prefix frontend ci --ignore-scripts`.
 
 ## Layout
-`rust/` the new application: `crates/` (`core`, `store`, `mailadmin`), `deploy/` (systemd unit, release and rollback scripts), `harness/` (Maddy-versus-Rust comparison), `build/`. The rest below is the old system, kept until the new one replaces it.
+`rust/` the new application: `crates/` (`core`, `store`, `mailadmin`), `deploy/` (systemd unit, musl build, release and rollback scripts), `harness/` (Maddy-versus-Rust comparison). The rest below is the old system, kept until the new one replaces it.
 `backend/` FastAPI app and API; `helper/` host-operation code the dashboard runs in-process (the only code that changes Maddy); `host/` root lifecycle tools and systemd units; `shared/` validators and Maddy config generation; `frontend/` React/MUI; `tools/` build and evidence tooling; `tests/`; `docs/` plans, status, decisions and the runbook (`docs/plan/` the rewrite plan, `docs/archive/` the old planning material).
 
 ## Working style

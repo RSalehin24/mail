@@ -49,4 +49,4 @@ rust-check:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s rust/harness
 # Static musl release binary built in a pinned builder container (workstation only, never on the server).
 rust-musl:
-	sh rust/build/musl-build.sh
+	sh rust/deploy/musl-build.sh
