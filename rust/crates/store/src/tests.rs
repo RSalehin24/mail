@@ -658,3 +658,28 @@ fn a_password_hash_belongs_to_its_account_only() {
         Err(StoreError::NotFound)
     ));
 }
+
+#[test]
+fn copies_reach_every_folder_or_none() {
+    let mut fixture = fixture();
+    let other = fixture
+        .store
+        .create_account(&address("other@rsalehin24.me"), NOW)
+        .expect("account");
+    let other_inbox = fixture.store.folder_id(other, "INBOX").expect("query");
+    let other_inbox = other_inbox.expect("inbox");
+    let inbox = fixture.inbox;
+
+    let uids = fixture
+        .store
+        .deliver_copies(&[inbox, other_inbox], message(b"both"))
+        .expect("deliver");
+    assert_eq!(uids, [Uid(1), Uid(1)]);
+
+    let failed = fixture
+        .store
+        .deliver_copies(&[inbox, FolderId(999)], message(b"neither"));
+    assert!(matches!(failed, Err(StoreError::NotFound)));
+    assert_eq!(fixture.store.messages(inbox).expect("list").len(), 1);
+    assert_eq!(files_below(&fixture.directory.path().join("mail")), 2);
+}

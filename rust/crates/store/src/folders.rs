@@ -59,6 +59,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The folder of an account with exactly this name.
+    pub fn folder_id(
+        &self,
+        account: AccountId,
+        name: &str,
+    ) -> Result<Option<FolderId>, StoreError> {
+        find(&self.connection, account, name)
+    }
+
     /// Creates an empty folder.
     pub fn create_folder(
         &mut self,

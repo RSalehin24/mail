@@ -2,7 +2,7 @@
 
 use aws_lc_rs::digest;
 use mailadmin_core::hex;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{FolderId, Store, StoreError};
 
@@ -71,14 +71,42 @@ impl Store {
         folder: FolderId,
         message: NewMessage<'_>,
     ) -> Result<Uid, StoreError> {
-        let mailbox = self.mailbox_of(folder)?;
-        let staged = self.files.stage(message.bytes)?;
-        let file = self.files.publish(&staged, &mailbox)?;
-        let recorded = self.record(folder, &file, message);
+        let uids = self.deliver_copies(&[folder], message)?;
+        uids.first().copied().ok_or(StoreError::NotFound)
+    }
+
+    /// Stores one copy of the message in each folder, durably and all or none: a sender that
+    /// retries after a failure cannot leave some recipients with two.
+    pub fn deliver_copies(
+        &mut self,
+        folders: &[FolderId],
+        message: NewMessage<'_>,
+    ) -> Result<Vec<Uid>, StoreError> {
+        let mut copies = Vec::new();
+        let recorded = self
+            .publish_copies(folders, message.bytes, &mut copies)
+            .and_then(|()| self.record(&copies, message));
         if recorded.is_err() {
-            self.discard(&file);
+            for (_, file) in &copies {
+                self.discard(file);
+            }
         }
         recorded
+    }
+
+    /// Steps 1 and 2: one synced file per folder, noted in `copies` as soon as it exists.
+    fn publish_copies(
+        &mut self,
+        folders: &[FolderId],
+        bytes: &[u8],
+        copies: &mut Vec<(FolderId, String)>,
+    ) -> Result<(), StoreError> {
+        for folder in folders {
+            let mailbox = self.mailbox_of(*folder)?;
+            let staged = self.files.stage(bytes)?;
+            copies.push((*folder, self.files.publish(&staged, &mailbox)?));
+        }
+        Ok(())
     }
 
     /// Cleans up after a delivery whose row could not be written. A failed commit can still be
@@ -107,42 +135,21 @@ impl Store {
         Ok(())
     }
 
-    /// Step 3 of a delivery: the index row, which takes the folder's next UID.
-    pub(crate) fn record(
+    /// Step 3 of a delivery: the index rows, in one transaction.
+    fn record(
         &mut self,
-        folder: FolderId,
-        file: &str,
+        copies: &[(FolderId, String)],
         message: NewMessage<'_>,
-    ) -> Result<Uid, StoreError> {
+    ) -> Result<Vec<Uid>, StoreError> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let uid: u32 = transaction.query_row(
-            "SELECT uidnext FROM folders WHERE id = ?1",
-            [folder.0],
-            |row| row.get(0),
-        )?;
-        let following = uid.checked_add(1).ok_or(StoreError::UidExhausted)?;
-        let size = i64::try_from(message.bytes.len()).unwrap_or(i64::MAX);
-        transaction.execute(
-            "INSERT INTO messages (folder_id, uid, file, size, internal_date, flags, sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                folder.0,
-                uid,
-                file,
-                size,
-                message.internal_date,
-                message.flags.0,
-                sha256_hex(message.bytes)
-            ],
-        )?;
-        transaction.execute(
-            "UPDATE folders SET uidnext = ?1 WHERE id = ?2",
-            params![following, folder.0],
-        )?;
+        let mut uids = Vec::with_capacity(copies.len());
+        for (folder, file) in copies {
+            uids.push(insert(&transaction, (*folder, file), message)?);
+        }
         transaction.commit()?;
-        Ok(Uid(uid))
+        Ok(uids)
     }
 
     /// The messages of a folder in UID order.
@@ -234,6 +241,39 @@ impl Store {
             .optional()?
             .ok_or(StoreError::NotFound)
     }
+}
+
+/// Writes one message row, which takes the folder's next UID.
+fn insert(
+    transaction: &Transaction<'_>,
+    (folder, file): (FolderId, &str),
+    message: NewMessage<'_>,
+) -> Result<Uid, StoreError> {
+    let uid: u32 = transaction.query_row(
+        "SELECT uidnext FROM folders WHERE id = ?1",
+        [folder.0],
+        |row| row.get(0),
+    )?;
+    let following = uid.checked_add(1).ok_or(StoreError::UidExhausted)?;
+    let size = i64::try_from(message.bytes.len()).unwrap_or(i64::MAX);
+    transaction.execute(
+        "INSERT INTO messages (folder_id, uid, file, size, internal_date, flags, sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            folder.0,
+            uid,
+            file,
+            size,
+            message.internal_date,
+            message.flags.0,
+            sha256_hex(message.bytes)
+        ],
+    )?;
+    transaction.execute(
+        "UPDATE folders SET uidnext = ?1 WHERE id = ?2",
+        params![following, folder.0],
+    )?;
+    Ok(Uid(uid))
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

@@ -9,7 +9,7 @@ use mailadmin_core::Address;
 use rusqlite::params;
 
 use crate::messages::sha256_hex;
-use crate::{AccountId, Flags, FolderId, NewMessage, Store, StoreError, Uid};
+use crate::{AccountId, Flags, NewMessage, Store, StoreError, Uid};
 
 /// One file waiting in quarantine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,10 @@ impl Store {
                 internal_date: modified_time(&path)?,
                 flags: Flags::default(),
             };
-            Restored::Delivered(self.deliver(self.inbox(account)?, message)?)
+            let inbox = self
+                .folder_id(account, "INBOX")?
+                .ok_or(StoreError::NotFound)?;
+            Restored::Delivered(self.deliver(inbox, message)?)
         };
         self.files.discard_quarantined(id)?;
         Ok(restored)
@@ -90,14 +93,6 @@ impl Store {
         Ok(files
             .iter()
             .any(|file| std::fs::read(self.files.path(file)).is_ok_and(|stored| stored == bytes)))
-    }
-
-    fn inbox(&self, account: AccountId) -> Result<FolderId, StoreError> {
-        self.folders(account)?
-            .into_iter()
-            .find(|folder| folder.name == "INBOX")
-            .map(|folder| folder.id)
-            .ok_or(StoreError::NotFound)
     }
 }
 
