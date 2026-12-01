@@ -11,7 +11,9 @@
 mod certificates;
 mod support;
 
+use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mailadmin_auth::PasswordHasher;
@@ -50,13 +52,24 @@ fn mailbox_file() -> String {
 #[test]
 #[ignore = "needs Docker; run with --ignored"]
 fn imaptest_reports_no_errors() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let pair = certificates::certificate(directory.path(), "mail.rsalehin24.me");
-    let chain = directory.path().join("chain.pem");
-    let key = directory.path().join("key.pem");
+    // The default mix with reconnects and copies, then states chosen at random, which
+    // pipelines commands in unusual orders; the second runs on what the first left behind.
+    run_on_a_new_server(&[&["checkpoint=10"], &["random", "no_tracking"]]);
+    // Consistency checkpoints, which only happen while every client stays signed in (so this
+    // one also waits out its own wind-down). It has its own mailbox: `imaptest` itself
+    // sometimes panicked when a variant that reconnects followed it.
+    run_on_a_new_server(&[&["checkpoint=5", "logout=0"]]);
+}
+
+/// A data directory with the one mailbox, certificates and the mail `APPEND` sends.
+/// Returns the server configuration.
+fn prepare(directory: &Path) -> PathBuf {
+    let pair = certificates::certificate(directory, "mail.rsalehin24.me");
+    let chain = directory.join("chain.pem");
+    let key = directory.join("key.pem");
     assert!(!pair.chain.is_empty() && !pair.key.is_empty());
 
-    let config = config(directory.path());
+    let config = config(directory);
     let mut text = std::fs::read_to_string(&config).expect("config");
     text.push_str(&format!(
         "[tls]\ncertificate = \"{}\"\nkey = \"{}\"\n[imap]\nlisten = \"127.0.0.1:0\"\n",
@@ -66,7 +79,7 @@ fn imaptest_reports_no_errors() {
     std::fs::write(&config, text).expect("config");
 
     let address = Address::parse(MAILBOX).expect("address");
-    let mut store = Store::open(&directory.path().join("data")).expect("open");
+    let mut store = Store::open(&directory.join("data")).expect("open");
     store
         .ensure_primary_domain("rsalehin24.me", 1)
         .expect("domain");
@@ -77,48 +90,49 @@ fn imaptest_reports_no_errors() {
     store
         .set_password_hash(&address, &hash, 1)
         .expect("password");
-    drop(store);
+    std::fs::write(directory.join("mbox"), mailbox_file()).expect("mbox");
+    config
+}
 
-    std::fs::write(directory.path().join("mbox"), mailbox_file()).expect("mbox");
-    let server = Server::start(&config);
-    let imap = server.address("imap");
-    let seconds = std::env::var("IMAPTEST_SECONDS").unwrap_or_else(|_| "60".to_owned());
-    // `IMAPTEST_RAWLOG=DIR` keeps what every connection sent and received there.
-    let mbox = format!("{}:/mbox:ro", directory.path().join("mbox").display());
-    let rawlog = std::env::var("IMAPTEST_RAWLOG").ok();
-    // Consistency checkpoints, which only happen while every client stays signed in (so this
-    // one also waits out its own wind-down); the default mix with reconnects and copies; then
-    // states chosen at random, which pipelines commands in unusual orders.
-    for variant in [
-        &["checkpoint=5", "logout=0"][..],
-        &["checkpoint=10"],
-        &["random", "no_tracking"],
-    ] {
-        let mut docker = Command::new("docker");
-        docker.args(["run", "--rm", "--network", "host", "--volume", &mbox]);
-        if let Some(directory) = &rawlog {
-            let volume = format!("{directory}:/log");
-            let owner = std::fs::metadata(directory).expect("rawlog directory");
-            let user = format!("{}:{}", owner.uid(), owner.gid());
-            docker.args(["--volume", &volume, "--workdir", "/log", "--user", &user]);
-        }
-        let output = docker
-            .arg(IMAGE)
-            .args([
-                format!("host={}", imap.ip()),
-                format!("port={}", imap.port()),
-                format!("user={MAILBOX}"),
-                format!("pass={PASSWORD}"),
-                format!("secs={seconds}"),
-            ])
-            .args(["ssl=any-cert", "clients=10", "msgs=30", "mbox=/mbox"])
-            .args(["copybox=Archive"])
-            .args(variant)
-            .args(rawlog.as_ref().map(|_| "rawlog"))
+fn run_on_a_new_server(variants: &[&[&str]]) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let server = Server::start(&prepare(directory.path()));
+    for variant in variants {
+        let output = imaptest(server.address("imap"), directory.path())
+            .args(*variant)
             .output()
             .expect("run docker");
         check(&output, variant);
     }
+}
+
+/// `IMAPTEST_SECONDS` sets the length; `IMAPTEST_RAWLOG=DIR` keeps what every connection
+/// sent and received there.
+fn imaptest(imap: SocketAddr, directory: &Path) -> Command {
+    let seconds = std::env::var("IMAPTEST_SECONDS").unwrap_or_else(|_| "60".to_owned());
+    let mbox = format!("{}:/mbox:ro", directory.join("mbox").display());
+    let rawlog = std::env::var("IMAPTEST_RAWLOG").ok();
+    let mut docker = Command::new("docker");
+    docker.args(["run", "--rm", "--network", "host", "--volume", &mbox]);
+    if let Some(logs) = &rawlog {
+        let volume = format!("{logs}:/log");
+        let owner = std::fs::metadata(logs).expect("rawlog directory");
+        let user = format!("{}:{}", owner.uid(), owner.gid());
+        docker.args(["--volume", &volume, "--workdir", "/log", "--user", &user]);
+    }
+    docker
+        .arg(IMAGE)
+        .args([
+            format!("host={}", imap.ip()),
+            format!("port={}", imap.port()),
+            format!("user={MAILBOX}"),
+            format!("pass={PASSWORD}"),
+            format!("secs={seconds}"),
+        ])
+        .args(["ssl=any-cert", "clients=10", "msgs=30", "mbox=/mbox"])
+        .args(["copybox=Archive"])
+        .args(rawlog.map(|_| "rawlog"));
+    docker
 }
 
 /// `\Recent` is never set here (`RECENT 0`), which `imaptest` reports at a checkpoint.

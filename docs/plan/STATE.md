@@ -29,6 +29,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 ## How to check
 - `make rust-check` (fails only at `cargo audit` until 2a is decided), `make rust-musl`.
 - Opt-in, from `rust/`: `cargo test -p mailadmin --test harness -- --ignored` (corpus, needs public DNS) and `--test imaptest -- --ignored` (needs Docker).
+- `imaptest` itself has panicked (`array.c` assertion) when started on a mailbox left by a forced-checkpoint run; server responses were consistent, the cause is not known (D-162). If it recurs without that, treat it as a possible server fault and capture with `IMAPTEST_RAWLOG`.
 - Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`, `imap_framing`.
 
 ## Known limits
