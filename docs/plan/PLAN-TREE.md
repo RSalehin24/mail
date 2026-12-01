@@ -26,29 +26,29 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 1.2.2 | Helper, host, shared, image inventory | done | | | merged in 00 part B | |
 | 1.2.3 | Live VM facts (config, data, units, logs) | done | | | merged in 00 part C | |
 | 1.2.4 | Frontend analysis and subdomain spec | done | | | 01-FRONTEND.md | |
-| 1.2.5 | Crate research | doing | | | 05-DEPENDENCIES.md | |
-| 1.3 | Write design documents 00 to 10 | doing | 1.2 | 4 h 0 min | all eleven files exist as Draft | none |
-| 1.4 | Ask approvals, one document at a time | todo | 1.3 | 1 h 0 min | each document Approved or its question asked | per document |
+| 1.2.5 | Crate research | done | | | 05-DEPENDENCIES.md | |
+| 1.3 | Write design documents 00 to 10 | done | 1.2 | 4 h 0 min | all eleven files exist as Draft | none |
+| 1.4 | Ask approvals, one document at a time | done | 1.3 | 1 h 0 min | each document Approved or its question asked | per document |
 | 1.5 | Handle the Brevo key exposure | done | none | 0 h 5 min | owner chose not to rotate (D-141) | answered |
-| 1.6 | Record answers in `docs/archive/DECISIONS.md` the same day | doing | | | D-140 and later | |
+| 1.6 | Record answers in `docs/archive/DECISIONS.md` the same day | done | | | D-140 and later | |
 
 ## 2. R0 Foundation (needs 1.4 approval of 02, 05, 06, 09)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 2.1 | Approve the R0 crate set; log each in DECISIONS | todo | 1.4 | 0 h 30 min | D- entry per crate | crate policy |
-| 2.2 | Create the Cargo workspace (code location per decision) with `forbid(unsafe_code)`, clippy and rustfmt config, `rust-toolchain.toml` | todo | 2.1 | 1 h 30 min | empty workspace builds | code location |
-| 2.3 | `make rust-check` (fmt, clippy -D warnings, test, deny, audit) | todo | 2.2 | 1 h 30 min | green in a clean checkout | |
-| 2.4 | Differential and protocol harness skeleton (Python and shell; real Maddy runs in a container on the workstation only) | todo | 2.2 | 3 h 0 min | corpus replay against Maddy produces a baseline report | |
-| 2.5 | Static musl binary, `mailadmin.service` unit, release layout, `deploy.sh` and `rollback.sh`, `systemd-analyze security` baseline (no Docker on the server, D-144) | todo | 2.2 | 2 h 0 min | binary runs `--version` on the workstation under the same unit hardening, under 25 MB | |
-| 2.6 | Test-mode server stub (`--test-mode`, fake clock, fake Cloudflare and Brevo) | todo | 2.2 | 1 h 0 min | stub answers `/api/health` | |
+| 2.1 | Approve the R0 crate set; log each in DECISIONS | done | 1.4 | 0 h 30 min | D- entry per crate | crate policy |
+| 2.2 | Create the Cargo workspace (code location per decision) with `forbid(unsafe_code)`, clippy and rustfmt config, `rust-toolchain.toml` | done | 2.1 | 1 h 30 min | empty workspace builds | code location |
+| 2.3 | `make rust-check` (fmt, clippy -D warnings, test, deny; `cargo audit` is an open question) | done | 2.2 | 1 h 30 min | green in a clean checkout | |
+| 2.4 | Differential and protocol harness skeleton (Python and shell; real Maddy runs in a container on the workstation only) | done | 2.2 | 3 h 0 min | corpus replay against Maddy produces a baseline report | |
+| 2.5 | Static musl binary, `mailadmin.service` unit, release layout, `deploy.sh` and `rollback.sh`, `systemd-analyze security` baseline (no Docker on the server, D-144) | done | 2.2 | 2 h 0 min | binary runs `--version` on the workstation under the same unit hardening, under 25 MB | |
+| 2.6 | Test-mode server stub (`--test-mode`, `/api/health` only; fake clock, Cloudflare and Brevo move to R5) | done | 2.2 | 1 h 0 min | stub answers `/api/health` | |
 | | **R0 total** | | | 9 h 30 min | | |
 
 ## 3. R1 Storage and import
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 3.1 | SQLite schema v1 and migration runner (accounts, folders, messages, domains, admin tables) | todo | 2.3 | 4 h 0 min | schema tests, migration forward test | |
-| 3.2 | Message file store (tmp, fsync, rename, index row), startup repair scan | todo | 3.1 | 5 h 0 min | crash tests at each step | |
-| 3.3 | Accounts and folders (create with six special folders, rename, delete, quotas, UIDs, UIDVALIDITY) | todo | 3.1 | 4 h 0 min | property tests for UID invariants | |
+| 3.1 | SQLite schema v1 and migration runner (mail tables: accounts, folders, messages, domains; the admin tables arrive with 3.6) | done | 2.3 | 4 h 0 min | schema tests, migration forward test | |
+| 3.2 | Message file store (tmp, fsync, rename, index row), startup repair scan | done | 3.1 | 5 h 0 min | crash tests at each step | |
+| 3.3 | Accounts and folders (create with six special folders, UIDs, UIDVALIDITY done; folder rename and delete, account delete to do; no quota: none existed, add when needed) | doing | 3.1 | 4 h 0 min | property tests for UID invariants | |
 | 3.4 | Password hashing (Argon2id); no Maddy hash import, the password is reset at cutover (D-142) | todo | 3.3 | 1 h 30 min | known-vector tests | hash crate |
 | 3.5 | Importer for `imapsql.db` (read-only, idempotent; passwords are not imported) | todo | 3.2, 3.3 | 5 h 0 min | round trip on a copy of production data, counts and checksums equal | |
 | 3.6 | First-run enrolment: `mailadmin bootstrap` (token, password, TOTP, recovery codes); no import of the old dashboard state (D-146) | todo | 3.1 | 1 h 0 min | enrolment test, same JSON as `/api/setup` | |
@@ -124,7 +124,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 ## 9. R7 Acceptance and subdomains
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 9.1 | Approve stage R0 as ready (gate for section 2) | todo | 1.4 | 0 h 10 min | all designs approved | owner |
+| 9.1 | Approve stage R0 as ready (gate for section 2) | done | 1.4 | 0 h 10 min | all designs approved | owner |
 | 9.2 | `deploy.sh`, `rollback.sh` and the runbook, tested on the workstation sandbox | todo | 2.5 | 2 h 0 min | deploy and rollback tested | |
 | 9.3 | Acceptance with the owner: mail in and out, five clients, backup, monitors | todo | 8.3 | 3 h 0 min | results recorded in `STATE.md` | owner present |
 | 9.4 | Subdomains `library` then `cloud`: DNS, Brevo, live test (04 section 6) | todo | 9.3 | 2 h 0 min | mail in and out per subdomain | per-step approvals |

@@ -1,6 +1,6 @@
 # Mail Admin — project instructions
 
-Self-hosted mail for `rsalehin24.me` on one free-tier GCP e2-micro (`rsalehin24-mail`, us-east1-c). Since 2026-12-01 (D-145) the VM is clean: Maddy, Docker and the Python dashboard are removed and no mail service runs until the new single Rust application is deployed (plan in `docs/plan/`; the old Python code stays in the repo until then). Resume from `docs/plan/STATE.md` (rewrite plan state) and `docs/archive/STATUS.md` (production stage, blockers). Read it first; do not re-derive earlier decisions (`docs/archive/DECISIONS.md`). The plan is `docs/plan/PLAN-TREE.md`.
+Self-hosted mail for `rsalehin24.me` on one free-tier GCP e2-micro (`rsalehin24-mail`, us-east1-c). Since 2026-12-01 (D-145) the VM is clean: Maddy, Docker and the Python dashboard are removed and no mail service runs until the new single Rust application is deployed (plan in `docs/plan/`; the old Python code stays in the repo until then). Resume from `docs/plan/STATE.md` (state, next action, blockers). `docs/archive/` is history from the removed system: do not treat it as current. Read STATE first; do not re-derive earlier decisions (`docs/archive/DECISIONS.md`). The plan is `docs/plan/PLAN-TREE.md`.
 
 ## DECISION REQUESTS — MANDATORY, NEVER VIOLATE
 
@@ -49,13 +49,16 @@ Precedence: the user's explicit instruction, then the nearest `AGENTS.md`, then 
 - **T3** helper, host, DNS or mail path: T2 plus Maddy/runtime/ACME suites where still valid, a restore point taken first, and an explicit rollback plan.
 
 ## Commands (from `Makefile`/`README.md`; run from the repo root)
+Rust (the new application, in `rust/`): `make rust-check` (fmt, clippy, tests, cargo-deny, deploy-script and harness tests), `make rust-musl` (static release build in a pinned container).
+Old Python application and frontend:
 `make lint typecheck reads unit integration` (or `make check`), `make build` (needs Docker + Buildx), `make browser`. Setup: Python 3.15 `.venv` from `requirements-dev.lock`, `npm --prefix frontend ci --ignore-scripts`.
 
 ## Layout
+`rust/` the new application: `crates/` (`core`, `store`, `mailadmin`), `deploy/` (systemd unit, release and rollback scripts), `harness/` (Maddy-versus-Rust comparison), `build/`. The rest below is the old system, kept until the new one replaces it.
 `backend/` FastAPI app and API; `helper/` host-operation code the dashboard runs in-process (the only code that changes Maddy); `host/` root lifecycle tools and systemd units; `shared/` validators and Maddy config generation; `frontend/` React/MUI; `tools/` build and evidence tooling; `tests/`; `docs/` plans, status, decisions and the runbook (`docs/plan/` the rewrite plan, `docs/archive/` the old planning material).
 
 ## Working style
 - Read by section (`offset`/`limit`) or `rg`; never re-read a file already in context. Delegate broad searches to `Explore` and keep conclusions.
 - Independent work goes in parallel in one message. Keep replies short: changes, not content.
 - Write durations as hours and minutes ("3 h 8 min").
-- Start a session with `/project_status` (read-only summary) or `/continue` (resume and keep working). Update `docs/archive/STATUS.md` as you go; `/clear` between phases.
+- Start a session with `/project_status` (read-only summary) or `/continue` (resume and keep working). Update `docs/plan/STATE.md` and `docs/plan/PLAN-TREE.md` as you go; `/clear` between phases.

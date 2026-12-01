@@ -2,7 +2,7 @@
 
 Self-hosted mail for `rsalehin24.me`: the Maddy mail server and the Mail Admin
 dashboard on one small VM.
-Plans and decisions: [docs/](docs/archive/STATUS.md) (production status in `docs/archive/STATUS.md`; the rewrite plan in `docs/plan/`).
+The server is being rewritten in Rust (`rust/`); since 2026-12-01 the VM runs no mail service. Current state: [docs/plan/STATE.md](docs/plan/STATE.md); decisions: [docs/archive/DECISIONS.md](docs/archive/DECISIONS.md). The description below is of the previous Python and Maddy system.
 
 The HTTPS web application never has Docker access. It runs the host operations
 in-process (the former root helper's code) against Maddy's data directory; the

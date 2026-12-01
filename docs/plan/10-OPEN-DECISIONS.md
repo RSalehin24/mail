@@ -3,6 +3,15 @@
 Status: Draft (not approved)
 Each item is worded to go straight into AskUserQuestion: one decision, 2 to 4 options, recommended first. Group = which call asks it. Answers are recorded in `docs/archive/DECISIONS.md` the same day. Design approvals (one per document) are not listed here; they are asked per document at the end of each planning step.
 
+## Still open (read this first; the tables below keep the history and many are answered or void)
+| Item | Question | Ask before |
+|---|---|---|
+| Q8 | `cargo audit`: 07-SECURITY section 3.6 (approved) requires it, only `cargo deny` is approved and used. Add `cargo audit` as a tool, or amend 07 to rely on `cargo deny` (recommended: it checks the same advisory database) | next owner batch |
+| Q7, Q10, Q11 | HTTP framework, dependency budgets, vendoring | R5 |
+| C2 to C5 | Inbound mode per new subdomain, apex MX, Cloudflare token, `mail@`/`website@` rules | R5 (7.7) |
+| D2, D3, D5, D6, D8, D9 | Quarantine versus reject, port 465, archive key custody, Argon2 parameters, first-release cuts, mail clients | before the node that needs it (D6 before 3.4) |
+| H2 to H4 | What stays on the host, rehearsal tool, deploy mechanism | R6 |
+
 ## A. Incident and facts (ANSWERED 2026-12-01, D-141: A1 do not rotate; A2 yes, 1 account)
 ## B1 answered: `rust/` in this repo. C1 answered: wait for Rust, no interim. (D-141)
 | Id | Question | Options (recommended first) | Why it matters |

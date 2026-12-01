@@ -46,7 +46,8 @@ Protocol crates are pure (bytes in, events out) so they can be fuzzed and unit-t
 ### 4.1 Layout on the data volume (`/data`)
 ```
 /data/mailadmin.db            SQLite (WAL): everything except message bodies
-/data/mail/<account-id>/{new,cur,tmp}/<message-id>   one file per message (RFC 5322 bytes, unchanged)
+/data/mail/<account-id>/<random-name>   one file per message (RFC 5322 bytes, unchanged)
+/data/mail/tmp/               files being written
 /data/queue/<queue-id>        outbound messages awaiting relay
 /data/archive/                deleted mailboxes kept for the retention period (encrypted)
 /data/tls/                    ACME account key, certificate, key (0600)
@@ -65,11 +66,11 @@ Pragmas: `journal_mode=WAL`, `synchronous=FULL` (mail durability beats speed; th
 
 ### 4.3 Crash safety (the rule: never lose accepted mail)
 Delivery sequence for each accepted message, in this order:
-1. Write the bytes to `tmp/` in the target account (`O_EXCL`), `fsync` the file.
-2. `rename` into `new/`, `fsync` the directory.
+1. Write the bytes to `mail/tmp/` (`O_EXCL`), `fsync` the file.
+2. `rename` into the account directory, `fsync` the directories.
 3. In one SQLite transaction: insert the `messages` row, bump `uidnext` and counters (durable because `synchronous=FULL`).
 4. Only then reply `250`.
-Recovery at start: files in `new/`/`cur/` without a row are adopted into the index (their name carries the message id and size), rows without a file are dropped and logged, `tmp/` is emptied. The outbound queue uses the same sequence before the `250` of submission. `kill -9` at any point leaves either nothing (sender retries) or a complete message (never a half message, never a duplicate UID). The crash test in 06-TEST-STRATEGY section 5.1 proves it.
+Recovery at start: files without a row are deleted (they were never acknowledged, so the sender retries; adopting them would store the message twice), rows without a file are kept and reported for restore, `tmp/` is emptied (corrected 2026-12-01, D-154). The outbound queue uses the same sequence before the `250` of submission. `kill -9` at any point leaves either nothing (sender retries) or a complete message (never a half message, never a duplicate UID). The crash test in 06-TEST-STRATEGY section 5.1 proves it.
 
 ### 4.4 Import from Maddy
 A read-only importer (source: the offline restore point, D-145) reads `imapsql.db` (go-imap-sql schema v6: users, mboxes, msgs, flags, extKeys, bodies in `messages/<extKey>`) (the password is not imported, D-142), and creates accounts, folders, UIDs, UIDVALIDITY, flags and message files with identical UIDs so clients do not resync. The password is set again at first start (D-142). The importer is rerunnable and idempotent (a message already imported, by hash and UID, is skipped). The dashboard state (`admin_data.db`: admin password hash, TOTP, recovery codes, relay settings, audit log) is imported as well; sessions are not (everyone signs in again).
