@@ -24,7 +24,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 2. Fuzzing runs in a nightly builder container on the workstation (approved, D-153). No live real-sender test (4.8). R4 onwards needs new approval.
 
 ## Known limits
-- No free-space reserve yet: a completely full disk can block start-up and removal (add to 4.5).
+- Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start or to delete mail. Not exercised on a really full filesystem (needs root to mount one); it is not re-created until the next start. Backups (7.8) should leave it out.
 - `mailadmin quarantine` and `bootstrap` need the server stopped and must run as the data directory's owner.
 - The setup token has nowhere to be used until the HTTP routes exist (7.3).
 - Port 25 limits (open for the owner): two client addresses can still hold all 10 slots for up to 30 min at a time (limits 10 total, 5 per client are Maddy parity). 50 recipients per message is below the 100 that RFC 5321 asks a server to take; senders deliver the rest separately.

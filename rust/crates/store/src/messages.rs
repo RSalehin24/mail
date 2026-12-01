@@ -4,7 +4,7 @@ use aws_lc_rs::digest;
 use mailadmin_core::hex;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::{FolderId, Store, StoreError};
+use crate::{FolderId, Store, StoreError, reserve};
 
 /// A message's number within its folder; never reused while UIDVALIDITY stays the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -211,10 +211,13 @@ impl Store {
     /// file, which startup repair quarantines.
     pub fn remove(&mut self, folder: FolderId, uid: Uid) -> Result<(), StoreError> {
         let file = self.file_of(folder, uid)?;
-        self.connection.execute(
-            "DELETE FROM messages WHERE folder_id = ?1 AND uid = ?2",
-            params![folder.0, uid.0],
-        )?;
+        reserve::retrying(&self.directory, || {
+            self.connection.execute(
+                "DELETE FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                params![folder.0, uid.0],
+            )?;
+            Ok(())
+        })?;
         self.files.remove(&file)
     }
 

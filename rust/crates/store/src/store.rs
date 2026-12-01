@@ -3,13 +3,13 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::Connection;
 
 use crate::files::{Files, create_private_directory, sync_directory};
-use crate::{StoreError, schema};
+use crate::{StoreError, reserve, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const PRIVATE_FILE: u32 = 0o600;
@@ -21,6 +21,7 @@ const DATABASE: &str = "mailadmin.db";
 pub struct Store {
     pub(crate) connection: Connection,
     pub(crate) files: Files,
+    pub(crate) directory: PathBuf,
     _lock: File,
 }
 
@@ -37,7 +38,18 @@ pub struct RepairReport {
 
 impl Store {
     /// Opens (creating if needed) the store below `data_directory` and migrates its schema.
+    /// On a full disk the reserve set aside by `keep_reserve` is given up to get started.
     pub fn open(data_directory: &Path) -> Result<Self, StoreError> {
+        reserve::retrying(data_directory, || Self::open_once(data_directory))
+    }
+
+    /// Sets a block of disk aside (if there is room), so that a later full disk cannot stop
+    /// the server from starting or deleting mail.
+    pub fn keep_reserve(&self) -> Result<(), StoreError> {
+        reserve::ensure(&self.directory)
+    }
+
+    fn open_once(data_directory: &Path) -> Result<Self, StoreError> {
         create_data_directory(data_directory)?;
         let lock = lock_directory(data_directory)?;
         let files = Files::open(data_directory)?;
@@ -55,6 +67,7 @@ impl Store {
         Ok(Self {
             connection,
             files,
+            directory: data_directory.to_path_buf(),
             _lock: lock,
         })
     }

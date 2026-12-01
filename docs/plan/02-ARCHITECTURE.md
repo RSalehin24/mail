@@ -50,6 +50,8 @@ Protocol crates are pure (bytes in, events out) so they can be fuzzed and unit-t
 /var/lib/mailadmin/quarantine/<mailbox address or tmp>/   unrecorded files, kept for restore
 /var/lib/mailadmin/mail/tmp/               files being written
 /var/lib/mailadmin/queue/<queue-id>        outbound messages awaiting relay
+/var/lib/mailadmin/reserve                 16 MiB given up when the disk is full, so start-up and deletion still work
+/var/lib/mailadmin/spool/                  messages still arriving (unlinked at once: a crash leaves nothing)
 /var/lib/mailadmin/archive/                deleted mailboxes kept for the retention period (encrypted)
 /var/lib/mailadmin/tls/                    ACME account key, certificate, key (0600)
 /var/lib/mailadmin/backup-staging/         consistent copies for the backup run

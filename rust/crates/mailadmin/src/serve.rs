@@ -92,6 +92,7 @@ fn open_store(config: &Config) -> Result<Store, Box<dyn Error>> {
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     store.ensure_primary_domain(&config.primary_domain, i64::try_from(now.as_secs())?)?;
+    store.keep_reserve()?;
     Ok(store)
 }
 

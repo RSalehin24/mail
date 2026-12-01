@@ -5,7 +5,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::{AccountId, Store, StoreError};
+use crate::{AccountId, Store, StoreError, reserve};
 
 /// Folders every account starts with, with their IMAP special-use attribute. They cannot be
 /// renamed or deleted, so clients can rely on them.
@@ -117,19 +117,29 @@ impl Store {
     /// the folder is already gone: the files left behind are quarantined at the next start.
     pub fn delete_folder(&mut self, account: AccountId, name: &str) -> Result<(), StoreError> {
         let name = changeable_name(name)?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let folder = find(&transaction, account, &name)?.ok_or(StoreError::NotFound)?;
-        let files = transaction
-            .prepare("SELECT file FROM messages WHERE folder_id = ?1")?
-            .query_map([folder.0], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        transaction.execute("DELETE FROM folders WHERE id = ?1", [folder.0])?;
-        transaction.commit()?;
+        let files = reserve::retrying(&self.directory, || {
+            delete_rows(&mut self.connection, account, &name)
+        })?;
         // Rows first: a crash here leaves unrecorded files, which repair sets aside.
         self.files.remove_all(&files)
     }
+}
+
+/// Deletes a folder's rows and returns the files they recorded.
+fn delete_rows(
+    connection: &mut Connection,
+    account: AccountId,
+    name: &str,
+) -> Result<Vec<String>, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let folder = find(&transaction, account, name)?.ok_or(StoreError::NotFound)?;
+    let files = transaction
+        .prepare("SELECT file FROM messages WHERE folder_id = ?1")?
+        .query_map([folder.0], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    transaction.execute("DELETE FROM folders WHERE id = ?1", [folder.0])?;
+    transaction.commit()?;
+    Ok(files)
 }
 
 /// What a folder row starts with.

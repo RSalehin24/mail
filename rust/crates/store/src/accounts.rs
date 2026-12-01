@@ -4,7 +4,7 @@ use mailadmin_core::{Address, is_domain};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::folders::{self, NewFolder};
-use crate::{SPECIAL_FOLDERS, Store, StoreError};
+use crate::{SPECIAL_FOLDERS, Store, StoreError, reserve};
 
 /// Row id of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,23 +91,32 @@ impl Store {
     /// Removes the account, its folders and its mail for good. Keeping an archive first is the
     /// caller's job.
     pub fn delete_account(&mut self, address: &Address) -> Result<(), StoreError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let account = find(&transaction, address)?.ok_or(StoreError::NotFound)?;
-        let files = transaction
-            .prepare(
-                "SELECT messages.file FROM messages
-                 JOIN folders ON folders.id = messages.folder_id WHERE folders.account_id = ?1",
-            )?
-            .query_map([account.0], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        transaction.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
-        transaction.commit()?;
+        let files = reserve::retrying(&self.directory, || {
+            delete_rows(&mut self.connection, address)
+        })?;
         // Rows first: a crash here leaves unrecorded files, which repair sets aside.
         self.files.remove_all(&files)?;
         self.files.remove_empty_mailbox(address.as_str())
     }
+}
+
+/// Deletes an account's rows and returns the files they recorded.
+fn delete_rows(
+    connection: &mut rusqlite::Connection,
+    address: &Address,
+) -> Result<Vec<String>, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = find(&transaction, address)?.ok_or(StoreError::NotFound)?;
+    let files = transaction
+        .prepare(
+            "SELECT messages.file FROM messages
+             JOIN folders ON folders.id = messages.folder_id WHERE folders.account_id = ?1",
+        )?
+        .query_map([account.0], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    transaction.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+    transaction.commit()?;
+    Ok(files)
 }
 
 fn require_domain(transaction: &Transaction<'_>, domain: &str) -> Result<(), StoreError> {
