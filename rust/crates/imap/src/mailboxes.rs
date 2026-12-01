@@ -239,6 +239,7 @@ impl Session {
         let name = name_of(target).ok_or(StoreError::NotFound)?;
         let deleted = find(context, account.id, target).ok();
         context.store.delete_folder(account.id, &name)?;
+        self.changed = true;
         if let (State::Selected(_, view), Some(folder)) = (&self.state, deleted)
             && view.folder == folder.id
         {
@@ -257,6 +258,7 @@ impl Session {
         let from = name_of(from).ok_or(StoreError::NotFound)?;
         let to = name_of(to).ok_or(StoreError::InvalidFolderName)?;
         context.store.rename_folder(account.id, &from, &to)?;
+        self.changed = true;
         Ok(vec![ok(tag, "renamed")])
     }
 

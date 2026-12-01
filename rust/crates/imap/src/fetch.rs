@@ -36,8 +36,23 @@ pub(crate) fn item_names(asked: MacroOrMessageDataItemNames<'static>, by_uid: bo
     if by_uid && !names.contains(&Name::Uid) {
         names.insert(0, Name::Uid);
     }
-    names
+    // A repeated item says nothing new and would multiply the reply.
+    let mut unique: Vec<Name> = Vec::with_capacity(names.len().min(MOST_ITEMS + 1));
+    for name in names {
+        if unique.len() > MOST_ITEMS {
+            break;
+        }
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    unique
 }
+
+/// More different items than this in one `FETCH` are refused.
+pub(crate) const MOST_ITEMS: usize = 32;
+/// Message data in the reply for one message: twice the message, plus some small sections.
+const SPARE_DATA: usize = 64 * 1024;
 
 /// Whether the items include one this server does not offer.
 pub(crate) fn unsupported(names: &[Name]) -> bool {
@@ -76,15 +91,21 @@ pub(crate) fn reads_message(names: &[Name]) -> bool {
     names.iter().any(needs_content)
 }
 
-pub(crate) fn items(names: &[Name], subject: &Subject<'_>) -> Vec<MessageDataItem<'static>> {
+/// `None` if the items together ask for far more data than the message holds (many
+/// overlapping sections).
+pub(crate) fn items(
+    names: &[Name],
+    subject: &Subject<'_>,
+) -> Option<Vec<MessageDataItem<'static>>> {
     let raw = subject.raw.unwrap_or_default();
     let parsed = subject.raw.and_then(mime::parse);
     // Bytes the parser cannot make sense of are described as an empty message.
     let empty = mime::parse(b"\r\n");
     let message = parsed.as_ref().or(empty.as_ref());
-    names
-        .iter()
-        .filter_map(|name| {
+    let mut left = raw.len().saturating_mul(2).saturating_add(SPARE_DATA);
+    let mut items = Vec::with_capacity(names.len());
+    for name in names {
+        let item = || {
             Some(match name {
                 Name::Flags => MessageDataItem::Flags(subject.marks.to_wire()),
                 Name::Uid => MessageDataItem::Uid(NonZeroU32::new(subject.stored.uid.0)?),
@@ -129,8 +150,31 @@ pub(crate) fn items(names: &[Name], subject: &Subject<'_>) -> Vec<MessageDataIte
                 }
                 Name::Binary { .. } | Name::BinarySize { .. } => return None,
             })
+        };
+        let Some(item) = item() else {
+            continue;
+        };
+        left = left.checked_sub(data_length(&item))?;
+        items.push(item);
+    }
+    Some(items)
+}
+
+/// The message bytes an item carries.
+fn data_length(item: &MessageDataItem<'_>) -> usize {
+    let length = |data: &NString<'_>| {
+        data.0.as_ref().map_or(0, |value| {
+            let bytes: &[u8] = value.as_ref();
+            bytes.len()
         })
-        .collect()
+    };
+    match item {
+        MessageDataItem::BodyExt { data, .. }
+        | MessageDataItem::Rfc822(data)
+        | MessageDataItem::Rfc822Header(data)
+        | MessageDataItem::Rfc822Text(data) => length(data),
+        _ => 0,
+    }
 }
 
 /// At most `count` bytes from `offset`; empty past the end.

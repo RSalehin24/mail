@@ -88,7 +88,7 @@ impl Drop for Permit {
 }
 
 /// One IPv4 address, or one IPv6 /64: a single IPv6 host can use any address in its /64.
-fn client_of(peer: IpAddr) -> IpAddr {
+pub(crate) fn client_of(peer: IpAddr) -> IpAddr {
     match peer.to_canonical() {
         IpAddr::V6(address) => {
             let [a, b, c, d, ..] = address.segments();

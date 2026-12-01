@@ -118,9 +118,9 @@ impl Client {
             Action::Authenticate(login) => {
                 vec![self.session.logged_in(&login.tag, Some(self.account))]
             }
-            Action::Fetch(mut job) => {
+            Action::Stream(mut job) => {
                 let mut responses = Vec::new();
-                while let Some(more) = self.session.fetch_next(&mut job, &mut self.store) {
+                while let Some(more) = self.session.stream_next(&mut job, &mut self.store) {
                     responses.extend(more);
                 }
                 responses
@@ -655,6 +655,188 @@ fn the_parser_refuses_deeply_nested_searches() {
 fn a_huge_sequence_set_is_harmless() {
     let mut client = Client::reading();
     assert!(client.send("FETCH 1:4294967295 UID").contains("UID 2"));
+}
+
+fn inbox(client: &Client) -> mailadmin_store::FolderId {
+    client
+        .store
+        .folder_id(client.account, "INBOX")
+        .expect("query")
+        .expect("inbox")
+}
+
+#[test]
+fn a_repeated_item_is_answered_once_and_overlapping_sections_are_refused() {
+    let mut client = Client::signed_in();
+    let body = format!("Subject: big\r\n\r\n{}\r\n", "x".repeat(200_000));
+    client.deliver("INBOX", &body);
+    client.send("SELECT INBOX");
+    let repeated = vec!["BODY.PEEK[]"; 100].join(" ");
+    let reply = client.send(&format!("FETCH 1 ({repeated})"));
+    assert!(reply.len() < body.len() + 1024, "{}", reply.len());
+    // Different sections that each repeat most of the message.
+    let overlapping: Vec<String> = (0..10)
+        .map(|from| format!("BODY.PEEK[]<{from}.200000>"))
+        .collect();
+    let reply = client.status(&format!("FETCH 1 ({})", overlapping.join(" ")));
+    assert!(reply.starts_with("NO"), "{reply}");
+    let many: Vec<String> = (0..40)
+        .map(|from| format!("BODY.PEEK[]<{from}.1>"))
+        .collect();
+    assert!(
+        client
+            .status(&format!("FETCH 1 ({})", many.join(" ")))
+            .starts_with("BAD")
+    );
+}
+
+#[test]
+fn too_many_search_keys_are_refused() {
+    let mut client = Client::reading();
+    let keys = vec!["TEXT e"; 101].join(" ");
+    assert!(client.status(&format!("SEARCH {keys}")).starts_with("BAD"));
+    let keys = vec!["TEXT e"; 50].join(" ");
+    assert!(client.status(&format!("SEARCH {keys}")).starts_with("OK"));
+}
+
+#[test]
+fn marking_read_during_a_fetch_keeps_what_others_set_meanwhile() {
+    let mut client = Client::reading();
+    let inbox = inbox(&client);
+    client.tag += 1;
+    let line = format!("a{} FETCH 1:2 BODY[]\r\n", client.tag);
+    let (_, command) = CommandCodec::default()
+        .decode(line.as_bytes())
+        .expect("command");
+    let context = Context {
+        store: &mut client.store,
+        now: NOW,
+    };
+    let Action::Stream(mut job) = client.session.command(command.to_static(), context) else {
+        panic!("a job");
+    };
+    client.session.stream_next(&mut job, &mut client.store);
+    client
+        .store
+        .set_flags(inbox, Uid(2), Flags::FLAGGED)
+        .expect("flags");
+    while client
+        .session
+        .stream_next(&mut job, &mut client.store)
+        .is_some()
+    {}
+    let message = client
+        .store
+        .message(inbox, Uid(2))
+        .expect("query")
+        .expect("message");
+    assert!(
+        message.flags.contains(Flags::FLAGGED.with(Flags::SEEN)),
+        "{message:?}"
+    );
+}
+
+#[test]
+fn uid_commands_ignore_messages_that_are_already_gone() {
+    let mut client = Client::reading();
+    let inbox = inbox(&client);
+    client.store.remove(inbox, Uid(1)).expect("remove");
+    let reply = client.send("UID MOVE 1:2 Trash");
+    assert!(reply.contains("OK"), "{reply}");
+    assert!(
+        client
+            .send("STATUS Trash (MESSAGES)")
+            .contains("MESSAGES 1")
+    );
+}
+
+#[test]
+fn only_real_changes_are_reported_to_others() {
+    let mut client = Client::reading();
+    client.session.take_changed();
+    for command in [
+        "NOOP",
+        "CAPABILITY",
+        "FETCH 1 FLAGS",
+        "SEARCH ALL",
+        "LIST \"\" *",
+        "SELECT INBOX",
+    ] {
+        client.send(command);
+        assert!(!client.session.take_changed(), "{command}");
+    }
+    for command in [
+        "STORE 1 +FLAGS (\\Seen)",
+        "FETCH 2 BODY[]",
+        "COPY 1 Archive",
+    ] {
+        client.send(command);
+        assert!(client.session.take_changed(), "{command}");
+    }
+}
+
+#[test]
+fn a_message_part_without_a_message_is_described_as_bytes() {
+    let mut client = Client::signed_in();
+    client.deliver("INBOX", "Content-Type: message/rfc822\r\n\r\n");
+    client.send("SELECT INBOX");
+    let structure = client.send("FETCH 1 BODYSTRUCTURE").to_ascii_lowercase();
+    assert!(
+        structure.contains("\"application\" \"octet-stream\""),
+        "{structure}"
+    );
+}
+
+#[test]
+fn sections_below_a_plain_part_do_not_exist() {
+    let mut client = Client::reading();
+    assert!(client.send("FETCH 2 BODY.PEEK[1]").contains("hello world"));
+    assert!(client.send("FETCH 2 BODY.PEEK[1.1]").contains("NIL"));
+    assert!(client.send("FETCH 1 BODY.PEEK[1.1.1]").contains("NIL"));
+}
+
+#[test]
+fn inbox_is_inbox_in_any_case_as_a_parent_too() {
+    let mut client = Client::signed_in();
+    assert!(client.status("CREATE inbox/child").starts_with("OK"));
+    assert!(client.send("LIST \"\" *").contains("INBOX/child"));
+}
+
+#[test]
+fn nul_bytes_do_not_change_sizes_or_offsets() {
+    let mut client = Client::signed_in();
+    client.deliver("INBOX", "Subject: n\r\n\r\nab\0cd\0ef\r\n");
+    client.send("SELECT INBOX");
+    let part = client.send("FETCH 1 BODY.PEEK[TEXT]<0.4>");
+    assert!(part.contains("ab?c"), "{part}");
+    let whole = client.send("FETCH 1 (RFC822.SIZE BODY.PEEK[])");
+    assert!(
+        whole.contains("RFC822.SIZE 24") && whole.contains("{24}"),
+        "{whole}"
+    );
+}
+
+#[test]
+fn keywords_are_the_same_in_any_case() {
+    let mut client = Client::reading();
+    client.send("STORE 1 +FLAGS ($Forwarded)");
+    let added = client.send("STORE 1 +FLAGS ($FORWARDED)");
+    assert_eq!(
+        added.to_ascii_lowercase().matches("$forwarded").count(),
+        1,
+        "{added}"
+    );
+    let removed = client.send("STORE 1 -FLAGS ($forwarded)");
+    assert!(removed.contains("FLAGS ()"), "{removed}");
+}
+
+#[test]
+fn an_address_without_a_domain_is_not_mistaken_for_a_group() {
+    let mut client = Client::signed_in();
+    client.deliver("INBOX", "From: somebody\r\n\r\n");
+    client.send("SELECT INBOX");
+    let envelope = client.send("FETCH 1 ENVELOPE");
+    assert!(!envelope.contains("\"somebody\" NIL)"), "{envelope}");
 }
 
 #[test]

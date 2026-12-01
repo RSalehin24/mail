@@ -11,14 +11,46 @@ use crate::flags::Marks;
 use crate::mime;
 use crate::sequence::contains;
 
-/// One message being tested. Its bytes are read only if a key needs them.
+/// One message being tested.
 pub(crate) struct Candidate<'a> {
     pub(crate) sequence: u32,
     pub(crate) largest_sequence: u32,
     pub(crate) largest_uid: u32,
     pub(crate) stored: &'a Stored,
     pub(crate) marks: &'a Marks,
-    pub(crate) raw: &'a dyn Fn() -> Option<Vec<u8>>,
+    /// The parsed message, present when a key needs it.
+    pub(crate) message: Option<Message<'a>>,
+}
+
+/// How many keys a key is made of.
+pub(crate) fn count(key: &SearchKey<'_>) -> usize {
+    match key {
+        SearchKey::And(keys) => keys.as_ref().iter().map(count).sum(),
+        SearchKey::Not(key) => 1 + count(key),
+        SearchKey::Or(first, second) => 1 + count(first) + count(second),
+        _ => 1,
+    }
+}
+
+/// Whether the message itself has to be read.
+pub(crate) fn needs_content(key: &SearchKey<'_>) -> bool {
+    match key {
+        SearchKey::And(keys) => keys.as_ref().iter().any(needs_content),
+        SearchKey::Not(key) => needs_content(key),
+        SearchKey::Or(first, second) => needs_content(first) || needs_content(second),
+        SearchKey::SentBefore(_)
+        | SearchKey::SentOn(_)
+        | SearchKey::SentSince(_)
+        | SearchKey::From(_)
+        | SearchKey::To(_)
+        | SearchKey::Cc(_)
+        | SearchKey::Bcc(_)
+        | SearchKey::Subject(_)
+        | SearchKey::Header(..)
+        | SearchKey::Body(_)
+        | SearchKey::Text(_) => true,
+        _ => false,
+    }
 }
 
 /// A calendar day as (year, month, day).
@@ -97,21 +129,16 @@ fn received(message: &Candidate<'_>) -> Option<Day> {
 
 /// The day written in the `Date` header, whatever its time zone.
 fn sent(message: &Candidate<'_>) -> Option<Day> {
-    let raw = (message.raw)()?;
-    let parsed = mime::parse(&raw)?;
-    let date = parsed.root_part().headers().date()?;
+    let date = message.message.as_ref()?.root_part().headers().date()?;
     Some((i32::from(date.year), date.month, date.day))
 }
 
 /// The keys that look at what the message says.
 fn content_matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
-    let Some(raw) = (message.raw)() else {
+    let Some(parsed) = message.message.as_ref() else {
         return false;
     };
-    let Some(parsed) = mime::parse(&raw) else {
-        return false;
-    };
-    let in_header = |name: &str, wanted: &AString<'_>| header_contains(&parsed, name, wanted);
+    let in_header = |name: &str, wanted: &AString<'_>| header_contains(parsed, name, wanted);
     match key {
         SearchKey::From(text) => in_header("From", text),
         SearchKey::To(text) => in_header("To", text),
@@ -121,11 +148,11 @@ fn content_matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
         SearchKey::Header(name, text) => {
             std::str::from_utf8(name.as_ref()).is_ok_and(|name| in_header(name, text))
         }
-        SearchKey::Body(text) => body_contains(&parsed, &folded(text.as_ref())),
+        SearchKey::Body(text) => body_contains(parsed, &folded(text.as_ref())),
         SearchKey::Text(text) => {
             let wanted = folded(text.as_ref());
             let headers = decoded_headers(parsed.root_part());
-            headers.contains(&wanted) || body_contains(&parsed, &wanted)
+            headers.contains(&wanted) || body_contains(parsed, &wanted)
         }
         _ => false,
     }

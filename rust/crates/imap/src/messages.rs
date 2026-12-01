@@ -16,10 +16,11 @@ use imap_types::sequence::SequenceSet;
 use mailadmin_store::{NewMessage, StoreError, Uid};
 
 use crate::flags::Marks;
+use crate::jobs::{Job, Work};
 use crate::mailboxes::{Listing, find};
 use crate::respond::{bad, data, no, no_with, note, ok, ok_with};
-use crate::search::{self, Candidate};
-use crate::session::{Context, LARGEST_MESSAGE, Outcome, Session, State, code};
+use crate::search;
+use crate::session::{Action, Context, LARGEST_MESSAGE, Outcome, Session, State, code, failed};
 use crate::view::{Picked, flags_response};
 
 struct Appended {
@@ -128,11 +129,6 @@ impl Session {
             CommandBody::ExpungeUid { sequence_set } => {
                 self.expunge(tag, Some(&sequence_set), context)
             }
-            CommandBody::Search {
-                charset,
-                criteria,
-                uid,
-            } => self.search(tag, (charset, criteria.as_ref(), uid), context),
             CommandBody::Store {
                 sequence_set,
                 kind,
@@ -206,6 +202,7 @@ impl Session {
             flags: marks.flags,
         };
         let uid = context.store.deliver(folder.id, message)?;
+        self.changed = true;
         if !marks.keywords.is_empty() {
             context
                 .store
@@ -230,7 +227,7 @@ impl Session {
             && expunge
             && !view.read_only
         {
-            context.store.expunge(view.folder, None)?;
+            self.changed |= !context.store.expunge(view.folder, None)?.is_empty();
         }
         self.state = State::Authenticated(account);
         Ok(vec![ok(tag, "closed")])
@@ -254,62 +251,12 @@ impl Session {
                 .map(|picked| picked.uid)
                 .collect()
         });
-        context.store.expunge(view.folder, only.as_deref())?;
+        self.changed |= !context
+            .store
+            .expunge(view.folder, only.as_deref())?
+            .is_empty();
         let mut responses = view.refresh(context.store, true)?;
         responses.push(ok(tag, "expunged"));
-        Ok(responses)
-    }
-
-    fn search(
-        &mut self,
-        tag: &Tag<'static>,
-        (charset, keys, by_uid): (Option<Charset<'static>>, &[SearchKey<'static>], bool),
-        context: &mut Context<'_>,
-    ) -> Outcome {
-        if let Some(charset) = &charset {
-            let name = format!("{charset:?}").to_ascii_uppercase();
-            if !name.contains("UTF-8") && !name.contains("US-ASCII") {
-                let bad_charset = Code::BadCharset {
-                    allowed: Vec::new(),
-                };
-                return Ok(vec![no_with(tag, bad_charset, "use UTF-8 or US-ASCII")]);
-            }
-        }
-        let State::Selected(_, view) = &mut self.state else {
-            return Self::not_selected(tag);
-        };
-        let mut responses = view.refresh(context.store, false)?;
-        let stored = context.store.messages(view.folder)?;
-        let largest_uid = view.known.last().map_or(0, |last| last.uid.0);
-        let largest_sequence = view.count();
-        let mut found = Vec::new();
-        for (picked, known) in view.numbered() {
-            let Ok(at) = stored.binary_search_by_key(&picked.uid, |message| message.uid) else {
-                continue;
-            };
-            let Some(message) = stored.get(at) else {
-                continue;
-            };
-            let raw = || context.store.read(view.folder, picked.uid).ok();
-            let candidate = Candidate {
-                sequence: picked.sequence.get(),
-                largest_sequence,
-                largest_uid,
-                stored: message,
-                marks: &known.marks,
-                raw: &raw,
-            };
-            if keys.iter().all(|key| search::matches(key, &candidate)) {
-                let number = if by_uid {
-                    NonZeroU32::new(picked.uid.0)
-                } else {
-                    Some(picked.sequence)
-                };
-                found.extend(number);
-            }
-        }
-        responses.push(data(Data::Search(found)));
-        responses.push(ok(tag, "searched"));
         Ok(responses)
     }
 
@@ -344,6 +291,7 @@ impl Session {
             if !write_marks(context, view.folder, (picked.uid, &new))? {
                 continue;
             }
+            self.changed = true;
             view.set_marks(picked, new.clone());
             responses.extend(view.announce(&new.keywords));
             if matches!(change.response, StoreResponse::Answer) {
@@ -374,7 +322,17 @@ impl Session {
         if matches!(transfer, Transfer::Move) && view.read_only {
             return Ok(vec![no(tag, "the mailbox is read-only")]);
         }
-        let picked: Vec<Picked> = view.pick(set, by_uid);
+        let mut picked: Vec<Picked> = view.pick(set, by_uid);
+        if by_uid {
+            // RFC 3501 6.4.8: a UID that is gone is ignored.
+            let mut present = Vec::with_capacity(picked.len());
+            for message in picked {
+                if context.store.message(view.folder, message.uid)?.is_some() {
+                    present.push(message);
+                }
+            }
+            picked = present;
+        }
         let uids: Vec<Uid> = picked.iter().map(|picked| picked.uid).collect();
         if uids.is_empty() {
             return Ok(vec![ok(tag, "nothing to do")]);
@@ -395,6 +353,7 @@ impl Session {
             }
             Err(error) => return Err(error),
         };
+        self.changed = true;
         let copied = NonZeroU32::new(destination.uidvalidity)
             .zip(uid_set(&uids))
             .zip(uid_set(&new))
@@ -437,5 +396,50 @@ fn write_marks(
         Ok(()) => Ok(true),
         Err(StoreError::NotFound) => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+/// More search keys than this in one command are refused: each is work for every message.
+const MOST_KEYS: usize = 100;
+
+impl Session {
+    /// `SEARCH`, done a piece at a time.
+    pub(crate) fn search(
+        &mut self,
+        tag: &Tag<'static>,
+        (charset, keys, by_uid): (Option<Charset<'static>>, Vec<SearchKey<'static>>, bool),
+        context: &mut Context<'_>,
+    ) -> Action {
+        let refused = |response| Action::Respond(vec![response]);
+        if let Some(charset) = &charset {
+            let name = format!("{charset:?}").to_ascii_uppercase();
+            if !name.contains("UTF-8") && !name.contains("US-ASCII") {
+                let bad_charset = Code::BadCharset {
+                    allowed: Vec::new(),
+                };
+                return refused(no_with(tag, bad_charset, "use UTF-8 or US-ASCII"));
+            }
+        }
+        if keys.iter().map(search::count).sum::<usize>() > MOST_KEYS {
+            return refused(bad(tag, "too many search keys"));
+        }
+        let State::Selected(_, view) = &mut self.state else {
+            return refused(bad(tag, "select a mailbox first"));
+        };
+        let before = match view.refresh(context.store, false) {
+            Ok(before) => before,
+            Err(error) => return refused(failed(tag, &error)),
+        };
+        Action::Stream(Job {
+            tag: tag.clone(),
+            waiting: view.numbered().map(|(picked, _)| picked).collect(),
+            work: Work::Search {
+                keys,
+                by_uid,
+                found: Vec::new(),
+            },
+            before,
+            finished: false,
+        })
     }
 }

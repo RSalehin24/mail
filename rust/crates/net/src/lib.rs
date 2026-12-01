@@ -6,6 +6,7 @@ mod connection;
 mod delivery;
 mod imap_accounts;
 mod imap_connection;
+mod imap_scanner;
 mod imap_server;
 mod judge;
 mod local_delivery;

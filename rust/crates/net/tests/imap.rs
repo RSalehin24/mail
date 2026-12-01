@@ -384,6 +384,130 @@ async fn repeated_wrong_passwords_are_slowed_down() {
 }
 
 #[tokio::test]
+async fn parallel_guesses_are_counted_like_one_after_another() {
+    let server = start().await;
+    let mut clients = Vec::new();
+    for _ in 0..15 {
+        clients.push(server.connect().await);
+    }
+    for client in &mut clients {
+        client
+            .send(&format!("a LOGIN {MAILBOX} wrong-password-entirely\r\n"))
+            .await;
+    }
+    let mut checked = 0;
+    for client in &mut clients {
+        let reply = client.until("a ").await;
+        checked += usize::from(reply.contains("AUTHENTICATIONFAILED"));
+    }
+    assert!(checked <= 5, "{checked}");
+}
+
+#[tokio::test]
+async fn many_clients_signing_in_together_with_the_right_password_all_get_in() {
+    let server = start().await;
+    let mut clients = Vec::new();
+    for _ in 0..10 {
+        clients.push(server.connect().await);
+    }
+    for client in &mut clients {
+        client
+            .send(&format!("a LOGIN {MAILBOX} \"{PASSWORD}\"\r\n"))
+            .await;
+    }
+    for client in &mut clients {
+        let reply = client.until("a ").await;
+        assert!(reply.contains("a OK "), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn a_chatty_client_cannot_outstay_the_time_to_sign_in() {
+    let mut short = settings();
+    short.timeouts.sign_in = Duration::from_millis(600);
+    let server = start_with(short).await;
+    let mut client = server.connect().await;
+    let started = Instant::now();
+    let mut told = String::new();
+    while !told.contains("* BYE") && started.elapsed() < Duration::from_secs(5) {
+        if client.stream.write_all(b"a NOOP\r\n").await.is_err() {
+            break;
+        }
+        let line = client.line().await;
+        if line.is_empty() {
+            break;
+        }
+        told.push_str(&line);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn only_append_may_be_large() {
+    let server = start().await;
+    let mut client = server.signed_in().await;
+    client.command("SELECT INBOX").await;
+    let endless = format!("a FETCH 1 ({}UID)\r\n", "UID ".repeat(1 << 18));
+    // The server may close before all of it is written.
+    let _ = client.stream.write_all(endless.as_bytes()).await;
+    let _ = client.stream.flush().await;
+    assert!(client.until("* BYE").await.contains("* BYE"));
+
+    let mut client = server.signed_in().await;
+    client.send("a SEARCH TEXT {1000000+}\r\n").await;
+    assert!(client.until("* BYE").await.contains("* BYE"));
+}
+
+#[tokio::test]
+async fn large_messages_go_in_and_come_out_and_the_connection_carries_on() {
+    let server = start().await;
+    let body = format!("Subject: large\r\n\r\n{}", "y".repeat(3_000_000));
+    for _ in 0..2 {
+        let mut client = server.signed_in().await;
+        client.command("SELECT INBOX").await;
+        let reply = client
+            .command(&format!("APPEND INBOX {{{}+}}\r\n{body}", body.len()))
+            .await;
+        assert!(reply.contains("APPENDUID"), "{}", reply.len());
+        let fetched = client.command("FETCH 1 BODY.PEEK[]").await;
+        assert!(fetched.len() > body.len() && fetched.contains(" OK "));
+        // The framing was renewed; the connection goes on, with pipelining too.
+        client.send("b NOOP\r\nc FETCH 1 UID\r\n").await;
+        let rest = client.until("c ").await;
+        assert!(rest.contains("b OK ") && rest.contains("UID 1"), "{rest}");
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_upload_does_not_block_other_large_commands() {
+    let server = start().await;
+    let mut stalled = server.signed_in().await;
+    stalled.send("a APPEND INBOX {3000000+}\r\n").await;
+    stalled.send(&"x".repeat(1_500_000)).await;
+    let mut other = server.signed_in().await;
+    let body = "y".repeat(2_000_000);
+    let reply = other
+        .command(&format!("APPEND INBOX {{{}+}}\r\n{body}", body.len()))
+        .await;
+    assert!(reply.contains("APPENDUID"), "{reply}");
+}
+
+#[tokio::test]
+async fn bad_authentication_data_ends_the_command_under_its_tag() {
+    let server = start().await;
+    let mut client = server.connect().await;
+    client.send("a AUTHENTICATE PLAIN\r\n").await;
+    client.line().await;
+    client.send("!!!not-base64\r\n").await;
+    assert!(client.until("a ").await.contains("a BAD "));
+    assert!(client.command("NOOP").await.contains(" OK "));
+}
+
+#[tokio::test]
 async fn an_account_may_only_hold_so_many_connections() {
     let server = start().await;
     let mut held = Vec::new();

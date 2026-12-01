@@ -12,9 +12,17 @@ pub(crate) fn name_of(mailbox: &Mailbox<'_>) -> Option<String> {
         Mailbox::Inbox => Some("INBOX".to_owned()),
         Mailbox::Other(other) => {
             let bytes: &[u8] = other.as_ref();
-            bytes
+            let mut name = bytes
                 .is_ascii()
-                .then(|| String::from_utf8_lossy(bytes).into_owned())
+                .then(|| String::from_utf8_lossy(bytes).into_owned())?;
+            let first = name.find(DELIMITER).unwrap_or(name.len());
+            if name
+                .get(..first)
+                .is_some_and(|level| level.eq_ignore_ascii_case("INBOX"))
+            {
+                name.replace_range(..first, "INBOX");
+            }
+            Some(name)
         }
     }
 }

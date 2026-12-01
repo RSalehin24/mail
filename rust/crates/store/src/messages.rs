@@ -212,6 +212,38 @@ impl Store {
         Ok(())
     }
 
+    /// The index entry of one message, without listing the folder.
+    pub fn message(&self, folder: FolderId, uid: Uid) -> Result<Option<Message>, StoreError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT size, internal_date, flags, file, id FROM messages
+                 WHERE folder_id = ?1 AND uid = ?2",
+                params![folder.0, uid.0],
+                |row| {
+                    let message = Message {
+                        uid,
+                        size: row.get::<_, i64>(0)?.unsigned_abs(),
+                        internal_date: row.get(1)?,
+                        flags: Flags(row.get(2)?),
+                        keywords: Vec::new(),
+                        file: row.get(3)?,
+                    };
+                    Ok((message, row.get::<_, i64>(4)?))
+                },
+            )
+            .optional()?;
+        let Some((mut message, id)) = found else {
+            return Ok(None);
+        };
+        message.keywords = self
+            .connection
+            .prepare("SELECT keyword FROM keywords WHERE message_id = ?1 ORDER BY keyword")?
+            .query_map([id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(Some(message))
+    }
+
     /// The raw bytes of one message, checked against the recorded checksum.
     pub fn read(&self, folder: FolderId, uid: Uid) -> Result<Vec<u8>, StoreError> {
         let (file, expected): (String, String) = self

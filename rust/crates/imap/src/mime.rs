@@ -62,6 +62,8 @@ fn addresses(headers: Headers<'_>, name: &str) -> Vec<Address<'static>> {
                 Some(address) => split_address(address),
                 None => (None, None),
             };
+            // A missing host would read as the start of a group (RFC 3501 7.4.2).
+            let host = host.or_else(|| local.is_some().then(|| b".MISSING-HOST-NAME.".to_vec()));
             Address {
                 name: nstring(mailbox.name().map(restore)),
                 adl: NString::NIL,
@@ -140,6 +142,15 @@ fn single(part: MessagePart<'_>, extended: bool) -> BodyStructure<'static> {
             envelope: Box::new(envelope(root.headers())),
             body_structure: Box::new(body_structure(root, extended)),
             number_of_lines: lines(body),
+        }
+    } else if kind.eq_ignore_ascii_case("message")
+        && subtype(content_type, "").eq_ignore_ascii_case("rfc822")
+    {
+        // No message could be read inside. The `message/rfc822` form requires one, so it is
+        // shown as plain bytes.
+        SpecificFields::Basic {
+            r#type: text("application"),
+            subtype: text("octet-stream"),
         }
     } else if kind.eq_ignore_ascii_case("text") || part.is_multipart() {
         // A multipart without parts is shown as text.
@@ -247,9 +258,11 @@ pub(crate) fn section(
 fn numbered<'a>(root: MessagePart<'a>, path: &Part) -> Option<MessagePart<'a>> {
     let mut current = root;
     for (depth, number) in path.0.as_ref().iter().enumerate() {
-        // Below a message/rfc822 part the numbers refer to the message inside it.
+        // Below a message/rfc822 part the numbers refer to the message inside it; below any
+        // other single part there is nothing.
         let container = match current.nested() {
             Some(nested) if depth > 0 => nested.root_part(),
+            None if depth > 0 && !current.is_multipart() => return None,
             _ => current,
         };
         let index = usize::try_from(number.get()).ok()? - 1;

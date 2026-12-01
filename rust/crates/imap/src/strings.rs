@@ -2,9 +2,13 @@
 
 use imap_types::core::{IString, Literal, NString};
 
-/// A quoted string or literal. IMAP strings cannot hold NUL, so NUL bytes are dropped.
+/// A quoted string or literal. IMAP strings cannot hold NUL, so each is replaced by `?`,
+/// which keeps every size and offset true.
 pub(crate) fn istring(mut bytes: Vec<u8>) -> IString<'static> {
-    bytes.retain(|&byte| byte != 0);
+    bytes
+        .iter_mut()
+        .filter(|byte| **byte == 0)
+        .for_each(|byte| *byte = b'?');
     // Without NUL every byte sequence is a valid literal, so the fallback is never taken.
     IString::try_from(bytes).unwrap_or_else(|_| IString::from(Literal::unvalidated(Vec::new())))
 }

@@ -45,7 +45,7 @@ pub fn describe(raw: &[u8]) -> Option<Response<'static>> {
         marks: &marks,
         raw: Some(raw),
     };
-    let items = Vec1::try_from(fetch::items(&names, &subject)).ok()?;
+    let items = Vec1::try_from(fetch::items(&names, &subject)?).ok()?;
     Some(Response::Data(Data::Fetch {
         seq: std::num::NonZeroU32::MIN,
         items,

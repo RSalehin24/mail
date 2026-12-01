@@ -4,6 +4,7 @@
 mod fetch;
 mod fetching;
 mod flags;
+mod jobs;
 mod mailboxes;
 mod messages;
 mod mime;
@@ -18,7 +19,8 @@ mod view;
 #[cfg(fuzzing)]
 pub mod fuzzing;
 
-pub use session::{Action, Context, FetchJob, LARGEST_MESSAGE, Login, Session};
+pub use jobs::Job;
+pub use session::{Action, Context, LARGEST_MESSAGE, Login, Session};
 
 #[cfg(test)]
 mod tests;

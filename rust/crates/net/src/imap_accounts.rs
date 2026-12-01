@@ -11,6 +11,8 @@ use mailadmin_core::{Address, Secret};
 use mailadmin_store::{AccountId, Store};
 use tokio::task::spawn_blocking;
 
+use crate::permits::client_of;
+
 /// Connections one account may hold at once (03-PROTOCOLS section 8).
 pub(crate) const PER_ACCOUNT: usize = 15;
 
@@ -39,6 +41,9 @@ pub struct SignIn {
     store: Arc<Mutex<Store>>,
     hasher: Arc<PasswordHasher>,
     shared: Arc<Mutex<Shared>>,
+    /// One sign-in at a time, so that each sees the failures before it. Hashing is one at a
+    /// time anyway.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A signed-in connection; dropping it frees the account's slot.
@@ -71,6 +76,7 @@ impl SignIn {
             store,
             hasher,
             shared: Arc::default(),
+            turn: Arc::default(),
         }
     }
 
@@ -79,10 +85,12 @@ impl SignIn {
         (address, password): (Option<Address>, Secret<String>),
         peer: IpAddr,
     ) -> Result<Session, Refusal> {
-        let mut subjects = vec![Subject::Client(peer)];
+        // A single IPv6 host can use any address of its /64.
+        let mut subjects = vec![Subject::Client(client_of(peer))];
         if let Some(address) = &address {
             subjects.push(Subject::Account(address.as_str().to_owned()));
         }
+        let _turn = self.turn.lock().await;
         if lock(&self.shared)
             .throttle
             .blocked_for(&subjects, Instant::now())

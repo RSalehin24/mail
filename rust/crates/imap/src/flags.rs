@@ -37,8 +37,7 @@ impl Marks {
                 }
             }
         }
-        marks.keywords.sort();
-        marks.keywords.dedup();
+        tidy(&mut marks.keywords);
         marks.within_limits().then_some(marks)
     }
 
@@ -54,8 +53,7 @@ impl Marks {
     pub(crate) fn with(&self, other: &Self) -> Option<Self> {
         let mut keywords = self.keywords.clone();
         keywords.extend(other.keywords.iter().cloned());
-        keywords.sort();
-        keywords.dedup();
+        tidy(&mut keywords);
         let marks = Self {
             flags: self.flags.with(other.flags),
             keywords,
@@ -70,7 +68,12 @@ impl Marks {
             keywords: self
                 .keywords
                 .iter()
-                .filter(|word| !other.keywords.contains(word))
+                .filter(|word| {
+                    !other
+                        .keywords
+                        .iter()
+                        .any(|gone| gone.eq_ignore_ascii_case(word))
+                })
                 .cloned()
                 .collect(),
         }
@@ -88,6 +91,13 @@ impl Marks {
             .map(Flag::Keyword);
         system.chain(keywords).map(FlagFetch::Flag).collect()
     }
+}
+
+/// Sorted, each word once whatever its case; the first spelling is kept.
+fn tidy(keywords: &mut Vec<String>) {
+    // Stable, so earlier spellings stay ahead of later ones.
+    keywords.sort_by_key(|word| word.to_ascii_lowercase());
+    keywords.dedup_by(|later, earlier| later.eq_ignore_ascii_case(earlier));
 }
 
 /// The flags every mailbox offers.

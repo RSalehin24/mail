@@ -2,15 +2,11 @@
 //!
 //! No sockets here. The caller parses commands, calls [`Session::command`] and sends what
 //! comes back. Two things are handed back to the caller: checking a password (it is slow and
-//! must not hold the store) and `FETCH`, which yields one message at a time so that a large
-//! mailbox is never held in memory.
-
-use std::collections::VecDeque;
+//! must not hold the store) and the [`Job`]s of `FETCH` and `SEARCH`, done a piece at a time.
 
 use imap_types::auth::AuthMechanism;
 use imap_types::command::{Command, CommandBody};
 use imap_types::core::{Atom, Tag, Text, Vec1};
-use imap_types::fetch::MessageDataItemName;
 use imap_types::response::{
     Capability, Code, CodeOther, Data, Greeting, GreetingKind, Response, Status,
 };
@@ -18,8 +14,9 @@ use mailadmin_core::{Address, Secret};
 use mailadmin_store::{AccountId, Store, StoreError};
 
 use crate::fetch;
+use crate::jobs::{Job, Work};
 use crate::respond::{bad, data, no, no_with, ok};
-use crate::view::{Picked, View};
+use crate::view::View;
 
 /// Largest message accepted by `APPEND` (03-PROTOCOLS section 8).
 pub const LARGEST_MESSAGE: usize = 25 * 1024 * 1024;
@@ -29,8 +26,8 @@ pub const LARGEST_MESSAGE: usize = 25 * 1024 * 1024;
 pub enum Action {
     /// Send these, in order.
     Respond(Vec<Response<'static>>),
-    /// Send what [`Session::fetch_next`] returns until it returns `None`.
-    Fetch(FetchJob),
+    /// Send what [`Session::stream_next`] returns until it returns `None`.
+    Stream(Job),
     /// Check the password, then call [`Session::logged_in`].
     Authenticate(Login),
     /// Send these and close the connection.
@@ -46,17 +43,6 @@ pub struct Login {
     pub address: Option<Address>,
     /// The password given.
     pub password: Secret<String>,
-}
-
-/// A `FETCH` under way.
-#[derive(Debug)]
-pub struct FetchJob {
-    pub(crate) tag: Tag<'static>,
-    pub(crate) waiting: VecDeque<Picked>,
-    pub(crate) names: Vec<MessageDataItemName<'static>>,
-    /// Told before the first message: what changed in the mailbox.
-    pub(crate) before: Vec<Response<'static>>,
-    pub(crate) finished: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +61,8 @@ pub(crate) enum State {
 #[derive(Debug)]
 pub struct Session {
     pub(crate) state: State,
+    /// Set when a command changes what other connections can see.
+    pub(crate) changed: bool,
 }
 
 /// The store and the time a command runs at.
@@ -133,6 +121,7 @@ impl Session {
     pub fn new() -> Self {
         Self {
             state: State::NotAuthenticated,
+            changed: false,
         }
     }
 
@@ -150,6 +139,33 @@ impl Session {
     #[must_use]
     pub fn is_authenticated(&self) -> bool {
         !matches!(self.state, State::NotAuthenticated)
+    }
+
+    /// Whether anything changed since the last call, so that waiting clients should look.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Runs a command of an unknown client that needs no store, so that strangers never make
+    /// others wait; gives the command back otherwise.
+    pub fn command_offline(
+        &self,
+        command: Command<'static>,
+    ) -> Result<Action, Box<Command<'static>>> {
+        if self.is_authenticated() {
+            return Err(Box::new(command));
+        }
+        let Command { tag, body } = command;
+        Ok(match body {
+            CommandBody::Capability => Action::Respond(vec![
+                data(Data::Capability(capabilities())),
+                ok(&tag, "capability"),
+            ]),
+            CommandBody::Noop => Action::Respond(vec![ok(&tag, "done")]),
+            CommandBody::Id { .. } => Action::Respond(identification(&tag)),
+            CommandBody::Login { username, password } => self.login(tag, (username, password)),
+            body => return Err(Box::new(Command { tag, body })),
+        })
     }
 
     /// Whether `IDLE` is allowed now.
@@ -256,6 +272,11 @@ impl Session {
                 macro_or_item_names,
                 uid,
             } => return self.fetch(tag, (sequence_set, macro_or_item_names, uid), &mut context),
+            CommandBody::Search {
+                charset,
+                criteria,
+                uid,
+            } => return self.search(tag, (charset, criteria.into_inner(), uid), &mut context),
             body => self.authenticated_command(tag, body, &mut context),
         };
         Action::Respond(outcome.unwrap_or_else(|error| vec![failed(tag, &error)]))
@@ -317,39 +338,15 @@ impl Session {
         if fetch::unsupported(&names) {
             return Action::Respond(vec![bad(tag, "BINARY is not supported")]);
         }
-        Action::Fetch(FetchJob {
+        if names.len() > fetch::MOST_ITEMS {
+            return Action::Respond(vec![bad(tag, "too many items")]);
+        }
+        Action::Stream(Job {
             tag: tag.clone(),
             waiting: view.pick(&set, by_uid).into(),
-            names,
+            work: Work::Fetch(names),
             before,
             finished: false,
         })
-    }
-
-    /// The next responses of a `FETCH`; `None` once the tagged reply has been returned.
-    pub fn fetch_next(
-        &mut self,
-        job: &mut FetchJob,
-        store: &mut Store,
-    ) -> Option<Vec<Response<'static>>> {
-        if !job.before.is_empty() {
-            return Some(std::mem::take(&mut job.before));
-        }
-        let State::Selected(_, view) = &mut self.state else {
-            return None;
-        };
-        if job.finished {
-            return None;
-        }
-        let Some(picked) = job.waiting.pop_front() else {
-            job.finished = true;
-            return Some(vec![ok(&job.tag, "fetch done")]);
-        };
-        Some(
-            crate::fetching::one(view, store, (picked, &job.names)).unwrap_or_else(|error| {
-                job.finished = true;
-                vec![failed(&job.tag, &error)]
-            }),
-        )
     }
 }

@@ -13,7 +13,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use crate::imap_connection::{Connection, ImapTimeouts, Shared};
+use crate::imap_connection::{BUDGET_MIB, Connection, ImapTimeouts, Shared};
 use crate::permits::{ConnectionLimits, Permits};
 use crate::{Changes, SignIn, TlsSource};
 
@@ -72,7 +72,7 @@ impl ImapServer {
             sign_in: backend.sign_in,
             changes: backend.changes,
             timeouts: settings.timeouts,
-            large_commands: Arc::new(Semaphore::new(1)),
+            budget: Arc::new(Semaphore::new(BUDGET_MIB as usize)),
         });
         Self {
             settings,
