@@ -2,6 +2,7 @@
 //!
 //! Secrets arrive here already hashed or sealed; the store never sees a plain one.
 
+use mailadmin_core::Secret;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::files::random_name;
@@ -11,7 +12,7 @@ use crate::{Store, StoreError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expiring {
     /// Hashed or sealed value.
-    pub value: String,
+    pub value: Secret<String>,
     /// First moment it is no longer valid.
     pub expires: i64,
 }
@@ -22,9 +23,9 @@ pub struct Admin {
     /// Whether setup has completed; once true it never reopens.
     pub initialized: bool,
     /// Argon2id hash; empty before setup.
-    pub password_hash: String,
+    pub password_hash: Secret<String>,
     /// Sealed TOTP secret; empty before setup.
-    pub totp_secret: String,
+    pub totp_secret: Secret<String>,
     /// Time step of the last accepted TOTP code, which may not be used again.
     pub last_step: i64,
     /// Digest of the setup token.
@@ -37,15 +38,15 @@ pub struct Admin {
 #[derive(Debug, Clone)]
 pub struct Initialization {
     /// Digest of the setup token used; setup is refused if it is no longer the current one.
-    pub bootstrap_digest: String,
+    pub bootstrap_digest: Secret<String>,
     /// Argon2id hash of the chosen password.
-    pub password_hash: String,
+    pub password_hash: Secret<String>,
     /// Sealed TOTP secret.
-    pub totp_secret: String,
+    pub totp_secret: Secret<String>,
     /// Time step of the code that proved the secret.
     pub totp_step: i64,
     /// Digests of the single-use recovery codes.
-    pub recovery_verifiers: Vec<String>,
+    pub recovery_verifiers: Secret<Vec<String>>,
     /// Unix time.
     pub now: i64,
 }
@@ -61,8 +62,8 @@ impl Store {
             |row| {
                 Ok(Admin {
                     initialized: row.get(0)?,
-                    password_hash: row.get(1)?,
-                    totp_secret: row.get(2)?,
+                    password_hash: Secret::new(row.get(1)?),
+                    totp_secret: Secret::new(row.get(2)?),
                     last_step: row.get(3)?,
                     bootstrap: expiring(row.get(4)?, row.get(5)?),
                     enrollment: expiring(row.get(6)?, row.get(7)?),
@@ -93,7 +94,7 @@ impl Store {
     fn update_open_setup(&mut self, statement: &str, value: &Expiring) -> Result<(), StoreError> {
         let changed = self
             .connection
-            .execute(statement, params![value.value, value.expires])?;
+            .execute(statement, params![value.value.expose(), value.expires])?;
         if changed == 0 {
             Err(StoreError::SetupClosed)
         } else {
@@ -112,16 +113,16 @@ impl Store {
              bootstrap_expiry = 0, enrollment_secret = NULL, enrollment_expiry = 0
              WHERE id = 1 AND initialized = 0 AND bootstrap_hash = ?4",
             params![
-                setup.password_hash,
-                setup.totp_secret,
+                setup.password_hash.expose(),
+                setup.totp_secret.expose(),
                 setup.totp_step,
-                setup.bootstrap_digest
+                setup.bootstrap_digest.expose()
             ],
         )?;
         if changed == 0 {
             return Err(StoreError::SetupClosed);
         }
-        replace_recovery_codes(&transaction, &setup.recovery_verifiers)?;
+        replace_recovery_codes(&transaction, setup.recovery_verifiers.expose())?;
         audit(&transaction, setup.now, ("setup", "initialized"))?;
         transaction.commit()?;
         Ok(())
@@ -138,7 +139,10 @@ impl Store {
 }
 
 fn expiring(value: Option<String>, expires: i64) -> Option<Expiring> {
-    value.map(|value| Expiring { value, expires })
+    value.map(|value| Expiring {
+        value: Secret::new(value),
+        expires,
+    })
 }
 
 fn replace_recovery_codes(connection: &Connection, verifiers: &[String]) -> Result<(), StoreError> {

@@ -1,0 +1,8 @@
+EHELO c
+MAIL FROM:<a@b>
+RCPT TO:<u@h>
+DATA
+x
+.
+MAIL FROM:<e@b>
+.

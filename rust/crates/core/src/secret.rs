@@ -4,7 +4,7 @@ use std::fmt;
 ///
 /// `Debug` and `Display` print a fixed mask; the value is only reachable through
 /// [`Secret::expose`], so every use of the real value is visible in a code search.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secret<T>(T);
 
 const MASK: &str = "***";

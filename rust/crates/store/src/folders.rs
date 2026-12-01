@@ -104,7 +104,8 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a folder and its messages. Folders below it are kept.
+    /// Deletes a folder and its messages. Folders below it are kept. A file error comes after
+    /// the folder is already gone: the files left behind are quarantined at the next start.
     pub fn delete_folder(&mut self, account: AccountId, name: &str) -> Result<(), StoreError> {
         let name = changeable_name(name)?;
         let transaction = self

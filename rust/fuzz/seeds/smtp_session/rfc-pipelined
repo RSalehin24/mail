@@ -1,0 +1,9 @@
+AEHLO c
+MAIL FROM:<a@b> SIZE=10 BODY=8BITMIME
+RCPT TO:<u@h>
+DATA
+Subject: x
+
+..dot
+.
+QUIT

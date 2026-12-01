@@ -1,0 +1,24 @@
+[package]
+name = "mailadmin-fuzz"
+description = "Fuzz targets (nightly, workstation only: rust/deploy/fuzz.sh)"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the nightly toolchain and these crates never reach the release build.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+mailadmin-smtp = { path = "../crates/smtp" }
+smtp-proto = "=0.2.5"
+
+[[bin]]
+name = "smtp_session"
+path = "fuzz_targets/smtp_session.rs"
+test = false
+doc = false
+bench = false

@@ -15,6 +15,7 @@ pub fn run(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
     let [directory] = arguments else {
         return Err("usage: bootstrap DATA_DIR".into());
     };
+    require_empty_or_ours(Path::new(directory))?;
     let mut store = data_directory::open(directory)?;
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
     let token = issue_setup_token(&mut store, Path::new(directory), now)?;
@@ -22,6 +23,20 @@ pub fn run(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
         "Setup token, valid for 30 minutes and shown only now:\n{}",
         token.expose()
     ))
+}
+
+/// A first run starts in an empty directory; anything else without a database is a mistyped
+/// path, which must not be filled with a new store and keys.
+fn require_empty_or_ours(directory: &Path) -> Result<(), Box<dyn Error>> {
+    if directory.join("mailadmin.db").is_file() || std::fs::read_dir(directory)?.next().is_none() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} holds other files and no mail store",
+            directory.display()
+        )
+        .into())
+    }
 }
 
 #[cfg(test)]
@@ -38,6 +53,16 @@ mod tests {
         assert_eq!(token(&first).len(), 64);
         assert_ne!(token(&first), token(&second));
         assert!(directory.path().join("keys").is_file());
+    }
+
+    #[test]
+    fn a_directory_with_unrelated_files_is_left_alone() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("notes.txt"), "mine").expect("file");
+        let path = directory.path().to_str().expect("utf8");
+        assert!(run(&[path]).is_err());
+        assert!(!directory.path().join("mailadmin.db").exists());
+        assert!(!directory.path().join("keys").exists());
     }
 
     #[test]

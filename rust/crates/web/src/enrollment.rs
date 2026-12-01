@@ -57,7 +57,7 @@ pub struct Confirmation {
     /// The new dashboard password.
     pub password: Secret<String>,
     /// A current code from the authenticator.
-    pub code: String,
+    pub code: Secret<String>,
 }
 
 /// Issues a new setup token (replacing any earlier one), creating the sealing keys if needed.
@@ -74,7 +74,7 @@ pub fn issue_setup_token(
     let keys = SecretKeys::load_or_create(data_directory)?;
     let token = random_hex(TOKEN_BYTES)?;
     store.set_bootstrap(&Expiring {
-        value: keys.digest(&token, TOKEN_PURPOSE),
+        value: Secret::new(keys.digest(&token, TOKEN_PURPOSE)),
         expires: now + TOKEN_SECONDS,
     })?;
     Ok(Secret::new(token))
@@ -101,7 +101,7 @@ impl<'a> Enrollment<'a> {
         }
         let secret = TotpSecret::generate().ok_or(SetupError::Random)?;
         self.store.set_enrollment(&Expiring {
-            value: self.keys.seal(secret.bytes(), ENROLLMENT_PURPOSE)?,
+            value: Secret::new(self.keys.seal(secret.bytes(), ENROLLMENT_PURPOSE)?),
             expires: now + SECRET_SECONDS,
         })?;
         Ok(secret)
@@ -122,20 +122,22 @@ impl<'a> Enrollment<'a> {
             .ok_or(SetupError::Denied)?;
         let secret = self.offered(&offered)?;
         let step = secret
-            .matching_step(&request.code, now)
+            .matching_step(request.code.expose(), now)
             .ok_or(SetupError::WrongCode)?;
         let codes = (0..RECOVERY_CODES)
             .map(|_| random_hex(RECOVERY_BYTES))
             .collect::<Result<Vec<_>, _>>()?;
         self.store.initialize_admin(&Initialization {
-            bootstrap_digest: self.keys.digest(request.token.expose(), TOKEN_PURPOSE),
-            password_hash: hasher.hash(&request.password)?,
-            totp_secret: self.keys.seal(secret.bytes(), TOTP_PURPOSE)?,
+            bootstrap_digest: Secret::new(self.keys.digest(request.token.expose(), TOKEN_PURPOSE)),
+            password_hash: Secret::new(hasher.hash(&request.password)?),
+            totp_secret: Secret::new(self.keys.seal(secret.bytes(), TOTP_PURPOSE)?),
             totp_step: step,
-            recovery_verifiers: codes
-                .iter()
-                .map(|code| self.keys.digest(code, RECOVERY_PURPOSE))
-                .collect(),
+            recovery_verifiers: Secret::new(
+                codes
+                    .iter()
+                    .map(|code| self.keys.digest(code, RECOVERY_PURPOSE))
+                    .collect(),
+            ),
             now,
         })?;
         Ok(codes.into_iter().map(Secret::new).collect())
@@ -149,7 +151,7 @@ impl<'a> Enrollment<'a> {
                 current.expires > now
                     && self
                         .keys
-                        .matches(token.expose(), &current.value, TOKEN_PURPOSE)
+                        .matches(token.expose(), current.value.expose(), TOKEN_PURPOSE)
             });
         if valid {
             Ok(admin)
@@ -159,7 +161,7 @@ impl<'a> Enrollment<'a> {
     }
 
     fn offered(&self, offered: &Expiring) -> Result<TotpSecret, SetupError> {
-        let bytes = self.keys.open(&offered.value, ENROLLMENT_PURPOSE)?;
+        let bytes = self.keys.open(offered.value.expose(), ENROLLMENT_PURPOSE)?;
         Ok(TotpSecret::from_bytes(bytes))
     }
 }
@@ -214,7 +216,7 @@ mod tests {
             Confirmation {
                 token: self.token.clone(),
                 password: Secret::new(PASSWORD.to_owned()),
-                code: secret.code(now / 30).expect("code"),
+                code: Secret::new(secret.code(now / 30).expect("code")),
             }
         }
     }
@@ -232,10 +234,13 @@ mod tests {
         assert!(admin.initialized && admin.bootstrap.is_none() && admin.enrollment.is_none());
         assert_eq!(admin.last_step, NOW / 30);
         assert_eq!(
-            PasswordHasher::new().verify(&request.password, Some(&admin.password_hash)),
+            PasswordHasher::new().verify(&request.password, Some(admin.password_hash.expose())),
             Ok(true)
         );
-        let sealed = setup.keys.open(&admin.totp_secret, "totp").expect("open");
+        let sealed = setup
+            .keys
+            .open(admin.totp_secret.expose(), "totp")
+            .expect("open");
         assert_eq!(sealed, secret.bytes());
         let stored = setup.store.unused_recovery_codes().expect("codes");
         assert_eq!((codes.len(), stored.len()), (5, 5));
@@ -248,6 +253,24 @@ mod tests {
         assert!(matches!(setup.begin(NOW), Err(SetupError::Denied)));
         let reissued = issue_setup_token(&mut setup.store, setup.directory.path(), NOW);
         assert!(matches!(reissued, Err(SetupError::Closed)));
+    }
+
+    #[test]
+    fn debug_output_holds_no_code_hash_or_sealed_secret() {
+        let mut setup = setup();
+        let secret = setup.begin(NOW).expect("begin");
+        let request = setup.request(&secret, NOW);
+        let shown = format!("{request:?} {:?}", setup.store.admin().expect("record"));
+        let admin = setup.store.admin().expect("record");
+        for hidden in [
+            request.code.expose(),
+            request.password.expose(),
+            request.token.expose(),
+            admin.bootstrap.expect("token").value.expose(),
+            admin.enrollment.expect("secret").value.expose(),
+        ] {
+            assert!(!shown.contains(hidden.as_str()), "{shown}");
+        }
     }
 
     #[test]
@@ -290,7 +313,7 @@ mod tests {
             Err(SetupError::Password(PasswordError::Unacceptable))
         ));
         let mut wrong = setup.request(&secret, NOW);
-        wrong.code = secret.code(NOW / 30 + 5).expect("code");
+        wrong.code = Secret::new(secret.code(NOW / 30 + 5).expect("code"));
         assert!(matches!(
             setup.confirm(&wrong, NOW),
             Err(SetupError::WrongCode)

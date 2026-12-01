@@ -1,0 +1,7 @@
+EHLO c
+STARTTLS
+EHLO c
+MAIL FROM:<>
+RCPT TO:<postmaster>
+RSET
+VRFY x

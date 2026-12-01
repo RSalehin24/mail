@@ -6,7 +6,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
@@ -25,6 +25,9 @@ pub enum KeyError {
     /// The key file could not be read or written.
     #[error("key file error: {0}")]
     Io(#[from] std::io::Error),
+    /// The key file is a link or other special file, or others than its owner may use it.
+    #[error("the key file must be a regular file only its owner can access (0600)")]
+    Exposed,
     /// The key file is not two 32-byte keys.
     #[error("the key file is damaged")]
     Damaged,
@@ -51,7 +54,7 @@ impl std::fmt::Debug for SecretKeys {
 impl SecretKeys {
     /// Reads the keys that exist; never creates them.
     pub fn load(data_directory: &Path) -> Result<Self, KeyError> {
-        let bytes = fs::read(data_directory.join(FILE_NAME))?;
+        let bytes = read_private(&data_directory.join(FILE_NAME))?;
         let (sealing, digest) = bytes
             .split_at_checked(KEY_BYTES)
             .filter(|(_, rest)| rest.len() == KEY_BYTES)
@@ -111,6 +114,15 @@ impl SecretKeys {
     }
 }
 
+fn read_private(path: &Path) -> Result<Vec<u8>, KeyError> {
+    // Not `metadata`: a link to a private file elsewhere is not accepted either.
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(KeyError::Exposed);
+    }
+    Ok(fs::read(path)?)
+}
+
 /// Writes new keys so that the file is either absent or complete.
 fn create(data_directory: &Path) -> Result<(), KeyError> {
     let mut bytes = [0_u8; KEY_BYTES * 2];
@@ -146,8 +158,6 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     fn keys() -> (tempfile::TempDir, SecretKeys) {
@@ -193,6 +203,27 @@ mod tests {
         assert!(again.matches("token", &digest, "bootstrap"));
         assert!(!again.matches("token", &digest, "recovery"));
         assert!(!again.matches("other", &digest, "bootstrap"));
+    }
+
+    #[test]
+    fn a_key_file_others_can_use_or_a_link_to_one_is_refused() {
+        let (directory, _) = keys();
+        let path = directory.path().join("keys");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("expose");
+        assert!(matches!(
+            SecretKeys::load(directory.path()),
+            Err(KeyError::Exposed)
+        ));
+
+        let (elsewhere, _) = self::keys();
+        let (linked, _) = self::keys();
+        let link = linked.path().join("keys");
+        fs::remove_file(&link).expect("remove");
+        std::os::unix::fs::symlink(elsewhere.path().join("keys"), &link).expect("link");
+        assert!(matches!(
+            SecretKeys::load_or_create(linked.path()),
+            Err(KeyError::Exposed)
+        ));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use argon2::{
-    Algorithm, Argon2, Params, PasswordHasher as _, PasswordVerifier as _, Version,
-    password_hash::Error as HashError,
+    ARGON2ID_IDENT, Algorithm, Argon2, Params, PasswordHash, PasswordHasher as _,
+    PasswordVerifier as _, Version, password_hash::Error as HashError,
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use mailadmin_core::Secret;
@@ -80,10 +80,13 @@ impl PasswordHasher {
         password: &Secret<String>,
         stored: Option<&str>,
     ) -> Result<bool, PasswordError> {
+        let hash = stored.unwrap_or(NOBODY);
+        if !within_bounds(hash) {
+            return Err(PasswordError::InvalidHash);
+        }
         let argon2 = argon2()?;
         let _turn = self.turn();
-        let outcome =
-            argon2.verify_password(password.expose().as_bytes(), stored.unwrap_or(NOBODY));
+        let outcome = argon2.verify_password(password.expose().as_bytes(), hash);
         match outcome {
             Ok(()) => Ok(stored.is_some()),
             Err(HashError::PasswordInvalid) => Ok(false),
@@ -97,6 +100,22 @@ impl PasswordHasher {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Verification obeys what the stored text asks for, so anything but Argon2id with at most our
+/// memory and passes is refused: a damaged database must not break the memory bound.
+fn within_bounds(stored: &str) -> bool {
+    let Ok(hash) = PasswordHash::new(stored) else {
+        return false;
+    };
+    let Ok(params) = Params::try_from(&hash) else {
+        return false;
+    };
+    hash.algorithm == ARGON2ID_IDENT
+        && hash.version == Some(Version::V0x13.into())
+        && params.m_cost() <= MEMORY_KIB
+        && params.t_cost() <= PASSES
+        && params.p_cost() == LANES
 }
 
 fn argon2() -> Result<Argon2<'static>, PasswordError> {
@@ -164,6 +183,26 @@ mod tests {
                 hasher.verify(&secret("password"), Some(stored)),
                 Err(PasswordError::InvalidHash),
                 "{stored:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_hash_cannot_ask_for_another_algorithm_or_more_work() {
+        let hasher = PasswordHasher::new();
+        for (from, to) in [
+            ("argon2id", "argon2i"),
+            ("argon2id", "argon2d"),
+            ("v=19", "v=16"),
+            ("m=65536", "m=262144"),
+            ("t=2", "t=4"),
+            ("p=1", "p=2"),
+        ] {
+            let stored = REFERENCE.replace(from, to);
+            assert_eq!(
+                hasher.verify(&secret("password"), Some(&stored)),
+                Err(PasswordError::InvalidHash),
+                "{stored}"
             );
         }
     }
