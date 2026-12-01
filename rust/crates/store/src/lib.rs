@@ -6,6 +6,7 @@
 //! retries.
 
 mod accounts;
+mod admin;
 mod error;
 mod files;
 mod folders;
@@ -15,6 +16,7 @@ mod schema;
 mod store;
 
 pub use accounts::AccountId;
+pub use admin::{Admin, Expiring, Initialization};
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
 pub use messages::{Flags, Message, NewMessage, Uid};

@@ -1,6 +1,7 @@
 //! Delivering, reading, flagging and removing messages.
 
 use aws_lc_rs::digest;
+use mailadmin_core::hex;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{FolderId, Store, StoreError};
@@ -236,9 +237,5 @@ impl Store {
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let hash = digest::digest(&digest::SHA256, bytes);
-    hash.as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(digest::digest(&digest::SHA256, bytes).as_ref())
 }

@@ -310,6 +310,7 @@ dependencies = [
  "aws-lc-rs",
  "mailadmin-core",
  "mailadmin-store",
+ "mailadmin-web",
  "rusqlite",
  "rustls",
  "tempfile",
@@ -343,6 +344,18 @@ dependencies = [
  "mailadmin-core",
  "proptest",
  "rusqlite",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "mailadmin-web"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "mailadmin-auth",
+ "mailadmin-core",
+ "mailadmin-store",
  "tempfile",
  "thiserror",
 ]

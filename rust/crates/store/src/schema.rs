@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::StoreError;
 
-const MIGRATIONS: &[&str] = &[MAIL_SCHEMA];
+const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA];
 
 const MAIL_SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -57,6 +57,36 @@ CREATE TABLE keywords (
 );
 ";
 
+/// The sign-in tables, with the old dashboard's columns so its API shapes stay true. Sessions,
+/// challenges and rate limits arrive with the routes that use them.
+const ADMIN_SCHEMA: &str = "
+CREATE TABLE admin_auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    initialized INTEGER NOT NULL DEFAULT 0,
+    password_hash TEXT NOT NULL DEFAULT '',
+    totp_secret TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0,
+    last_step INTEGER NOT NULL DEFAULT -1,
+    bootstrap_hash TEXT,
+    bootstrap_expiry INTEGER NOT NULL DEFAULT 0,
+    enrollment_secret TEXT,
+    enrollment_expiry INTEGER NOT NULL DEFAULT 0,
+    pending_secret TEXT,
+    pending_expiry INTEGER NOT NULL DEFAULT 0,
+    pending_session TEXT,
+    recovery_required INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO admin_auth (id) VALUES (1);
+CREATE TABLE recovery_codes (verifier TEXT PRIMARY KEY, consumed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE audit_logs (
+    id INTEGER PRIMARY KEY,
+    created INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    request_id TEXT NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -77,5 +107,36 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         transaction.execute_batch(statements)?;
         transaction.pragma_update(None, "user_version", found + 1)?;
         transaction.commit()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_from_the_first_version_keeps_its_data_when_migrated() {
+        let mut connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(MAIL_SCHEMA).expect("first schema");
+        connection
+            .execute_batch(
+                "INSERT INTO meta (key, value) VALUES ('uidvalidity', 7);
+                 PRAGMA user_version = 1;",
+            )
+            .expect("data");
+
+        migrate(&mut connection).expect("migrate");
+
+        let read = |sql: &str| {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .expect("query")
+        };
+        assert_eq!(read("PRAGMA user_version"), 2);
+        assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
+        assert_eq!(
+            read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
+            1
+        );
     }
 }

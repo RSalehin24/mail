@@ -51,6 +51,9 @@ pub enum StoreError {
     /// The folder is one of those every account must have.
     #[error("this folder cannot be renamed or deleted")]
     ProtectedFolder,
+    /// The dashboard is already set up, or the setup token is no longer current.
+    #[error("setup is closed")]
+    SetupClosed,
     /// No such account, folder or message.
     #[error("not found")]
     NotFound,

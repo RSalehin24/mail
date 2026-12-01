@@ -52,7 +52,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 3.3 | Accounts and folders: create with six special folders, UIDs, UIDVALIDITY; folder create, rename, delete (special folders protected); account delete (no archive: 7.4); no mailbox quota (D-155) | done | 3.1 | 4 h 0 min | property tests for UID invariants | |
 | 3.4 | Password hashing (Argon2id m=64 MiB, t=3, p=1, one at a time); no Maddy hash import, the password is reset at cutover (D-142) | done | 3.3 | 1 h 30 min | known-vector tests | approved (D-153) |
 | 3.5 | ~~Importer~~ dropped: the server starts empty (D-156) | done | | 0 h 0 min | not built | answered |
-| 3.6 | First-run enrolment: `mailadmin bootstrap` (token, password, TOTP, recovery codes); no import of the old dashboard state (D-146) | todo | 3.1 | 1 h 0 min | enrolment test, same JSON as `/api/setup` | |
+| 3.6 | First-run enrolment: `mailadmin bootstrap` (token, password, TOTP, recovery codes); no import of the old dashboard state (D-146) | done | 3.1 | 1 h 0 min | enrolment tests in `crates/web`; the `/api/setup` JSON and QR are checked with the route in 7.3 | |
 | 3.7 | ~~Exporter~~ dropped (D-156) | done | | 0 h 0 min | not built | answered |
 | 3.8 | Quarantine instead of deletion, list and restore (`mailadmin quarantine`), refusal to start on a lost database | done | 3.2 | 2 h 0 min | tests in `crates/store` | answered (D-156, D-157) |
 | | **R1 total** | | | 17 h 30 min | | |
