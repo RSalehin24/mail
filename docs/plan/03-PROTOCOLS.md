@@ -29,8 +29,9 @@ Goal of the subset: the smallest command set that real clients and real senders 
    - SPF (7208) result recorded in `Authentication-Results`.
    - DKIM (6376) signatures verified (RSA-SHA256, Ed25519-SHA256); result recorded.
    - DMARC (7489) evaluated from SPF and DKIM alignment; the policy decides Junk versus Inbox (`p=reject` or `quarantine` failures go to Junk, `none` goes to Inbox).
-   - The sender domain must have an MX or A record (require MX), checked with a 10 s resolver timeout and a negative cache; failure goes to Junk.
-   - Mail arriving through Cloudflare Email Routing breaks SPF and often DMARC alignment (it re-sends from Cloudflare). Messages from the Cloudflare routing hosts are judged on the original authentication results Cloudflare adds (and ARC, 8617), not on our own SPF. Mail on `direct` domains (04-DOMAINS) is judged on our own checks.
+   - The sender domain must have an MX or address record (require MX); a null MX (RFC 7505) counts as none; failure goes to Junk.
+   - As built (R2, D-159): Junk if the sender domain cannot receive mail, DMARC fails with `p=reject` or `quarantine`, or SPF fails hard without an aligned DMARC pass. A broken DKIM signature alone, softfail and neutral are only recorded. A DNS failure that may pass (timeout, server error) judges nothing. Lookups: 5 s, 2 attempts, resolver cache including negative answers; all checks together at most 60 s.
+   - Mail arriving through Cloudflare Email Routing breaks SPF and often DMARC alignment (it re-sends from Cloudflare). Messages from the Cloudflare routing hosts are judged on the original authentication results Cloudflare adds (and ARC, 8617), not on our own SPF. Mail on `direct` domains (04-DOMAINS) is judged on our own checks. **This rule is not built yet:** it needs ARC and arrives in R5 (05-DEPENDENCIES section 13); until then forwarded mail is judged like any other.
 5. Message headers: add `Received`, `Authentication-Results`, `Return-Path` (final delivery) once, strip any pre-existing `Authentication-Results` claiming our hostname.
 6. Size and structure limits (section 8); then delivery: write the message to a temporary file, `fsync` it, rename it into the account directory, `fsync` the directories, commit the index row, and only then send `250`. A crash before `250` means the sender retries; a crash after `250` loses nothing.
 7. Multiple recipients: one transaction, per-recipient result at `RCPT`; local delivery is all-or-nothing per recipient, never partial for a single recipient.
@@ -60,7 +61,7 @@ Evaluation limits: 10 DNS lookups, 2 void lookups, 5 s per lookup, 20 s per eval
 ### 4.2 DKIM (RFC 6376, 8463)
 Verify only; accept `rsa-sha256` (min key 1024 bits for verification, warn below 2048) and `ed25519-sha256`; canonicalisation `relaxed/relaxed` and `simple`; max 10 signatures verified per message; max header size per signature bounded.
 ### 4.3 DMARC (RFC 7489)
-Organisational domain from the public suffix list (embedded list, updated with the release); aggregate reports not sent in the first release (cut); failure reports not sent.
+Organisational domain found by DNS tree walk (RFC 9989, as `mail-auth` does it; no public suffix list is embedded, D-159); aggregate reports not sent in the first release (cut); failure reports not sent.
 ### 4.4 Outbound DKIM
 Brevo signs the relayed mail with the domain's DKIM keys (CNAME records shown in the dashboard checklist per subdomain). If the relay is ever replaced by direct delivery, signing moves into the server (Ed25519 plus RSA dual signing); that is a later stage and not part of the first release.
 ### 4.5 ARC (RFC 8617)

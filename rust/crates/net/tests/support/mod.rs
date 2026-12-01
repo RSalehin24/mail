@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mailadmin_auth::{Arrival, Verdict};
 use mailadmin_core::Address;
 use mailadmin_net::{
-    ConnectionLimits, DeliverySettings, LocalDelivery, SmtpServer, SmtpSettings, Timeouts,
+    ConnectionLimits, DeliverySettings, Judge, LocalDelivery, SmtpServer, SmtpSettings, Storage,
+    Timeouts,
 };
 use mailadmin_smtp::Limits;
 use mailadmin_store::Store;
@@ -15,6 +17,21 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+
+/// Stands in for the sender checks: mail from a `spam.example` sender is junk.
+struct BySender;
+
+impl Judge for BySender {
+    async fn judge(&self, arrival: Arrival<'_>) -> Verdict {
+        let junk = arrival
+            .sender
+            .is_some_and(|sender| sender.ends_with("@spam.example"));
+        Verdict {
+            junk,
+            header: format!("Authentication-Results: mail.rsalehin24.me; test={junk}\r\n"),
+        }
+    }
+}
 
 /// Creates (or opens) a store with the two mailboxes the tests send to.
 pub fn open_store(directory: &Path) -> Store {
@@ -33,19 +50,24 @@ pub fn open_store(directory: &Path) -> Store {
 
 /// The bytes of every message in a mailbox's INBOX.
 pub fn inbox_messages(store: &Store, mailbox: &str) -> Vec<Vec<u8>> {
+    folder_messages(store, mailbox, "INBOX")
+}
+
+/// The bytes of every message in one folder of a mailbox.
+pub fn folder_messages(store: &Store, mailbox: &str, folder: &str) -> Vec<Vec<u8>> {
     let address = Address::parse(mailbox).expect("address");
     let account = store
         .find_account(&address)
         .expect("find")
         .expect("account");
-    let inbox = store
-        .folder_id(account, "INBOX")
+    let found = store
+        .folder_id(account, folder)
         .expect("query")
-        .expect("inbox");
-    let messages = store.messages(inbox).expect("list");
+        .expect("folder");
+    let messages = store.messages(found).expect("list");
     messages
         .iter()
-        .map(|message| store.read(inbox, message.uid).expect("read"))
+        .map(|message| store.read(found, message.uid).expect("read"))
         .collect()
 }
 
@@ -69,13 +91,17 @@ impl Server {
         let mut opened = open_store(data);
         opened.repair().expect("repair");
         let store = Arc::new(Mutex::new(opened));
+        let spool = data.join("spool");
         let delivery = LocalDelivery::new(
-            Arc::clone(&store),
+            Storage {
+                store: Arc::clone(&store),
+                spool_directory: &spool,
+            },
             DeliverySettings {
                 hostname: "mail.rsalehin24.me".to_owned(),
                 postmaster: Address::parse("mail@rsalehin24.me").expect("address"),
             },
-            &data.join("spool"),
+            BySender,
         )
         .expect("delivery");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -92,6 +118,10 @@ impl Server {
 
     pub fn inbox(&self, mailbox: &str) -> Vec<Vec<u8>> {
         inbox_messages(&self.store.lock().expect("lock"), mailbox)
+    }
+
+    pub fn junk(&self, mailbox: &str) -> Vec<Vec<u8>> {
+        folder_messages(&self.store.lock().expect("lock"), mailbox, "Junk")
     }
 
     pub fn directory(&self) -> &Path {

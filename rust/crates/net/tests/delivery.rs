@@ -31,9 +31,29 @@ async fn accepted_mail_is_in_the_inbox_with_trace_headers() {
 
     let messages = server.inbox("mail@rsalehin24.me");
     let text = String::from_utf8(messages.first().expect("message").clone()).expect("utf8");
-    assert!(text.starts_with("Return-Path: <a@sender.example>\r\nReceived: from client"));
+    assert!(text.starts_with(
+        "Return-Path: <a@sender.example>\r\n\
+         Authentication-Results: mail.rsalehin24.me; test=false\r\n\
+         Received: from client"
+    ));
     assert!(text.ends_with("Subject: hello\r\n\r\n.dot\r\n"), "{text}");
     assert!(!text.contains("forged"));
+}
+
+#[tokio::test]
+async fn mail_judged_junk_goes_to_the_junk_folder_with_the_verdict_recorded() {
+    let server = Server::start().await;
+    let mut client = Client::connect(server.address).await;
+    let forged = "Authentication-Results: mail.rsalehin24.me; spf=pass\r\nSubject: x\r\n\r\n";
+    let reply = client
+        .send_message("a@spam.example", &["mail@rsalehin24.me"], forged)
+        .await;
+    assert!(reply.starts_with("250"), "{reply}");
+    assert!(server.inbox("mail@rsalehin24.me").is_empty());
+    let junk = server.junk("mail@rsalehin24.me");
+    let text = String::from_utf8(junk.first().expect("message").clone()).expect("utf8");
+    assert!(text.contains("Authentication-Results: mail.rsalehin24.me; test=true"));
+    assert!(!text.contains("spf=pass"), "{text}");
 }
 
 #[tokio::test]

@@ -8,17 +8,22 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mailadmin_auth::{Arrival, Verdict};
 use mailadmin_core::Address;
 use mailadmin_smtp::{Envelope, Reply};
 use mailadmin_store::{Flags, FolderId, NewMessage, Store, StoreError};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 use crate::spool::{IN_MEMORY, Spool, SpoolDirectory};
 use crate::trace::{HeaderProblem, Receipt, stamp};
-use crate::{Delivery, Incoming};
+use crate::{Delivery, Incoming, Judge};
+
+/// The checks have their own limits per lookup; this bounds them all together.
+const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
 /// What inbound delivery needs to know about this server.
 #[derive(Debug, Clone)]
@@ -30,38 +35,45 @@ pub struct DeliverySettings {
 }
 
 #[derive(Debug)]
-struct Shared {
+struct Shared<J> {
+    judge: J,
     store: Arc<Mutex<Store>>,
     settings: DeliverySettings,
     spool: SpoolDirectory,
     /// Only one message too large for memory is loaded for processing at a time.
-    large: Semaphore,
+    large: Arc<Semaphore>,
     messages: AtomicU64,
 }
 
-/// Delivers accepted mail into the store.
-#[derive(Debug, Clone)]
-pub struct LocalDelivery(Arc<Shared>);
+/// Delivers accepted mail into the store: the Inbox, or Junk if `J` says so.
+#[derive(Debug)]
+pub struct LocalDelivery<J>(Arc<Shared<J>>);
 
-impl LocalDelivery {
-    /// Delivery into `store`, spooling large messages below `spool_directory`.
-    pub fn new(
-        store: Arc<Mutex<Store>>,
-        settings: DeliverySettings,
-        spool_directory: &Path,
-    ) -> io::Result<Self> {
+/// Where delivery keeps mail and the files of messages still arriving.
+#[derive(Debug)]
+pub struct Storage<'a> {
+    /// The open store.
+    pub store: Arc<Mutex<Store>>,
+    /// Where large messages are spooled while they arrive.
+    pub spool_directory: &'a Path,
+}
+
+impl<J: Judge> LocalDelivery<J> {
+    /// Delivery into `storage`, judged by `judge`.
+    pub fn new(storage: Storage<'_>, settings: DeliverySettings, judge: J) -> io::Result<Self> {
         Ok(Self(Arc::new(Shared {
-            store,
+            judge,
+            store: storage.store,
             settings,
-            spool: SpoolDirectory::create(spool_directory)?,
-            large: Semaphore::new(1),
+            spool: SpoolDirectory::create(storage.spool_directory)?,
+            large: Arc::new(Semaphore::new(1)),
             messages: AtomicU64::new(0),
         })))
     }
 }
 
-impl Delivery for LocalDelivery {
-    type Message = Receiving;
+impl<J: Judge> Delivery for LocalDelivery<J> {
+    type Message = Receiving<J>;
 
     async fn recipient(&self, address: &str) -> Result<(), Reply> {
         let shared = Arc::clone(&self.0);
@@ -82,7 +94,7 @@ impl Delivery for LocalDelivery {
         }
     }
 
-    async fn begin(&self, envelope: Envelope, peer: IpAddr) -> Receiving {
+    async fn begin(&self, envelope: Envelope, peer: IpAddr) -> Receiving<J> {
         Receiving {
             shared: Arc::clone(&self.0),
             envelope,
@@ -95,15 +107,15 @@ impl Delivery for LocalDelivery {
 
 /// One message on its way in.
 #[derive(Debug)]
-pub struct Receiving {
-    shared: Arc<Shared>,
+pub struct Receiving<J> {
+    shared: Arc<Shared<J>>,
     envelope: Envelope,
     peer: IpAddr,
     spool: Spool,
     failed: Option<io::Error>,
 }
 
-impl Incoming for Receiving {
+impl<J: Judge> Incoming for Receiving<J> {
     async fn write(&mut self, data: Vec<u8>) {
         // Writes go to the page cache; the sync that makes mail durable happens in `finish`.
         if self.failed.is_none() {
@@ -115,50 +127,88 @@ impl Incoming for Receiving {
         let shared = Arc::clone(&self.shared);
         let _turn = if self.spool.len() > IN_MEMORY {
             // The semaphore is never closed.
-            shared.large.acquire().await.ok()
+            Arc::clone(&shared.large).acquire_owned().await.ok()
         } else {
             None
         };
-        spawn_blocking(move || self.store_message())
-            .await
-            .unwrap_or_else(|_| try_later())
+        if let Some(error) = self.failed {
+            return not_stored(&error.into());
+        }
+        let Self {
+            envelope,
+            peer,
+            spool,
+            ..
+        } = self;
+        let bytes = match spawn_blocking(move || spool.into_bytes()).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(error)) => return not_stored(&error.into()),
+            Err(_) => return try_later(),
+        };
+        let verdict = shared.verdict(&envelope, peer, &bytes).await;
+        let message = Message {
+            envelope,
+            peer,
+            bytes,
+            verdict,
+        };
+        spawn_blocking(move || {
+            shared
+                .try_store(&message)
+                .unwrap_or_else(|error| not_stored(&error))
+        })
+        .await
+        .unwrap_or_else(|_| try_later())
     }
 }
 
-impl Receiving {
-    fn store_message(self) -> Reply {
-        self.try_store().unwrap_or_else(|error| {
-            tracing::error!(component = "smtp", %error, "message was not stored");
-            if error.is_out_of_space() {
-                Reply::new(452, "4.3.1 mail system full")
-            } else {
-                try_later()
-            }
-        })
+/// A message that has arrived and been judged.
+struct Message {
+    envelope: Envelope,
+    peer: IpAddr,
+    bytes: Vec<u8>,
+    verdict: Option<Verdict>,
+}
+
+impl<J: Judge> Shared<J> {
+    /// `None` if the checks did not finish in time; such a message is not held against anyone.
+    async fn verdict(&self, envelope: &Envelope, peer: IpAddr, bytes: &[u8]) -> Option<Verdict> {
+        let arrival = Arrival {
+            peer,
+            helo: &envelope.helo,
+            sender: envelope.sender.as_deref(),
+            message: bytes,
+        };
+        let verdict = timeout(CHECK_LIMIT, self.judge.judge(arrival)).await;
+        if verdict.is_err() {
+            tracing::warn!(component = "smtp", "sender checks timed out");
+        }
+        verdict.ok()
     }
 
-    fn try_store(self) -> Result<Reply, StoreError> {
-        if let Some(error) = self.failed {
-            return Err(error.into());
-        }
-        let bytes = self.spool.into_bytes()?;
-        let shared = &self.shared;
+    fn try_store(&self, message: &Message) -> Result<Reply, StoreError> {
         let now = unix_time();
-        let number = shared.messages.fetch_add(1, Ordering::Relaxed);
+        let number = self.messages.fetch_add(1, Ordering::Relaxed);
         let id = format!("{now:x}-{number:x}");
         let receipt = Receipt {
-            hostname: &shared.settings.hostname,
-            envelope: &self.envelope,
-            peer: self.peer,
+            hostname: &self.settings.hostname,
+            envelope: &message.envelope,
+            peer: message.peer,
             id: &id,
             now,
         };
-        let message = match stamp(&bytes, receipt, None) {
-            Ok(message) => message,
+        let results = message.verdict.as_ref().map(|v| v.header.as_str());
+        let stamped = match stamp(&message.bytes, receipt, results) {
+            Ok(stamped) => stamped,
             Err(problem) => return Ok(refusal(problem)),
         };
-        let mut store = shared.store();
-        let folders = inboxes(&store, &self.envelope, &shared.settings.postmaster)?;
+        let junk = message.verdict.as_ref().is_some_and(|v| v.junk);
+        let folder = Destination {
+            name: if junk { "Junk" } else { "INBOX" },
+            postmaster: &self.settings.postmaster,
+        };
+        let mut store = self.store();
+        let folders = folder.of(&store, &message.envelope)?;
         if folders.is_empty() {
             // The accounts went away after RCPT; the retry will be told so.
             return Ok(try_later());
@@ -166,7 +216,7 @@ impl Receiving {
         store.deliver_copies(
             &folders,
             NewMessage {
-                bytes: &message,
+                bytes: &stamped,
                 internal_date: now,
                 flags: Flags::default(),
             },
@@ -175,31 +225,43 @@ impl Receiving {
     }
 }
 
-impl Shared {
+fn not_stored(error: &StoreError) -> Reply {
+    tracing::error!(component = "smtp", %error, "message was not stored");
+    if error.is_out_of_space() {
+        Reply::new(452, "4.3.1 mail system full")
+    } else {
+        try_later()
+    }
+}
+
+impl<J> Shared<J> {
     fn store(&self) -> MutexGuard<'_, Store> {
         // The store's own transactions keep it consistent if a holder panicked.
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// One inbox per receiving account, however many of its addresses were named.
-fn inboxes(
-    store: &Store,
-    envelope: &Envelope,
-    postmaster: &Address,
-) -> Result<Vec<FolderId>, StoreError> {
-    let mut folders = Vec::new();
-    for recipient in &envelope.recipients {
-        let Some(account) = store.resolve_recipient(recipient, postmaster)? else {
-            continue;
-        };
-        let inbox = store.folder_id(account, "INBOX")?;
-        match inbox {
-            Some(inbox) if !folders.contains(&inbox) => folders.push(inbox),
-            _ => {}
+/// The folder mail goes to in each receiving account.
+struct Destination<'a> {
+    name: &'static str,
+    postmaster: &'a Address,
+}
+
+impl Destination<'_> {
+    /// One folder per account, however many of its addresses were named.
+    fn of(&self, store: &Store, envelope: &Envelope) -> Result<Vec<FolderId>, StoreError> {
+        let mut folders = Vec::new();
+        for recipient in &envelope.recipients {
+            let Some(account) = store.resolve_recipient(recipient, self.postmaster)? else {
+                continue;
+            };
+            match store.folder_id(account, self.name)? {
+                Some(folder) if !folders.contains(&folder) => folders.push(folder),
+                _ => {}
+            }
         }
+        Ok(folders)
     }
-    Ok(folders)
 }
 
 fn refusal(problem: HeaderProblem) -> Reply {

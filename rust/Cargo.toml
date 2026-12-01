@@ -29,6 +29,7 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 thiserror = "=2.0.21"
 tempfile = "=3.27.0"
 smtp-proto = "=0.2.5"
+mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc-rs"] }
 time = { version = "=0.3.55", default-features = false, features = ["std", "formatting"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 
