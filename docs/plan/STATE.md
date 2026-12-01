@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-01.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-162).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-167).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -22,9 +22,9 @@ Last updated: 2026-12-01.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Break-tests and 30 min fuzz runs are done and their findings fixed (D-162).
-2. Ask the owner (batched, one AskUserQuestion call): (a) `cargo audit` fails because `chrono`, inside the approved `imap-codec`, is marked unmaintained (`RUSTSEC-2026-0543`): `make rust-check` is red until decided; (b) start R4 (submission, queue, relay) with `mail-builder` 2.0.1 and `webpki-roots` 1.0.12 (its licence CDLA-Permissive-2.0 goes into `deny.toml`); (c) the per-account sign-in throttle lets a stranger delay the owner; (d) whether to add a command to create mailboxes before the dashboard.
-3. Not approved yet: 4.8 live real-sender test, 5.9 client matrix, R4 onwards.
+1. Replace the IMAP library with our own parser, encoder and framing (D-163, D-167); repeat the R3 tests (unit, break-test, fuzz, `imaptest`). `make rust-check` is red at `cargo audit` until `chrono` is gone.
+2. R4 (D-164): submission, queue, relay, bounces, forwarding, crash tests, with `mail-builder` and `webpki-roots`. No live send (6.6 not approved).
+3. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox command (D-166).
 
 ## How to check
 - `make rust-check` (fails only at `cargo audit` until 2a is decided), `make rust-musl`.
