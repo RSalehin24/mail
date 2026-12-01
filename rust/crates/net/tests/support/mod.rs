@@ -28,6 +28,7 @@ impl Judge for BySender {
             .is_some_and(|sender| sender.ends_with("@spam.example"));
         Verdict {
             junk,
+            reason: junk.then_some("test"),
             header: format!("Authentication-Results: mail.rsalehin24.me; test={junk}\r\n"),
         }
     }

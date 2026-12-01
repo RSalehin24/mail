@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mailadmin_auth::{Arrival, Verdict};
 use mailadmin_core::Address;
-use mailadmin_smtp::{Envelope, HeaderProblem, Receipt, Reply, stamp};
+use mailadmin_smtp::{Envelope, HeaderProblem, Receipt, Reply, check_header_limits, stamp};
 use mailadmin_store::{Flags, FolderId, NewMessage, Store, StoreError};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
@@ -21,8 +21,8 @@ use tokio::time::timeout;
 use crate::spool::{IN_MEMORY, Spool, SpoolDirectory};
 use crate::{Changes, Delivery, Incoming, Judge};
 
-/// The checks have their own limits per lookup; this bounds them all together.
-const CHECK_LIMIT: Duration = Duration::from_secs(60);
+/// Each check has its own time limit; this is only a last resort above their sum.
+const CHECK_LIMIT: Duration = Duration::from_secs(90);
 
 /// What inbound delivery needs to know about this server.
 #[derive(Debug, Clone)]
@@ -148,6 +148,10 @@ impl<J: Judge> Incoming for Receiving<J> {
             Ok(Err(error)) => return not_stored(&error.into()),
             Err(_) => return try_later(),
         };
+        // Before anything parses it: parsing costs memory and time for every header.
+        if let Err(problem) = check_header_limits(&bytes) {
+            return refusal(problem);
+        }
         let verdict = shared.verdict(&envelope, peer, &bytes).await;
         let message = Message {
             envelope,
@@ -225,6 +229,9 @@ impl<J: Judge> Shared<J> {
         )?;
         drop(store);
         self.changes.announce();
+        // No addresses in the log (07-SECURITY).
+        let reason = message.verdict.as_ref().and_then(|v| v.reason);
+        tracing::info!(component = "smtp", junk, reason, "message stored");
         Ok(Reply::new(250, &format!("2.0.0 stored as {id}")))
     }
 }

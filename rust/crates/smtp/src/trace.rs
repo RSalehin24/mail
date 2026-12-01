@@ -35,6 +35,27 @@ pub struct Receipt<'a> {
     pub now: i64,
 }
 
+/// Refuses a header section over the limits. Measured to the first blank line, because that is
+/// as far as any reader may keep reading headers, whatever lies on the way. Check this before
+/// anything parses the message: parsers cost memory and time per header.
+pub fn check_header_limits(raw: &[u8]) -> Result<(), HeaderProblem> {
+    if raw.starts_with(b"\r\n") {
+        return Ok(());
+    }
+    let searched = raw.get(..LONGEST_HEADER + 4).unwrap_or(raw);
+    let length = match searched.windows(4).position(|window| window == b"\r\n\r\n") {
+        Some(at) => at + 2,
+        None => raw.len(),
+    };
+    let section = raw.get(..length).unwrap_or(raw);
+    let lines = || section.iter().filter(|&&byte| byte == b'\n').count();
+    if length > LONGEST_HEADER || lines() > MOST_HEADER_LINES {
+        Err(HeaderProblem::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
 /// The message to store: our trace headers, any `results` header, then the original without
 /// `Return-Path` and without `Authentication-Results` claiming to be ours.
 pub fn stamp(
@@ -42,7 +63,8 @@ pub fn stamp(
     receipt: Receipt<'_>,
     results: Option<&str>,
 ) -> Result<Vec<u8>, HeaderProblem> {
-    let (fields, rest) = header_section(raw)?;
+    check_header_limits(raw)?;
+    let (fields, rest) = header_section(raw);
     if count(&fields, "received") > MOST_HOPS {
         return Err(HeaderProblem::Loop);
     }
@@ -69,19 +91,15 @@ pub fn stamp(
 
 /// Splits off the header fields, each with its continuation lines. The rest starts with the
 /// blank line that ends the section, or with the first line that is not a header.
-fn header_section(raw: &[u8]) -> Result<(Vec<&[u8]>, &[u8]), HeaderProblem> {
+fn header_section(raw: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut fields: Vec<(usize, usize)> = Vec::new();
-    let (mut end, mut lines) = (0, 0);
+    let mut end = 0;
     for line in raw.split_inclusive(|&byte| byte == b'\n') {
         let continuation = matches!(line.first(), Some(b' ' | b'\t')) && !fields.is_empty();
         if !continuation && field_name(line).is_none() {
             break;
         }
         end += line.len();
-        lines += 1;
-        if end > LONGEST_HEADER || lines > MOST_HEADER_LINES {
-            return Err(HeaderProblem::TooLarge);
-        }
         match fields.last_mut() {
             Some(last) if continuation => last.1 = end,
             _ => fields.push((end - line.len(), end)),
@@ -91,7 +109,7 @@ fn header_section(raw: &[u8]) -> Result<(Vec<&[u8]>, &[u8]), HeaderProblem> {
         .into_iter()
         .filter_map(|(from, to)| raw.get(from..to))
         .collect();
-    Ok((fields, raw.get(end..).unwrap_or_default()))
+    (fields, raw.get(end..).unwrap_or_default())
 }
 
 /// The name before the colon: printable ASCII without spaces (RFC 5322 2.2), though the
@@ -273,6 +291,28 @@ mod tests {
             stamp_text(blank_first).expect("stamp"),
             format!("{ADDED}{blank_first}")
         );
+    }
+
+    #[test]
+    fn the_header_limits_cannot_be_stepped_around() {
+        // A line no one reads as a header does not end the section for every parser.
+        let hidden = format!(
+            "x y: 1\r\n{}\r\nbody\r\n",
+            "dkim-signature :v=2\r\n".repeat(2_000)
+        );
+        assert_eq!(
+            check_header_limits(hidden.as_bytes()),
+            Err(HeaderProblem::TooLarge)
+        );
+        let no_blank_line = "a:\r\n".repeat(100_000);
+        assert_eq!(
+            check_header_limits(no_blank_line.as_bytes()),
+            Err(HeaderProblem::TooLarge)
+        );
+        let long_body = format!("Subject: x\r\n\r\n{}", "line\r\n".repeat(10_000));
+        assert_eq!(check_header_limits(long_body.as_bytes()), Ok(()));
+        let body_only = format!("\r\n{}", "line\r\n".repeat(10_000));
+        assert_eq!(check_header_limits(body_only.as_bytes()), Ok(()));
     }
 
     #[test]

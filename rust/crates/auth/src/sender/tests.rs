@@ -316,14 +316,87 @@ async fn a_bounce_is_judged_on_the_greeting_name_and_needs_no_mail_records() {
     assert!(verdict.header.contains("smtp.helo=client.sender.example"));
 }
 
+/// The signature header(s) put in front of `MESSAGE` by `signed`.
+fn signature_of(message: &str) -> &str {
+    message.strip_suffix(MESSAGE).expect("signature")
+}
+
 #[tokio::test]
-async fn a_pile_of_signatures_is_not_verified() {
+async fn the_signature_cap_counts_what_the_verifier_verifies() {
     let published = dns();
     let one = signed(&published);
-    let signature = one.strip_suffix(MESSAGE).expect("signature");
-    let many = format!("{}{MESSAGE}", signature.repeat(11));
+    let spaced = signature_of(&one).replacen("DKIM-Signature:", "DKIM-Signature :", 1);
+    let many = format!("{}{MESSAGE}", spaced.repeat(100));
     let verdict = judge(published, GOOD_IP, Some("a@sender.example"), &many).await;
-    assert!(!verdict.header.contains("dkim=pass"), "{verdict:?}");
+    let passes = verdict.header.matches("dkim=pass").count();
+    assert!((1..=5).contains(&passes), "{passes}");
+    assert!(verdict.header.matches("dkim=").count() <= 10);
+    assert!(verdict.header.len() < 4 * 1024, "{}", verdict.header.len());
+}
+
+#[tokio::test]
+async fn many_signatures_do_not_junk_mail_that_is_properly_signed() {
+    let published = dns();
+    published.dmarc("sender.example", "v=DMARC1; p=reject");
+    let one = signed(&published);
+    let unrelated = signature_of(&one).replace("d=sender.example", "d=other.example");
+    let many = format!(
+        "{}{}{MESSAGE}",
+        unrelated.repeat(20),
+        signature_of(&one).repeat(11)
+    );
+    let verdict = judge(published, OTHER_IP, Some("a@sender.example"), &many).await;
+    assert!(!verdict.junk, "{verdict:?}");
+    assert!(verdict.header.contains("dmarc=pass"), "{}", verdict.header);
+}
+
+#[tokio::test]
+async fn signatures_of_other_domains_are_not_looked_up_beside_aligned_ones() {
+    let published = dns();
+    let one = signed(&published);
+    // The other domain's key is not in the table: looking it up would fail temporarily.
+    let unrelated = signature_of(&one).replace("d=sender.example", "d=slow.attacker.example");
+    let message = format!("{unrelated}{one}");
+    let verdict = judge(published, GOOD_IP, Some("a@sender.example"), &message).await;
+    assert!(!verdict.header.contains("temperror"), "{}", verdict.header);
+    assert!(verdict.header.contains("dkim=pass"), "{}", verdict.header);
+}
+
+#[tokio::test]
+async fn tricks_with_the_from_header_do_not_evade_dmarc() {
+    for from in [
+        "From: ceo@sender.example\r\nFrom: x@attacker.example",
+        "From: ceo@sender.example\r\nFrom : x@attacker.example",
+        "From: ceo@sender.example, x@attacker.example",
+        "From: ceo@sender.example.",
+    ] {
+        let published = dns();
+        published.add_mx("attacker.example", &["mx.attacker.example."]);
+        published.spf("attacker.example", "v=spf1 ip4:198.51.100.9 -all");
+        published.no_txt("_dmarc.attacker.example.");
+        published.dmarc("sender.example", "v=DMARC1; p=reject");
+        let message = format!("{from}\r\n\r\nb\r\n");
+        let verdict = judge(published, OTHER_IP, Some("x@attacker.example"), &message).await;
+        assert!(verdict.junk, "{from}: {verdict:?}");
+    }
+}
+
+#[tokio::test]
+async fn forwarded_mail_is_not_junked_because_a_lookup_failed() {
+    // No `_dmarc` entry at all: the lookup cannot be done.
+    let published = Dns::default();
+    published.add_mx("sender.example", &["mx.sender.example."]);
+    published.spf("sender.example", "v=spf1 ip4:192.0.2.1 -all");
+    let message = signed(&published);
+    let verdict = judge(published, OTHER_IP, Some("a@sender.example"), &message).await;
+    assert!(!verdict.junk, "{verdict:?}");
+}
+
+#[tokio::test]
+async fn a_junk_verdict_says_why() {
+    let failed = verdict(dns(), OTHER_IP).await;
+    assert_eq!(failed.reason, Some("SPF failed"));
+    assert_eq!(verdict(dns(), GOOD_IP).await.reason, None);
 }
 
 #[tokio::test]

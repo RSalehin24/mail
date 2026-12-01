@@ -98,8 +98,11 @@ fn open_store(config: &Config) -> Result<Store, Box<dyn Error>> {
 }
 
 fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
-    let chain = std::fs::read(&tls.certificate)?;
-    let key = std::fs::read(&tls.key)?;
+    let read = |path: &Path| {
+        std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    };
+    let chain = read(&tls.certificate)?;
+    let key = read(&tls.key)?;
     Ok(Arc::new(TlsSource::from_pem(&chain, &key)?))
 }
 

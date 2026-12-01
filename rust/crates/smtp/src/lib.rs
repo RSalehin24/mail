@@ -10,7 +10,7 @@ mod trace;
 
 pub use reply::Reply;
 pub use session::{Config, Envelope, Limits, Session, Step};
-pub use trace::{HeaderProblem, Receipt, stamp};
+pub use trace::{HeaderProblem, Receipt, check_header_limits, stamp};
 
 #[cfg(test)]
 mod tests;
