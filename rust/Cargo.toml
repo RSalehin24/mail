@@ -44,6 +44,8 @@ tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+# `cargo fuzz` builds with this; a few crates open a door for it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

@@ -15,6 +15,9 @@ mod session;
 mod strings;
 mod view;
 
+#[cfg(fuzzing)]
+pub mod fuzzing;
+
 pub use session::{Action, Context, FetchJob, LARGEST_MESSAGE, Login, Session};
 
 #[cfg(test)]

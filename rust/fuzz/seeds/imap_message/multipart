@@ -1,0 +1,17 @@
+From: =?utf-8?q?x?= <a@b>
+To: group: c@d;
+Subject: s
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: message/rfc822
+
+Subject: inner
+
+text
+--b
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="a\"b"
+
+x
+--b--

@@ -66,6 +66,22 @@ pub struct Message {
     pub(crate) file: String,
 }
 
+#[cfg(fuzzing)]
+impl Message {
+    /// An index entry without a file, for the fuzz targets.
+    #[must_use]
+    pub fn for_fuzzing(uid: Uid, size: u64, flags: Flags) -> Self {
+        Self {
+            uid,
+            size,
+            internal_date: 0,
+            flags,
+            keywords: Vec::new(),
+            file: String::new(),
+        }
+    }
+}
+
 impl Store {
     /// Stores a message durably. When this returns, the message survives a crash.
     pub fn deliver(
