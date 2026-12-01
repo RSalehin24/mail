@@ -11,19 +11,22 @@ Last updated: 2026-12-01.
 - **Branch:** `rewrite/rust-server`, local commits only, nothing pushed (D-153).
 - **Designs:** 00 to 04 and 06 to 09 and PLAN-TREE approved; 05 approved for R0 (later crate sets approved per stage); 10 is a working list.
 - **R0 done:** workspace, `make rust-check`, static musl binary (3.18 MB), systemd unit (`systemd-analyze security` 1.4), deploy and rollback scripts with tests, `/api/health` test stub, harness with a real-Maddy baseline. A testing subagent found deploy-script and stub bugs; all are fixed with regression tests. Idle memory of the proof binary about 2 MB.
-- **R1 in progress:** `mailadmin-core::Address` and `mailadmin-store`: 3.1, 3.2 and 3.8 (quarantine and restore) done, 3.3 partly. Independently break-tested; its findings are fixed with regression tests, including a real `kill -9` test. Nothing is imported (D-156).
+- **R1 done (2026-12-01), gate met:** unit and property tests, real `kill -9` test, quarantine and restore tests, `make rust-check` and the musl build pass.
+  - `core` (addresses, secrets, hex), `store` (accounts, folders with rename and delete, messages, quarantine, admin tables, migration 2), `auth` (Argon2id), `web` (sealing keys, TOTP, first-run setup), `mailadmin bootstrap` and `quarantine`.
+  - Two storage break-tests so far; the second found restore, lost-database and quarantine-overwrite defects, fixed with regression tests. The folder, password and setup code has a break-test running; verify and act on its report.
+  - Nothing is imported (D-156). Engineering choices open to the owner: D-158 (new `web` crate, key file `<data>/keys`, setup JSON and QR checked in 7.3).
 
 ## Approved to run without asking again (D-153)
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Finish 3.3 (folder rename and delete, account delete), then 3.4 (Argon2id m=64 MiB, t=3, p=1, one at a time, D-155) and 3.6 (`mailadmin bootstrap`).
-2. Spawn a testing subagent (D-152) on what changes, **and on the quarantine restore (`crates/store/src/quarantine.rs`, `mailadmin quarantine`) and the storage fixes made after the last break-test: none of these has been independently tested.**
-3. Then R2 (approved, D-153). When its server loop is built, switch on tokio `rt-multi-thread` and `signal` (D-155). R4 onwards needs new approval.
+1. R2 (approved, D-153), from 4.1: `crates/smtp`, a pure command parser and state machine on `smtp-proto`, with table tests; then 4.2 to 4.7. When the server loop is built, switch on tokio `rt-multi-thread` and `signal` (D-155).
+2. Fuzzing runs in a nightly builder container on the workstation (approved, D-153). No live real-sender test (4.8). R4 onwards needs new approval.
 
 ## Known limits
 - No free-space reserve yet: a completely full disk can block start-up and removal (add to 4.5).
-- `mailadmin quarantine` needs the server stopped.
+- `mailadmin quarantine` and `bootstrap` need the server stopped and must run as the data directory's owner.
+- The setup token has nowhere to be used until the HTTP routes exist (7.3).
 - `release-switch.sh` runs only `--version` before switching; `check-config` (02 section 9) arrives in R5.
 - Reserved mailbox names are recognised by `Address::is_reserved`; the create route (7.4) must refuse them.
 - `mailadmin.service` runs `serve --config`, which arrives in R5: the unit cannot be deployed before then.
