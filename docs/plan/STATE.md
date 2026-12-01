@@ -22,9 +22,14 @@ Last updated: 2026-12-01.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Act on the IMAP break-test report; rerun `imaptest` (`cargo test -p mailadmin --test imaptest -- --ignored`) and the corpus replay (`--test harness -- --ignored`) after fixes.
-2. Add IMAP fuzz targets and run the 30-minute gate runs (R2 SMTP rerun in progress on the final code).
-3. Then every approved stage is done. Left and not approved: 4.8 (live real-sender test), 5.9 (client matrix with the owner), R4 onwards. Ask the owner (batched) before starting any of them.
+1. Wait for the running break-test of the IMAP fixes and the fuzz runs; fix what they find.
+2. Ask the owner (batched, one AskUserQuestion call): (a) `cargo audit` fails because `chrono`, inside the approved `imap-codec`, is marked unmaintained (`RUSTSEC-2026-0543`): `make rust-check` is red until decided; (b) start R4 (submission, queue, relay) with `mail-builder` 2.0.1 and `webpki-roots` 1.0.12 (its licence CDLA-Permissive-2.0 goes into `deny.toml`); (c) the per-account sign-in throttle lets a stranger delay the owner; (d) whether to add a command to create mailboxes before the dashboard.
+3. Not approved yet: 4.8 live real-sender test, 5.9 client matrix, R4 onwards.
+
+## How to check
+- `make rust-check` (fails only at `cargo audit` until 2a is decided), `make rust-musl`.
+- Opt-in, from `rust/`: `cargo test -p mailadmin --test harness -- --ignored` (corpus, needs public DNS) and `--test imaptest -- --ignored` (needs Docker).
+- Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`.
 
 ## Known limits
 - Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start or to delete mail. Not exercised on a really full filesystem (needs root to mount one); it is not re-created until the next start. Backups (7.8) should leave it out.
