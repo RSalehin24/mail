@@ -104,6 +104,17 @@ mod tests {
     }
 
     #[test]
+    fn the_example_file_for_deployment_is_valid() {
+        let example = include_str!("../../../deploy/config.example.toml");
+        let config = parse(example).expect("config");
+        assert_eq!(config.smtp_listen.port(), 25);
+        // The commented-out section must be valid too once uncommented.
+        let with_tls = example.replace("\n# [tls]\n# certificate", "\n[tls]\ncertificate");
+        let with_tls = with_tls.replace("\n# key", "\nkey");
+        assert!(parse(&with_tls).expect("config").tls.is_some());
+    }
+
+    #[test]
     fn mistakes_stop_the_start() {
         for (from, to) in [
             ("hostname =", "hostnme ="),

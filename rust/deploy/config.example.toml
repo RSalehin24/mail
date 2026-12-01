@@ -1,0 +1,18 @@
+# /etc/mailadmin/config.toml — read-only to the service. No secrets belong here.
+
+# The server's name: greeting, trace headers and certificate.
+hostname = "mail.rsalehin24.me"
+primary_domain = "rsalehin24.me"
+# Receives mail for postmaster@ and abuse@ of every domain. Must be an existing mailbox.
+postmaster = "mail@rsalehin24.me"
+data_directory = "/var/lib/mailadmin"
+
+[smtp]
+# "[::]:25" takes both IPv6 and IPv4.
+listen = "[::]:25"
+
+# Optional until certificates are issued by the server itself (stage R5). Without it
+# STARTTLS is not offered.
+# [tls]
+# certificate = "/etc/mailadmin/tls/fullchain.pem"
+# key = "/etc/mailadmin/tls/privkey.pem"

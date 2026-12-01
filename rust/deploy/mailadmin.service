@@ -8,7 +8,8 @@ Wants=network-online.target
 Type=exec
 User=mailadmin
 Group=mailadmin
-# `serve --config` arrives in stage R5; this unit cannot be deployed before then.
+# `serve` only receives mail on port 25 so far (submission, IMAP and the dashboard follow in
+# R3 to R5); it needs the secrets file below, and has not yet run under this sandbox.
 ExecStart=/opt/mailadmin/current/mailadmin serve --config /etc/mailadmin/config.toml
 Restart=on-failure
 RestartSec=2
