@@ -16,12 +16,15 @@ Last updated: 2026-12-01.
   - Two storage break-tests so far; the second found restore, lost-database and quarantine-overwrite defects, fixed with regression tests. The folder, password and setup code has a break-test running; verify and act on its report.
   - Nothing is imported (D-156). Engineering choices open to the owner: D-158 (new `web` crate, key file `<data>/keys`, setup JSON and QR checked in 7.3).
 
+- **R2 and R3 built (2026-12-01):** inbound SMTP on 25 with sender checks, and IMAP on 993 (TLS, throttle, IDLE), both served by `mailadmin serve --config` (`rust/deploy/config.example.toml`). Crates: `smtp`, `imap`, `net`, `auth` added or grown. `imaptest` stress and checkpoint runs clean; corpus replay answers as 03 says. Independent break-tests after each group; findings fixed with regression tests. Nothing is deployed (the unit has not run under its sandbox).
+
 ## Approved to run without asking again (D-153)
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. R2 (approved, D-153), from 4.1: `crates/smtp`, a pure command parser and state machine on `smtp-proto`, with table tests; then 4.2 to 4.7. When the server loop is built, switch on tokio `rt-multi-thread` and `signal` (D-155).
-2. Fuzzing runs in a nightly builder container on the workstation (approved, D-153). No live real-sender test (4.8). R4 onwards needs new approval.
+1. Act on the IMAP break-test report; rerun `imaptest` (`cargo test -p mailadmin --test imaptest -- --ignored`) and the corpus replay (`--test harness -- --ignored`) after fixes.
+2. Add IMAP fuzz targets and run the 30-minute gate runs (R2 SMTP rerun in progress on the final code).
+3. Then every approved stage is done. Left and not approved: 4.8 (live real-sender test), 5.9 (client matrix with the owner), R4 onwards. Ask the owner (batched) before starting any of them.
 
 ## Known limits
 - Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start or to delete mail. Not exercised on a really full filesystem (needs root to mount one); it is not re-created until the next start. Backups (7.8) should leave it out.
@@ -34,8 +37,9 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - Open SMTP connections are cut without `421` on shutdown.
 - For later stages (from break-testing): restoring an older database reuses UIDs under the same UIDVALIDITY, so the restore (7.8) must raise UIDVALIDITY; IMAP CREATE must drop a trailing `/` and cap folders per account (5.3); sign-in must check `accounts.status` and `recovery_required` (7.3); password hashing must not run while the store is held (R2/R5 wiring).
 - `release-switch.sh` runs only `--version` before switching; `check-config` (02 section 9) arrives in R5.
+- Creating mailboxes and setting passwords has no command or screen yet (R5, 7.4): until then only tests can create accounts, so a deployment would have no mailbox.
 - Reserved mailbox names are recognised by `Address::is_reserved`; the create route (7.4) must refuse them.
-- `mailadmin.service` runs `serve --config`, which arrives in R5: the unit cannot be deployed before then.
+- `mailadmin.service` runs `serve --config`, which now serves 25 and 993; it has not run under the unit's sandbox, and needs the secrets file the unit loads.
 - The deploy health check watches PID and restart count only; probe `/api/health` once the real server exists.
 - The Maddy baseline uses the repository's 0.9.5 test fixture, not the removed production config (`rust/harness/README.md`).
 - Owner action open: change the old mailbox password anywhere it is still used (D-142).

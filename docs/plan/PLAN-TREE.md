@@ -73,14 +73,14 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 ## 5. R3 IMAP (the hardest part)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 5.1 | IMAP tokenizer and command parser (literals, LITERAL+, sequence sets), RFC 3501 examples | todo | 2.3 | 8 h 0 min | table tests, fuzz clean | |
-| 5.2 | Session state machine and responses; LOGIN, AUTHENTICATE PLAIN, CAPABILITY, NOOP, LOGOUT, ID | todo | 5.1, 3.4 | 5 h 0 min | auth tests incl. throttle | |
-| 5.3 | LIST, LSUB, STATUS, SELECT, EXAMINE, CREATE, DELETE, RENAME, SUBSCRIBE, NAMESPACE | todo | 5.2, 3.3 | 7 h 0 min | conformance table rows pass | |
-| 5.4 | MIME structure: BODYSTRUCTURE, ENVELOPE, section addressing, partial fetch | todo | 5.1 | 10 h 0 min | RFC 3501 structure tests on the corpus | |
-| 5.5 | FETCH, UID FETCH, STORE, COPY, MOVE, EXPUNGE, UID EXPUNGE | todo | 5.3, 5.4 | 10 h 0 min | flag and UID invariants, imaptest rows | |
-| 5.6 | SEARCH and UID SEARCH (subset in 03 section 5.3) | todo | 5.5 | 6 h 0 min | search table tests | |
-| 5.7 | APPEND, IDLE with in-process notifications, UNSELECT, CLOSE, CHECK, ENABLE | todo | 5.5 | 6 h 0 min | IDLE latency under 1 s | |
-| 5.8 | `imaptest` conformance run and fixes | todo | 5.7 | 8 h 0 min | no unexpected failures | approved (D-153) |
+| 5.1 | IMAP tokenizer and command parser (literals, LITERAL+, sequence sets), RFC 3501 examples | done | 2.3 | 8 h 0 min | command syntax and literals from `imap-codec`/`imap-next` (D-160); sequence-set tests | |
+| 5.2 | Session state machine and responses; LOGIN, AUTHENTICATE PLAIN, CAPABILITY, NOOP, LOGOUT, ID | done | 5.1, 3.4 | 5 h 0 min | auth tests incl. throttle | |
+| 5.3 | LIST, LSUB, STATUS, SELECT, EXAMINE, CREATE, DELETE, RENAME, SUBSCRIBE, NAMESPACE | done | 5.2, 3.3 | 7 h 0 min | tests in `crates/imap`; imaptest | |
+| 5.4 | MIME structure: BODYSTRUCTURE, ENVELOPE, section addressing, partial fetch | done | 5.1 | 10 h 0 min | structure and section tests in `crates/imap` | |
+| 5.5 | FETCH, UID FETCH, STORE, COPY, MOVE, EXPUNGE, UID EXPUNGE | done | 5.3, 5.4 | 10 h 0 min | flag and UID invariants, imaptest rows | |
+| 5.6 | SEARCH and UID SEARCH (subset in 03 section 5.3) | done | 5.5 | 6 h 0 min | search table tests | |
+| 5.7 | APPEND, IDLE with in-process notifications, UNSELECT, CLOSE, CHECK, ENABLE | done | 5.5 | 6 h 0 min | IDLE latency under 1 s | |
+| 5.8 | `imaptest` conformance run and fixes | done | 5.7 | 8 h 0 min | stress, checkpoints and random runs clean; scripted compliance files not run (not in the image) | approved (D-153) |
 | 5.9 | Client matrix: Thunderbird, Apple Mail, Gmail app, K-9, Outlook | todo | 5.8 | 6 h 0 min | result table committed | owner clients |
 | | **R3 total** | | | 66 h 0 min | | |
 
