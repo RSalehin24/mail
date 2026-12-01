@@ -12,7 +12,11 @@ data_directory = "/var/lib/mailadmin"
 listen = "[::]:25"
 
 # Optional until certificates are issued by the server itself (stage R5). Without it
-# STARTTLS is not offered.
+# STARTTLS is not offered and IMAP cannot be served.
 # [tls]
 # certificate = "/etc/mailadmin/tls/fullchain.pem"
 # key = "/etc/mailadmin/tls/privkey.pem"
+
+# Reading mail (IMAP over TLS). Needs [tls].
+# [imap]
+# listen = "[::]:993"

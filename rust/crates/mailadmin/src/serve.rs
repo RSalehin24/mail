@@ -1,20 +1,22 @@
-//! `mailadmin serve`: the running server. For now it receives mail on port 25; the other
-//! listeners join it in later stages.
+//! `mailadmin serve`: the running server. It receives mail on port 25 and serves it over
+//! IMAP; submission and the dashboard join in later stages.
 
 use std::error::Error;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mailadmin_auth::SenderChecker;
+use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
-    Changes, ConnectionLimits, DeliverySettings, LocalDelivery, SmtpServer, SmtpSettings, Storage,
-    Timeouts, TlsSource,
+    Changes, ConnectionLimits, DeliverySettings, ImapBackend, ImapServer, ImapSettings,
+    LocalDelivery, SignIn, SmtpServer, SmtpSettings, Storage, Timeouts, TlsSource,
 };
 use mailadmin_smtp::Limits;
 use mailadmin_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 
 use crate::config::{self, Config, Tls};
 
@@ -39,13 +41,34 @@ pub fn run(config_path: &str) -> Result<(), Box<dyn Error>> {
     runtime.block_on(serve(config))
 }
 
+/// The listeners, bound and ready: failing to bind stops the start before anything runs.
+struct Listeners {
+    smtp: TcpListener,
+    imap: Option<TcpListener>,
+}
+
+async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {
+    TcpListener::bind(address)
+        .await
+        .map_err(|error| format!("cannot listen on {address}: {error}").into())
+}
+
 async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
-    let store = open_store(&config)?;
+    let store = Arc::new(Mutex::new(open_store(&config)?));
+    let tls = config.tls.as_ref().map(load_tls).transpose()?;
+    let listeners = Listeners {
+        smtp: bind(config.smtp_listen).await?,
+        imap: match config.imap_listen {
+            Some(address) => Some(bind(address).await?),
+            None => None,
+        },
+    };
+    let changes = Changes::new();
     let delivery = LocalDelivery::new(
         Storage {
-            store: Arc::new(Mutex::new(store)),
+            store: Arc::clone(&store),
             spool_directory: &config.data_directory.join("spool"),
-            changes: Changes::new(),
+            changes: changes.clone(),
         },
         DeliverySettings {
             hostname: config.hostname.clone(),
@@ -53,16 +76,47 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         },
         SenderChecker::system(&config.hostname)?,
     )?;
-    let tls = config.tls.as_ref().map(load_tls).transpose()?;
-    let server = SmtpServer::new(smtp_settings(&config.hostname), delivery, tls);
-    let listener = TcpListener::bind(config.smtp_listen)
-        .await
-        .map_err(|error| format!("cannot listen on {}: {error}", config.smtp_listen))?;
+    let smtp = SmtpServer::new(smtp_settings(&config.hostname), delivery, tls.clone());
+    // One signal, heard by every listener.
+    let (stop, stopped) = watch::channel(false);
     let shutdown = shutdown_signal()?;
-    tracing::info!(component = "smtp", address = %listener.local_addr()?, "listening");
-    server.serve(listener, shutdown).await;
-    tracing::info!(component = "smtp", "stopped");
+    tokio::spawn(async move {
+        shutdown.await;
+        stop.send_replace(true);
+    });
+    let imap = match (listeners.imap, tls) {
+        (Some(listener), Some(tls)) => {
+            let backend = ImapBackend {
+                sign_in: SignIn::new(Arc::clone(&store), Arc::new(PasswordHasher::new())),
+                store,
+                changes,
+            };
+            let server = ImapServer::new(ImapSettings::default(), backend, tls);
+            announce("imap", &listener)?;
+            Some((server, listener))
+        }
+        _ => None,
+    };
+    announce("smtp", &listeners.smtp)?;
+    let imap = async {
+        if let Some((server, listener)) = imap {
+            server.serve(listener, requested(stopped.clone())).await;
+        }
+    };
+    tokio::join!(smtp.serve(listeners.smtp, requested(stopped.clone())), imap);
+    tracing::info!("stopped");
     Ok(())
+}
+
+fn announce(component: &str, listener: &TcpListener) -> std::io::Result<()> {
+    tracing::info!(component, address = %listener.local_addr()?, "listening");
+    Ok(())
+}
+
+/// Completes once shutdown has been asked for.
+async fn requested(mut stopped: watch::Receiver<bool>) {
+    // A closed channel can only mean the process is going away.
+    let _ = stopped.wait_for(|stop| *stop).await;
 }
 
 /// Opens the store, sets aside what an interrupted run left and makes sure the primary domain

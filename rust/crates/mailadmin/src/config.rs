@@ -15,13 +15,14 @@ struct File {
     primary_domain: String,
     postmaster: String,
     data_directory: PathBuf,
-    smtp: Smtp,
+    smtp: Listener,
+    imap: Option<Listener>,
     tls: Option<Tls>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Smtp {
+struct Listener {
     listen: SocketAddr,
 }
 
@@ -43,6 +44,8 @@ pub struct Config {
     pub postmaster: Address,
     pub data_directory: PathBuf,
     pub smtp_listen: SocketAddr,
+    /// IMAP is served only when this is set; it needs `tls`.
+    pub imap_listen: Option<SocketAddr>,
     pub tls: Option<Tls>,
 }
 
@@ -68,6 +71,9 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
             "postmaster must be a mailbox of the primary domain, not a reserved name".into(),
         );
     }
+    if file.imap.is_some() && file.tls.is_none() {
+        return Err("[imap] needs [tls]: passwords are never taken in clear text".into());
+    }
     if !file.data_directory.is_absolute() {
         return Err("data_directory must be an absolute path".into());
     }
@@ -77,6 +83,7 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         postmaster,
         data_directory: file.data_directory,
         smtp_listen: file.smtp.listen,
+        imap_listen: file.imap.map(|imap| imap.listen),
         tls: file.tls,
     })
 }
@@ -101,6 +108,11 @@ mod tests {
         assert!(config.tls.is_none());
         let with_tls = format!("{GOOD}[tls]\ncertificate = \"/c\"\nkey = \"/k\"\n");
         assert!(parse(&with_tls).expect("config").tls.is_some());
+        let imap = "[imap]\nlisten = \"[::]:993\"\n";
+        let both = parse(&format!("{with_tls}{imap}")).expect("config");
+        assert_eq!(both.imap_listen.map(|address| address.port()), Some(993));
+        // Without a certificate there is nothing to protect the password with.
+        assert!(parse(&format!("{GOOD}{imap}")).is_err());
     }
 
     #[test]
@@ -108,10 +120,18 @@ mod tests {
         let example = include_str!("../../../deploy/config.example.toml");
         let config = parse(example).expect("config");
         assert_eq!(config.smtp_listen.port(), 25);
-        // The commented-out section must be valid too once uncommented.
-        let with_tls = example.replace("\n# [tls]\n# certificate", "\n[tls]\ncertificate");
-        let with_tls = with_tls.replace("\n# key", "\nkey");
-        assert!(parse(&with_tls).expect("config").tls.is_some());
+        // The commented-out sections must be valid too once uncommented.
+        let all: String = example
+            .lines()
+            .map(|line| {
+                let commented = line
+                    .strip_prefix("# ")
+                    .filter(|rest| rest.starts_with('[') || rest.split_once(" = ").is_some());
+                format!("{}\n", commented.unwrap_or(line))
+            })
+            .collect();
+        let config = parse(&all).expect("config");
+        assert!(config.tls.is_some() && config.imap_listen.is_some());
     }
 
     #[test]
