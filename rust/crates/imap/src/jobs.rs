@@ -86,6 +86,8 @@ impl Session {
                     }
                     Ok(None) => {
                         job.finished = true;
+                        // It may have been marked read before the size was known.
+                        self.changed = true;
                         Ok(vec![no(&job.tag, "too much data asked for at once")])
                     }
                     Err(error) => Err(error),

@@ -10,6 +10,7 @@ mod messages;
 mod mime;
 mod names;
 mod respond;
+mod scanner;
 mod search;
 mod sequence;
 mod session;
@@ -20,6 +21,7 @@ mod view;
 pub mod fuzzing;
 
 pub use jobs::Job;
+pub use scanner::{Expecting, Scanned, Scanner};
 pub use session::{Action, Context, LARGEST_MESSAGE, Login, Session};
 
 #[cfg(test)]

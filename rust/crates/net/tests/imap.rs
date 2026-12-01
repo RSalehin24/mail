@@ -497,6 +497,37 @@ async fn a_stalled_upload_does_not_block_other_large_commands() {
 }
 
 #[tokio::test]
+async fn nothing_a_stranger_announces_makes_the_server_wait_for_it() {
+    let server = start().await;
+    for lines in [
+        "+ APPEND x {30000000}\r\n",
+        "a AUTHENTICATE PLAIN\r\nx APPEND {30000000}\r\n",
+        "a APPEND INBOX {4000000000+}\r\n",
+    ] {
+        let mut client = server.connect().await;
+        client.send(lines).await;
+        let told = client.until("* BYE").await;
+        assert!(told.contains("* BYE"), "{lines:?}: {told}");
+    }
+}
+
+#[tokio::test]
+async fn a_silent_upload_gives_its_share_back() {
+    let mut quick = settings();
+    quick.timeouts.write = Duration::from_millis(700);
+    let server = start_with(quick).await;
+    let mut silent = server.signed_in().await;
+    silent.send("a APPEND INBOX {26000000+}\r\n").await;
+    assert!(silent.until("* BYE").await.contains("* BYE"));
+    let mut other = server.signed_in().await;
+    let body = "y".repeat(9_000_000);
+    let reply = other
+        .command(&format!("APPEND INBOX {{{}+}}\r\n{body}", body.len()))
+        .await;
+    assert!(reply.contains("APPENDUID"), "{reply}");
+}
+
+#[tokio::test]
 async fn bad_authentication_data_ends_the_command_under_its_tag() {
     let server = start().await;
     let mut client = server.connect().await;

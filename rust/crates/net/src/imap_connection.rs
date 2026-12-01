@@ -16,7 +16,9 @@ use imap_next::imap_types::response::{
 use imap_next::server::{Error, Event, Options, ResponseHandle, Server};
 use imap_next::types::CommandAuthenticate;
 use imap_next::{Interrupt, Io, State};
-use mailadmin_imap::{Action, Context, Job, LARGEST_MESSAGE, Login, Session};
+use mailadmin_imap::{
+    Action, Context, Expecting, Job, LARGEST_MESSAGE, Login, Scanned, Scanner, Session,
+};
 use mailadmin_store::Store;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
@@ -25,7 +27,6 @@ use tokio::time::{Instant, interval_at, timeout, timeout_at};
 
 use crate::Changes;
 use crate::imap_accounts::{Refusal, Session as SignedIn, SignIn};
-use crate::imap_scanner::{Scanned, Scanner};
 
 const READ_BUFFER: usize = 8 * 1024;
 const WRITE_PIECE: usize = 64 * 1024;
@@ -110,6 +111,7 @@ pub(crate) struct Connection<S> {
     signed_in: Option<SignedIn>,
     /// The tag of an `AUTHENTICATE` waiting for its data.
     authenticating: Option<Tag<'static>>,
+    idling: bool,
     inbound: Inbound,
     /// Bytes sent for the current command.
     sent: u64,
@@ -197,6 +199,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
             stopping,
             signed_in: None,
             authenticating: None,
+            idling: false,
             inbound: Inbound {
                 scanner: Scanner::new(u64::from(largest_literal())),
                 held: Vec::new(),
@@ -242,12 +245,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         timeout(step + transfer_time(length), all).await?
     }
 
-    /// When to give up waiting for the next bytes.
+    /// When to give up waiting for the next bytes. An upload must keep moving and finish in
+    /// time, since it holds a share of the budget.
     fn deadline(&self) -> Instant {
+        let timeouts = self.shared.timeouts;
         match (&self.signed_in, &self.inbound.upload) {
-            (None, _) => self.connected + self.shared.timeouts.sign_in,
-            (Some(_), Some(upload)) => upload.until,
-            (Some(_), None) => Instant::now() + self.shared.timeouts.quiet,
+            (None, _) => self.connected + timeouts.sign_in,
+            (Some(_), Some(upload)) => upload.until.min(Instant::now() + timeouts.write),
+            (Some(_), None) => Instant::now() + timeouts.quiet,
+        }
+    }
+
+    fn expecting(&self) -> Expecting {
+        if self.authenticating.is_some() || self.idling {
+            Expecting::Reply
+        } else if self.signed_in.is_some() {
+            Expecting::Command
+        } else {
+            Expecting::StrangersCommand
         }
     }
 
@@ -267,7 +282,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         if self.inbound.held.is_empty() && self.read().await?.is_break() {
             return STOP;
         }
-        let (used, scanned) = self.inbound.scanner.take(&self.inbound.held);
+        let expecting = self.expecting();
+        let (used, scanned) = self.inbound.scanner.take(&self.inbound.held, expecting);
         self.server
             .enqueue_input(self.inbound.held.get(..used).unwrap_or_default());
         self.inbound.held.drain(..used);
@@ -355,7 +371,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
             Some(tag) => Status::Tagged(Tagged { tag, body }),
             None => Status::Untagged(body),
         };
-        self.server.enqueue_status(refusal);
+        self.send(vec![Response::Status(refusal)]).await?;
+        // A refused command may have been large too.
+        self.forget_large_buffers();
         CONTINUE
     }
 
@@ -624,8 +642,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
             return STOP;
         };
         self.flush(handle).await?;
+        self.idling = true;
         self.report_changes().await?;
-        if self.wait_for_done(&mut changed).await?.is_break() {
+        let waited = self.wait_for_done(&mut changed).await?;
+        self.idling = false;
+        if waited.is_break() {
             return STOP;
         }
         let finished = status(tag, StatusKind::Ok, "idle done");

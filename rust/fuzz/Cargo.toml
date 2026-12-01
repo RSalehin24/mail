@@ -54,3 +54,10 @@ path = "fuzz_targets/imap_commands.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "imap_framing"
+path = "fuzz_targets/imap_framing.rs"
+test = false
+doc = false
+bench = false
