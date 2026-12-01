@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use mailadmin_auth::SenderChecker;
 use mailadmin_net::{
-    ConnectionLimits, DeliverySettings, LocalDelivery, SmtpServer, SmtpSettings, Storage, Timeouts,
-    TlsSource,
+    Changes, ConnectionLimits, DeliverySettings, LocalDelivery, SmtpServer, SmtpSettings, Storage,
+    Timeouts, TlsSource,
 };
 use mailadmin_smtp::Limits;
 use mailadmin_store::Store;
@@ -45,6 +45,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         Storage {
             store: Arc::new(Mutex::new(store)),
             spool_directory: &config.data_directory.join("spool"),
+            changes: Changes::new(),
         },
         DeliverySettings {
             hostname: config.hostname.clone(),

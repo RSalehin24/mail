@@ -19,7 +19,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::spool::{IN_MEMORY, Spool, SpoolDirectory};
-use crate::{Delivery, Incoming, Judge};
+use crate::{Changes, Delivery, Incoming, Judge};
 
 /// The checks have their own limits per lookup; this bounds them all together.
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
@@ -37,6 +37,7 @@ pub struct DeliverySettings {
 struct Shared<J> {
     judge: J,
     store: Arc<Mutex<Store>>,
+    changes: Changes,
     settings: DeliverySettings,
     spool: SpoolDirectory,
     /// Only one message too large for memory is loaded for processing at a time.
@@ -55,6 +56,8 @@ pub struct Storage<'a> {
     pub store: Arc<Mutex<Store>>,
     /// Where large messages are spooled while they arrive.
     pub spool_directory: &'a Path,
+    /// Raised when a message has been stored.
+    pub changes: Changes,
 }
 
 impl<J: Judge> LocalDelivery<J> {
@@ -63,6 +66,7 @@ impl<J: Judge> LocalDelivery<J> {
         Ok(Self(Arc::new(Shared {
             judge,
             store: storage.store,
+            changes: storage.changes,
             settings,
             spool: SpoolDirectory::create(storage.spool_directory)?,
             large: Arc::new(Semaphore::new(1)),
@@ -219,6 +223,8 @@ impl<J: Judge> Shared<J> {
                 flags: Flags::default(),
             },
         )?;
+        drop(store);
+        self.changes.announce();
         Ok(Reply::new(250, &format!("2.0.0 stored as {id}")))
     }
 }

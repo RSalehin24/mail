@@ -738,6 +738,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "imap-next"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d88dafacf7bec8e7f4baad4518232144beadfa9b4ea3de4911f879ce74b7316a"
+dependencies = [
+ "imap-codec",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "imap-types"
 version = "2.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1021,8 +1032,10 @@ dependencies = [
 name = "mailadmin-net"
 version = "0.0.1"
 dependencies = [
+ "imap-next",
  "mailadmin-auth",
  "mailadmin-core",
+ "mailadmin-imap",
  "mailadmin-smtp",
  "mailadmin-store",
  "rustls",
@@ -1842,7 +1855,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

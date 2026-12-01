@@ -96,6 +96,7 @@ impl Server {
             Storage {
                 store: Arc::clone(&store),
                 spool_directory: &spool,
+                changes: mailadmin_net::Changes::new(),
             },
             DeliverySettings {
                 hostname: "mail.rsalehin24.me".to_owned(),

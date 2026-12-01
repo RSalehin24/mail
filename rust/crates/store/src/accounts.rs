@@ -7,7 +7,7 @@ use crate::folders::{self, NewFolder};
 use crate::{SPECIAL_FOLDERS, Store, StoreError, reserve};
 
 /// Row id of an account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AccountId(pub i64);
 
 impl Store {

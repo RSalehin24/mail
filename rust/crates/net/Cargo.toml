@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 mailadmin-auth = { path = "../auth", version = "0.0.1" }
 mailadmin-core = { path = "../core", version = "0.0.1" }
+mailadmin-imap = { path = "../imap", version = "0.0.1" }
+imap-next = { workspace = true }
 mailadmin-smtp = { path = "../smtp", version = "0.0.1" }
 mailadmin-store = { path = "../store", version = "0.0.1" }
 tokio = { workspace = true }
@@ -19,6 +21,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mailadmin-auth = { path = "../auth", version = "0.0.1" }
 tempfile = { workspace = true }
 
 [lints]

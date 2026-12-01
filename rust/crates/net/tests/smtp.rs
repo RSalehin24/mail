@@ -2,9 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+mod tls_support;
+
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,9 +12,8 @@ use mailadmin_net::{
     ConnectionLimits, Delivery, Incoming, SmtpServer, SmtpSettings, Timeouts, TlsSource,
 };
 use mailadmin_smtp::{Envelope, Limits, Reply};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
+use rustls::pki_types::ServerName;
+use tls_support::{certificate, connector};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -61,34 +60,6 @@ impl Incoming for Pending {
         let mut stored = self.stored.lock().expect("lock");
         stored.push((self.envelope, self.data));
         Reply::new(250, "2.0.0 stored")
-    }
-}
-
-struct Certificate {
-    chain: Vec<u8>,
-    key: Vec<u8>,
-}
-
-/// A throwaway self-signed certificate; no private key is kept in the repository.
-fn certificate(directory: &Path, name: &str) -> Certificate {
-    let (chain, key) = (directory.join("chain.pem"), directory.join("key.pem"));
-    let status = Command::new("/usr/bin/openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-nodes", "-days", "1"])
-        .args(["-pkeyopt", "ec_paramgen_curve:prime256v1"])
-        .args(["-subj", &format!("/CN={name}")])
-        .args(["-addext", &format!("subjectAltName=DNS:{name}")])
-        .args(["-addext", "basicConstraints=critical,CA:FALSE"])
-        .arg("-keyout")
-        .arg(&key)
-        .arg("-out")
-        .arg(&chain)
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("run openssl");
-    assert!(status.success());
-    Certificate {
-        chain: std::fs::read(chain).expect("chain"),
-        key: std::fs::read(key).expect("key"),
     }
 }
 
@@ -299,20 +270,6 @@ async fn shutting_down_stops_accepting_and_ends_within_the_grace_period() {
         .expect("stopped")
         .expect("no panic");
     assert!(TcpStream::connect(server.address).await.is_err());
-}
-
-fn connector(chain: &[u8], version: &'static SupportedProtocolVersion) -> TlsConnector {
-    let mut roots = RootCertStore::empty();
-    for certificate in CertificateDer::pem_slice_iter(chain) {
-        roots.add(certificate.expect("certificate")).expect("add");
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[version])
-        .expect("version")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    TlsConnector::from(Arc::new(config))
 }
 
 async fn upgrade(
