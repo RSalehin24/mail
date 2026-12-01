@@ -101,6 +101,26 @@ impl Files {
         }
     }
 
+    /// Removes several files, trying each one; the first failure is returned.
+    pub(crate) fn remove_all(&self, files: &[String]) -> Result<(), StoreError> {
+        let mut outcome = Ok(());
+        for file in files {
+            outcome = outcome.and(self.remove(file));
+        }
+        outcome
+    }
+
+    /// Removes a mailbox directory that holds nothing; one with other entries stays.
+    pub(crate) fn remove_empty_mailbox(&self, mailbox: &str) -> Result<(), StoreError> {
+        use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+        match fs::remove_dir(self.root.join(mailbox)) {
+            Err(error) if !matches!(error.kind(), DirectoryNotEmpty | NotFound) => {
+                Err(error.into())
+            }
+            _ => sync_directory(&self.root),
+        }
+    }
+
     /// Sets an unrecorded file aside, keeping its relative name. Nothing is deleted.
     pub(crate) fn quarantine(&self, file: &str) -> Result<(), StoreError> {
         let target = self.quarantine.join(file);

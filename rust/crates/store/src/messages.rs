@@ -188,7 +188,7 @@ impl Store {
     }
 
     /// Removes one message. The row goes first: a crash in between leaves only an unrecorded
-    /// file, which startup repair deletes.
+    /// file, which startup repair quarantines.
     pub fn remove(&mut self, folder: FolderId, uid: Uid) -> Result<(), StoreError> {
         let file = self.file_of(folder, uid)?;
         self.connection.execute(

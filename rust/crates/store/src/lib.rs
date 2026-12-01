@@ -8,16 +8,20 @@
 mod accounts;
 mod error;
 mod files;
+mod folders;
 mod messages;
 mod quarantine;
 mod schema;
 mod store;
 
-pub use accounts::{AccountId, Folder, FolderId, SPECIAL_FOLDERS};
+pub use accounts::AccountId;
 pub use error::StoreError;
+pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
 pub use messages::{Flags, Message, NewMessage, Uid};
 pub use quarantine::{Quarantined, Restored};
 pub use store::{RepairReport, Store};
 
+#[cfg(test)]
+mod folder_tests;
 #[cfg(test)]
 mod tests;

@@ -49,7 +49,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 |---|---|---|---|---|---|---|
 | 3.1 | SQLite schema v1 and migration runner (mail tables: accounts, folders, messages, domains; the admin tables arrive with 3.6) | done | 2.3 | 4 h 0 min | schema tests, migration forward test | |
 | 3.2 | Message file store (tmp, fsync, rename, index row), startup repair scan | done | 3.1 | 5 h 0 min | crash tests at each step | |
-| 3.3 | Accounts and folders (create with six special folders, UIDs, UIDVALIDITY done; folder rename and delete, account delete to do; no mailbox quota, D-155) | doing | 3.1 | 4 h 0 min | property tests for UID invariants | |
+| 3.3 | Accounts and folders: create with six special folders, UIDs, UIDVALIDITY; folder create, rename, delete (special folders protected); account delete (no archive: 7.4); no mailbox quota (D-155) | done | 3.1 | 4 h 0 min | property tests for UID invariants | |
 | 3.4 | Password hashing (Argon2id m=64 MiB, t=3, p=1, one at a time); no Maddy hash import, the password is reset at cutover (D-142) | todo | 3.3 | 1 h 30 min | known-vector tests | approved (D-153) |
 | 3.5 | ~~Importer~~ dropped: the server starts empty (D-156) | done | | 0 h 0 min | not built | answered |
 | 3.6 | First-run enrolment: `mailadmin bootstrap` (token, password, TOTP, recovery codes); no import of the old dashboard state (D-146) | todo | 3.1 | 1 h 0 min | enrolment test, same JSON as `/api/setup` | |

@@ -8,19 +8,19 @@ use crate::{
     Flags, FolderId, NewMessage, Quarantined, RepairReport, Restored, Store, StoreError, Uid,
 };
 
-const NOW: i64 = 1_764_000_000;
+pub(crate) const NOW: i64 = 1_764_000_000;
 
-struct Fixture {
-    directory: TempDir,
-    store: Store,
-    inbox: FolderId,
+pub(crate) struct Fixture {
+    pub(crate) directory: TempDir,
+    pub(crate) store: Store,
+    pub(crate) inbox: FolderId,
 }
 
-fn address(text: &str) -> Address {
+pub(crate) fn address(text: &str) -> Address {
     Address::parse(text).expect("valid address")
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let directory = tempfile::tempdir().expect("temporary directory");
     let mut store = Store::open(directory.path()).expect("open");
     store
@@ -42,7 +42,7 @@ fn fixture() -> Fixture {
     }
 }
 
-fn message(bytes: &[u8]) -> NewMessage<'_> {
+pub(crate) fn message(bytes: &[u8]) -> NewMessage<'_> {
     NewMessage {
         bytes,
         internal_date: NOW,
@@ -51,7 +51,7 @@ fn message(bytes: &[u8]) -> NewMessage<'_> {
 }
 
 impl Fixture {
-    fn reopen(self) -> Self {
+    pub(crate) fn reopen(self) -> Self {
         let Self {
             directory,
             store,
@@ -286,7 +286,7 @@ fn a_database_from_a_newer_version_is_refused() {
     ));
 }
 
-fn files_below(directory: &std::path::Path) -> usize {
+pub(crate) fn files_below(directory: &std::path::Path) -> usize {
     std::fs::read_dir(directory).map_or(0, |entries| {
         entries
             .flatten()

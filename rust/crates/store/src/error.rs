@@ -41,6 +41,16 @@ pub enum StoreError {
     /// An account with this address exists.
     #[error("account already exists")]
     AccountExists,
+    /// The folder name is empty, too long, has empty levels or forbidden characters, or the
+    /// new place is inside the folder being renamed.
+    #[error("invalid folder name")]
+    InvalidFolderName,
+    /// A folder with this name exists.
+    #[error("folder already exists")]
+    FolderExists,
+    /// The folder is one of those every account must have.
+    #[error("this folder cannot be renamed or deleted")]
+    ProtectedFolder,
     /// No such account, folder or message.
     #[error("not found")]
     NotFound,
