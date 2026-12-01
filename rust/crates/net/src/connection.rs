@@ -23,6 +23,8 @@ pub struct Timeouts {
     pub command: Duration,
     /// For a whole message to arrive.
     pub data: Duration,
+    /// For the whole connection, whatever it is doing: nobody keeps a slot for ever.
+    pub session: Duration,
 }
 
 impl Default for Timeouts {
@@ -31,6 +33,7 @@ impl Default for Timeouts {
             greeting_delay: Duration::from_secs(1),
             command: Duration::from_secs(5 * 60),
             data: Duration::from_secs(10 * 60),
+            session: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -47,6 +50,7 @@ pub(crate) struct Connection<'a, D: Delivery> {
     pub(crate) peer: IpAddr,
     message: Option<D::Message>,
     deadline: Instant,
+    closes_at: Instant,
 }
 
 impl<'a, D: Delivery> Connection<'a, D> {
@@ -62,6 +66,7 @@ impl<'a, D: Delivery> Connection<'a, D> {
             peer,
             message: None,
             deadline: Instant::now() + timeouts.command,
+            closes_at: Instant::now() + timeouts.session,
         }
     }
 
@@ -83,7 +88,8 @@ impl<'a, D: Delivery> Connection<'a, D> {
         self.session.tls_started();
         self.deadline = Instant::now() + self.timeouts.command;
         self.converse(&mut encrypted).await?;
-        encrypted.shutdown().await
+        // A peer that stopped reading must not hold the slot while we say goodbye.
+        timeout(self.timeouts.command, encrypted.shutdown()).await?
     }
 
     async fn converse<S>(&mut self, stream: &mut S) -> io::Result<Outcome>
@@ -97,7 +103,14 @@ impl<'a, D: Delivery> Connection<'a, D> {
                     return Ok(outcome);
                 }
             }
-            let Ok(read) = timeout_at(self.deadline, stream.read(&mut buffer)).await else {
+            let deadline = self.deadline.min(self.closes_at);
+            // A deadline already passed must not be beaten by bytes already waiting.
+            let waited = if Instant::now() < deadline {
+                timeout_at(deadline, stream.read(&mut buffer)).await.ok()
+            } else {
+                None
+            };
+            let Some(read) = waited else {
                 let reply = Reply::new(421, "4.4.2 timeout, closing");
                 send(stream, &reply, self.timeouts.command).await?;
                 return Ok(Outcome::Closed);

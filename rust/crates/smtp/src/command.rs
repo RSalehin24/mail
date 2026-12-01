@@ -33,6 +33,15 @@ pub(crate) fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.len() <= LONGEST_NAME && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// An address that means the same to everyone who reads it later: plain, at most one `@`, and
+/// none of the characters only a quoted local part could carry (the parser drops the quotes,
+/// which would change where the address ends).
+pub(crate) fn is_address(text: &str) -> bool {
+    is_plain(text)
+        && text.matches('@').count() <= 1
+        && !text.contains(['<', '>', '(', ')', '[', ']', '\\', ',', ';', ':', '"'])
+}
+
 /// Only `SIZE`, `BODY=7BIT|8BITMIME` and `AUTH=` (ignored) are supported on `MAIL`.
 pub(crate) fn sender_parameters_supported(from: &MailFrom<String>) -> bool {
     from.flags & !(MAIL_BODY_7BIT | MAIL_BODY_8BITMIME) == 0

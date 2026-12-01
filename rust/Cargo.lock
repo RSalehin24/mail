@@ -923,7 +923,6 @@ dependencies = [
  "rustls",
  "tempfile",
  "thiserror",
- "time",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -934,6 +933,7 @@ name = "mailadmin-smtp"
 version = "0.0.1"
 dependencies = [
  "smtp-proto",
+ "time",
 ]
 
 [[package]]

@@ -12,14 +12,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mailadmin_auth::{Arrival, Verdict};
 use mailadmin_core::Address;
-use mailadmin_smtp::{Envelope, Reply};
+use mailadmin_smtp::{Envelope, HeaderProblem, Receipt, Reply, stamp};
 use mailadmin_store::{Flags, FolderId, NewMessage, Store, StoreError};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::spool::{IN_MEMORY, Spool, SpoolDirectory};
-use crate::trace::{HeaderProblem, Receipt, stamp};
 use crate::{Delivery, Incoming, Judge};
 
 /// The checks have their own limits per lookup; this bounds them all together.
@@ -208,11 +207,10 @@ impl<J: Judge> Shared<J> {
             postmaster: &self.settings.postmaster,
         };
         let mut store = self.store();
-        let folders = folder.of(&store, &message.envelope)?;
-        if folders.is_empty() {
-            // The accounts went away after RCPT; the retry will be told so.
+        let Some(folders) = folder.of(&store, &message.envelope)? else {
+            // An account went away after RCPT; the retry will be told which.
             return Ok(try_later());
-        }
+        };
         store.deliver_copies(
             &folders,
             NewMessage {
@@ -248,19 +246,22 @@ struct Destination<'a> {
 }
 
 impl Destination<'_> {
-    /// One folder per account, however many of its addresses were named.
-    fn of(&self, store: &Store, envelope: &Envelope) -> Result<Vec<FolderId>, StoreError> {
+    /// One folder per account, however many of its addresses were named; `None` if any
+    /// recipient no longer has one, because `250` promises delivery to all of them.
+    fn of(&self, store: &Store, envelope: &Envelope) -> Result<Option<Vec<FolderId>>, StoreError> {
         let mut folders = Vec::new();
         for recipient in &envelope.recipients {
             let Some(account) = store.resolve_recipient(recipient, self.postmaster)? else {
-                continue;
+                return Ok(None);
             };
-            match store.folder_id(account, self.name)? {
-                Some(folder) if !folders.contains(&folder) => folders.push(folder),
-                _ => {}
+            let Some(folder) = store.folder_id(account, self.name)? else {
+                return Ok(None);
+            };
+            if !folders.contains(&folder) {
+                folders.push(folder);
             }
         }
-        Ok(folders)
+        Ok(Some(folders).filter(|folders| !folders.is_empty()))
     }
 }
 

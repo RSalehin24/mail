@@ -10,6 +10,7 @@ fn config() -> Config {
             recipients: 2,
             messages: 2,
             errors: 4,
+            idle_commands: 6,
         },
         starttls: true,
     }
@@ -182,6 +183,62 @@ fn the_bare_postmaster_address_is_passed_on_and_an_empty_recipient_is_not() {
     peer.say(b"DATA\r\nx\r\n.\r\n");
     let recipients = peer.messages.first().map(|(e, _)| e.recipients.clone());
     assert_eq!(recipients, Some(vec!["postmaster".to_owned()]));
+}
+
+#[test]
+fn commands_that_move_no_mail_are_limited() {
+    for command in [
+        &b"NOOP\r\n"[..],
+        b"RSET\r\n",
+        b"VRFY x\r\n",
+        b"HELP\r\n",
+        b"EHLO again\r\n",
+    ] {
+        let mut peer = Peer::greeted();
+        for _ in 0..6 {
+            assert!(!peer.say(command).contains(&421));
+        }
+        assert!(peer.say(command).contains(&421), "{command:?}");
+        assert!(peer.closed);
+    }
+}
+
+#[test]
+fn a_delivered_message_renews_the_allowance() {
+    let mut peer = Peer::greeted();
+    for _ in 0..2 {
+        for _ in 0..6 {
+            peer.say(b"RSET\r\n");
+        }
+        peer.say(b"MAIL FROM:<a@b>\r\nRCPT TO:<u@here>\r\nDATA\r\nx\r\n.\r\n");
+    }
+    assert!(!peer.closed && peer.messages.len() == 2);
+}
+
+#[test]
+fn recipients_over_the_limit_do_not_count_as_errors() {
+    let mut peer = Peer::greeted();
+    peer.say(b"MAIL FROM:<a@b>\r\n");
+    for _ in 0..10 {
+        peer.say(b"RCPT TO:<u@here>\r\n");
+    }
+    assert_eq!(peer.say(b"DATA\r\n"), [354]);
+    assert!(!peer.closed);
+}
+
+#[test]
+fn addresses_that_only_quoting_could_carry_are_refused() {
+    for sender in [
+        "<\"ceo@bank.example>\"@evil.example>",
+        "<\"a,b\"@c>",
+        "<\"a\\\"b\"@c>",
+        "<\"a@b\"@c>",
+    ] {
+        let mut peer = Peer::greeted();
+        let line = format!("MAIL FROM:{sender}\r\n");
+        let codes = peer.say(line.as_bytes());
+        assert!(codes == [553] || codes == [501], "{sender}: {codes:?}");
+    }
 }
 
 #[test]

@@ -16,6 +16,7 @@ const LIMITS: Limits = Limits {
     recipients: 5,
     messages: 5,
     errors: 10,
+    idle_commands: 10,
 };
 
 impl Caller {

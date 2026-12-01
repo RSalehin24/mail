@@ -27,6 +27,8 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - No free-space reserve yet: a completely full disk can block start-up and removal (add to 4.5).
 - `mailadmin quarantine` and `bootstrap` need the server stopped and must run as the data directory's owner.
 - The setup token has nowhere to be used until the HTTP routes exist (7.3).
+- Port 25 limits (open for the owner): two client addresses can still hold all 10 slots for up to 30 min at a time (limits 10 total, 5 per client are Maddy parity). 50 recipients per message is below the 100 that RFC 5321 asks a server to take; senders deliver the rest separately.
+- Open connections are cut without `421` on shutdown.
 - For later stages (from break-testing): restoring an older database reuses UIDs under the same UIDVALIDITY, so the restore (7.8) must raise UIDVALIDITY; IMAP CREATE must drop a trailing `/` and cap folders per account (5.3); sign-in must check `accounts.status` and `recovery_required` (7.3); password hashing must not run while the store is held (R2/R5 wiring).
 - `release-switch.sh` runs only `--version` before switching; `check-config` (02 section 9) arrives in R5.
 - Reserved mailbox names are recognised by `Address::is_reserved`; the create route (7.4) must refuse them.

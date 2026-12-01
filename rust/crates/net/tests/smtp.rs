@@ -104,6 +104,7 @@ fn settings() -> SmtpSettings {
             greeting_delay: Duration::from_millis(50),
             command: Duration::from_millis(700),
             data: Duration::from_millis(900),
+            session: Duration::from_secs(60),
         },
         drain: Duration::from_millis(300),
     }
@@ -117,12 +118,16 @@ struct Running {
 }
 
 async fn start(tls: Option<Arc<TlsSource>>) -> Running {
+    start_with(settings(), tls).await
+}
+
+async fn start_with(settings: SmtpSettings, tls: Option<Arc<TlsSource>>) -> Running {
     let memory = Memory::default();
     let stored = Arc::clone(&memory.0);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
-    let server = SmtpServer::new(settings(), memory, tls);
+    let server = SmtpServer::new(settings, memory, tls);
     let task = tokio::spawn(server.serve(listener, async {
         let _ = stopped.await;
     }));
@@ -243,6 +248,28 @@ async fn a_message_that_never_ends_times_out_and_is_not_stored() {
         .expect("write");
     assert!(reply(&mut client).await.starts_with("421"));
     assert!(server.stored.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_cannot_hold_its_slot_for_ever() {
+    let mut settings = settings();
+    settings.timeouts.session = Duration::from_millis(900);
+    let server = start_with(settings, None).await;
+    let mut client = greeted(server.address).await;
+    ask(&mut client, "EHLO c\r\n").await;
+    // Each command arrives well inside the command timeout.
+    let mut last = String::new();
+    for _ in 0..8 {
+        sleep(Duration::from_millis(200)).await;
+        if client.write_all(b"NOOP\r\n").await.is_err() {
+            break;
+        }
+        last = reply(&mut client).await;
+        if !last.starts_with("250") {
+            break;
+        }
+    }
+    assert!(last.starts_with("421"), "{last}");
 }
 
 #[tokio::test]

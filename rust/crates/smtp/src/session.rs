@@ -28,6 +28,9 @@ pub struct Limits {
     pub messages: usize,
     /// Refused commands before the connection is closed.
     pub errors: usize,
+    /// Commands that move no mail (`NOOP`, `RSET`, `VRFY`, `HELP`, repeated greetings) before
+    /// the connection is closed; a delivered message starts the count again.
+    pub idle_commands: usize,
 }
 
 impl Default for Limits {
@@ -37,6 +40,7 @@ impl Default for Limits {
             recipients: 50,
             messages: 100,
             errors: 20,
+            idle_commands: 20,
         }
     }
 }
@@ -115,6 +119,7 @@ pub struct Session {
     tls: bool,
     messages: usize,
     errors: usize,
+    idle_commands: usize,
 }
 
 impl Session {
@@ -132,6 +137,7 @@ impl Session {
             tls: false,
             messages: 0,
             errors: 0,
+            idle_commands: 0,
         }
     }
 
@@ -238,6 +244,9 @@ impl Session {
         self.phase = Phase::Command;
         self.transaction = None;
         self.messages += 1;
+        if reply.code() == 250 {
+            self.idle_commands = 0;
+        }
         self.steps.push_back(Step::Send(reply));
     }
 
@@ -257,6 +266,12 @@ impl Session {
     }
 
     fn request(&mut self, request: Request<String>) {
+        if self.moves_no_mail(&request) {
+            self.idle_commands += 1;
+            if self.idle_commands > self.config.limits.idle_commands {
+                return self.close(421, "4.7.0 too many commands without mail");
+            }
+        }
         match request {
             Request::Ehlo { host } => self.hello(host, true),
             Request::Helo { host } => self.hello(host, false),
@@ -273,6 +288,17 @@ impl Session {
             Request::Vrfy { .. } => self.send(252, "2.5.2 will accept and try to deliver"),
             Request::Help { .. } => self.send(214, "2.0.0 see RFC 5321"),
             _ => self.refuse(502, "5.5.1 command not implemented"),
+        }
+    }
+
+    fn moves_no_mail(&self, request: &Request<String>) -> bool {
+        match request {
+            Request::Noop { .. } | Request::Rset | Request::Vrfy { .. } | Request::Help { .. } => {
+                true
+            }
+            // The first greeting is part of every delivery.
+            Request::Ehlo { .. } | Request::Helo { .. } => self.helo.is_some(),
+            _ => false,
         }
     }
 
@@ -320,8 +346,11 @@ impl Session {
         if !command::sender_parameters_supported(from) {
             return self.refuse(555, "5.5.4 unsupported parameter");
         }
-        if !command::is_plain(&from.address) && !from.address.is_empty() {
-            return self.refuse(553, "5.6.7 only ASCII addresses are accepted");
+        if !from.address.is_empty() && !command::is_address(&from.address) {
+            return self.refuse(
+                553,
+                "5.1.7 address not accepted (ASCII without quoting only)",
+            );
         }
         let sender = Some(from.address.clone()).filter(|address| !address.is_empty());
         self.transaction = Some(Transaction {
@@ -336,12 +365,14 @@ impl Session {
             return self.refuse(503, "5.5.1 send MAIL first");
         };
         if transaction.recipients.len() >= self.config.limits.recipients {
-            return self.refuse(452, "4.5.3 too many recipients");
+            // Not an error: the sender delivers the rest in another transaction (RFC 5321
+            // 4.5.3.1.10), so it must not count towards closing the connection.
+            return self.send(452, "4.5.3 too many recipients");
         }
         if !command::recipient_parameters_supported(to) {
             return self.refuse(555, "5.5.4 unsupported parameter");
         }
-        if !command::is_plain(&to.address) {
+        if !command::is_address(&to.address) {
             return self.refuse(501, "5.1.3 bad recipient address");
         }
         self.phase = Phase::AwaitingRecipient(to.address.clone());

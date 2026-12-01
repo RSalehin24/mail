@@ -2,35 +2,42 @@
 
 use std::net::IpAddr;
 
-use mailadmin_smtp::Envelope;
+use crate::Envelope;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc2822;
 
 const LONGEST_HEADER: usize = 256 * 1024;
 const MOST_HEADER_LINES: usize = 1_000;
 /// More hops than this means the message is going round in a loop (RFC 5321 6.3).
-const MOST_HOPS: usize = 50;
+const MOST_HOPS: usize = 100;
 
 /// Why a message's header section is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeaderProblem {
+pub enum HeaderProblem {
+    /// The header section is over the size or line limit.
     TooLarge,
+    /// Too many `Received` headers: the message is going round.
     Loop,
 }
 
 /// Facts recorded in the `Received` header.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Receipt<'a> {
-    pub(crate) hostname: &'a str,
-    pub(crate) envelope: &'a Envelope,
-    pub(crate) peer: IpAddr,
-    pub(crate) id: &'a str,
-    pub(crate) now: i64,
+pub struct Receipt<'a> {
+    /// This server's name.
+    pub hostname: &'a str,
+    /// Who sent it and to whom.
+    pub envelope: &'a Envelope,
+    /// The client's address.
+    pub peer: IpAddr,
+    /// Identifier written into `Received`.
+    pub id: &'a str,
+    /// Unix time of receipt.
+    pub now: i64,
 }
 
 /// The message to store: our trace headers, any `results` header, then the original without
 /// `Return-Path` and without `Authentication-Results` claiming to be ours.
-pub(crate) fn stamp(
+pub fn stamp(
     raw: &[u8],
     receipt: Receipt<'_>,
     results: Option<&str>,
@@ -51,9 +58,9 @@ pub(crate) fn stamp(
             stamped.extend_from_slice(field);
         }
     }
-    // A message that does not start with a header gets a blank line, or its first lines would
-    // be read as more of ours.
-    if fields.is_empty() && !rest.starts_with(b"\r\n") {
+    // Whatever is not a header must be behind a blank line, or a lenient reader could take it
+    // (or something after it) for one of ours.
+    if !rest.starts_with(b"\r\n") && (fields.is_empty() || !rest.is_empty()) {
         stamped.extend_from_slice(b"\r\n");
     }
     stamped.extend_from_slice(rest);
@@ -112,27 +119,57 @@ fn forged(field: &[u8], hostname: &str) -> bool {
 fn claims(field: &[u8], hostname: &str) -> bool {
     let value = String::from_utf8_lossy(field);
     let value = value.split_once(':').map_or("", |(_, value)| value);
-    let mut depth = 0_u32;
-    let outside_comments: String = value
-        .chars()
-        .filter(|&character| {
-            let kept = depth == 0 && character != '(';
-            match character {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                _ => {}
+    authserv_id(value)
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(hostname)
+}
+
+/// The first token or quoted string after any comments and white space (RFC 8601 2.2).
+fn authserv_id(value: &str) -> String {
+    let mut characters = value.chars();
+    let first = loop {
+        match characters.next() {
+            Some('(') => skip_comment(&mut characters),
+            Some(character) if character.is_whitespace() || character == ';' => {}
+            other => break other,
+        }
+    };
+    match first {
+        Some('"') => quoted(&mut characters),
+        Some(first) => std::iter::once(first)
+            .chain(characters.take_while(|&c| !c.is_whitespace() && c != ';' && c != '('))
+            .collect(),
+        None => String::new(),
+    }
+}
+
+/// Passes over a comment whose `(` has been read; comments nest and may escape characters.
+fn skip_comment(characters: &mut std::str::Chars<'_>) {
+    let mut depth = 1_usize;
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => {
+                characters.next();
             }
-            kept
-        })
-        .collect();
-    outside_comments
-        .split(|character: char| character.is_whitespace() || character == ';')
-        .find(|word| !word.is_empty())
-        .is_some_and(|id| {
-            id.trim_matches('"')
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(hostname)
-        })
+            '(' => depth += 1,
+            ')' if depth == 1 => return,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+}
+
+/// The content of a quoted string whose opening quote has been read.
+fn quoted(characters: &mut std::str::Chars<'_>) -> String {
+    let mut content = String::new();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => break,
+            '\\' => content.extend(characters.next()),
+            other => content.push(other),
+        }
+    }
+    content
 }
 
 fn received(receipt: Receipt<'_>) -> String {
@@ -153,10 +190,24 @@ fn received(receipt: Receipt<'_>) -> String {
         .ok()
         .and_then(|moment| moment.format(&Rfc2822).ok())
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+    let helo = domain_like(&envelope.helo);
     format!(
-        "Received: from {} ([{address}])\r\n\tby {hostname} with {protocol} id {id};\r\n\t{date}\r\n",
-        envelope.helo
+        "Received: from {helo} ([{address}])\r\n\tby {hostname} with {protocol} id {id};\r\n\t{date}\r\n"
     )
+}
+
+/// The client chooses its greeting name; only what a domain or address literal can hold is
+/// copied, so it cannot open comments or imitate the address that follows.
+fn domain_like(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || ".-_[]:".contains(character) {
+                character
+            } else {
+                '?'
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -230,9 +281,59 @@ mod tests {
         assert_eq!(stamp_text(&lines), Err(HeaderProblem::TooLarge));
         let long = format!("X-A: {}\r\n", " x\r\n ".repeat(60_000));
         assert_eq!(stamp_text(&long), Err(HeaderProblem::TooLarge));
+        // RFC 5321 6.3: do not call it a loop below 100.
+        assert!(stamp_text(&"Received: by x\r\n".repeat(100)).is_ok());
         let hops = "Received: by x\r\n".repeat(MOST_HOPS + 1);
         assert_eq!(stamp_text(&hops), Err(HeaderProblem::Loop));
         assert!(stamp_text(&"Received: by x\r\n".repeat(MOST_HOPS)).is_ok());
+    }
+
+    #[test]
+    fn forged_results_hidden_behind_comments_and_quoting_are_removed() {
+        for forged in [
+            "(\\)) mail.example.org; dkim=pass",
+            "mail.example.org(x)1; dkim=pass",
+            "\"mail\\.example.org\"; dkim=pass",
+            "((a) b) (c)mail.example.org; dkim=pass",
+        ] {
+            let raw = format!("Authentication-Results: {forged}\r\nSubject: x\r\n\r\n");
+            let stamped = stamp_text(&raw).expect("stamp");
+            assert!(!stamped.contains("dkim=pass"), "{forged}");
+        }
+        for other in [
+            "mail.example.org.evil.test; a=b",
+            "(mail.example.org) other; a=b",
+        ] {
+            let raw = format!("Authentication-Results: {other}\r\n\r\n");
+            assert!(stamp_text(&raw).expect("stamp").contains(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn nothing_after_a_line_that_is_no_header_can_pose_as_one() {
+        let raw = "Subject: x\r\njunk\r\nAuthentication-Results: mail.example.org; dkim=pass\r\n\r\nbody\r\n";
+        let stamped = stamp_text(raw).expect("stamp");
+        let header = stamped.split("\r\n\r\n").next().unwrap_or_default();
+        assert!(
+            !header.contains("dkim=pass") && !header.contains("junk"),
+            "{stamped}"
+        );
+    }
+
+    #[test]
+    fn a_greeting_name_cannot_add_comments_to_the_received_header() {
+        let mut envelope = envelope();
+        envelope.helo = "x([8.8.8.8])\"(".to_owned();
+        let receipt = Receipt {
+            hostname: "mail.example.org",
+            envelope: &envelope,
+            peer: "192.0.2.7".parse().expect("address"),
+            id: "x",
+            now: 0,
+        };
+        let stamped = stamp(b"\r\n", receipt, None).expect("stamp");
+        let text = String::from_utf8(stamped).expect("utf8");
+        assert!(text.contains("from x?[8.8.8.8]??? ([192.0.2.7])"), "{text}");
     }
 
     #[test]

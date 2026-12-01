@@ -106,7 +106,9 @@ impl DataDecoder {
     /// A line that is already too long is passed on in pieces so the buffer stays small. The
     /// last byte stays: it may be the CR of the line end.
     fn take_overlong(&mut self, input: &mut Vec<u8>, output: &mut Vec<u8>) {
-        if input.len() <= self.limits.line + 1 {
+        // One more byte on the wire for the CR, and one for a transparency dot.
+        let stuffed = self.at_line_start && input.first() == Some(&b'.');
+        if input.len() <= self.limits.line + 1 + usize::from(stuffed) {
             return;
         }
         let piece: Vec<u8> = input.drain(..input.len() - 1).collect();
@@ -254,6 +256,13 @@ mod tests {
         let long = vec![b'x'; 50];
         let (_, ended, _, _) = decode(&[&long, b".\r\n"]);
         assert!(!ended);
+    }
+
+    #[test]
+    fn the_longest_stuffed_line_survives_a_split_before_its_line_feed() {
+        let (output, ended, problem, _) = decode(&[b"..123456789\r", b"\n.\r\n"]);
+        assert!(ended && problem.is_none(), "{problem:?}");
+        assert_eq!(output, b".123456789\r\n");
     }
 
     #[test]

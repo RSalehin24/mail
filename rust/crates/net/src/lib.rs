@@ -9,7 +9,6 @@ mod permits;
 mod smtp_server;
 mod spool;
 mod tls;
-mod trace;
 
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};

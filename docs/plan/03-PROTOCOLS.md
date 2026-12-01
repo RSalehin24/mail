@@ -128,6 +128,8 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 | Concurrent IMAP connections (global / per account) | 60 / 15 |
 | Messages per connection (port 25) | 100 |
 | Command timeout / DATA timeout | 5 min / 10 min (RFC 5321 minimums) |
+| Port 25: whole connection | 30 min, then `421` (added after break-testing: nobody keeps a slot for ever) |
+| Port 25: commands that move no mail | 20 (`NOOP`, `RSET`, `VRFY`, `HELP`, repeated greetings); a delivered message starts the count again |
 | IMAP idle / logout timeout | 30 min / 60 min in IDLE |
 | Authentication failures | 5 per 10 min per IP and account, then a doubling delay up to 1 h |
 | Submission rate per account | 100 messages per hour, 500 per day (Brevo free tier is 300 per day: the lower of both applies) |

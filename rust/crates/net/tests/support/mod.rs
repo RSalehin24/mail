@@ -142,6 +142,7 @@ fn settings() -> SmtpSettings {
             greeting_delay: Duration::from_millis(5),
             command: Duration::from_secs(20),
             data: Duration::from_secs(20),
+            session: Duration::from_secs(60),
         },
         drain: Duration::from_millis(100),
     }

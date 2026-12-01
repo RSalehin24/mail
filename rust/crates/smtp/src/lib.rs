@@ -6,9 +6,11 @@ mod command;
 mod framing;
 mod reply;
 mod session;
+mod trace;
 
 pub use reply::Reply;
 pub use session::{Config, Envelope, Limits, Session, Step};
+pub use trace::{HeaderProblem, Receipt, stamp};
 
 #[cfg(test)]
 mod tests;

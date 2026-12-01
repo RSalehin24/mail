@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 smtp-proto = { workspace = true }
+time = { workspace = true }
 
 [lints]
 workspace = true
