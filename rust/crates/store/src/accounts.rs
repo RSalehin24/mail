@@ -56,6 +56,38 @@ impl Store {
         find(&self.connection, address)
     }
 
+    /// Records the password hash of an account (the store never sees the password).
+    pub fn set_password_hash(
+        &mut self,
+        address: &Address,
+        hash: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE accounts SET password_hash = ?1, updated = ?2 WHERE address = ?3",
+            params![hash, now, address.as_str()],
+        )?;
+        if changed == 0 {
+            Err(StoreError::NotFound)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The password hash to check a sign-in against. `None` when there is no such account or it
+    /// has no password yet, which a caller must treat the same way.
+    pub fn password_hash(&self, address: &Address) -> Result<Option<String>, StoreError> {
+        let found: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT password_hash FROM accounts WHERE address = ?1",
+                [address.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
+    }
+
     /// Removes the account, its folders and its mail for good. Keeping an archive first is the
     /// caller's job.
     pub fn delete_account(&mut self, address: &Address) -> Result<(), StoreError> {

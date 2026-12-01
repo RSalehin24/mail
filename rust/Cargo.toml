@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/mailadmin", "crates/store"]
+members = ["crates/auth", "crates/core", "crates/mailadmin", "crates/store"]
 
 [workspace.package]
 version = "0.0.1"
@@ -15,6 +15,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net"
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 aws-lc-rs = { version = "=1.19.0" }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 thiserror = "=2.0.21"
@@ -36,3 +37,9 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Argon2id works on 64 MiB per hash; unoptimised it makes every test that signs in crawl.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

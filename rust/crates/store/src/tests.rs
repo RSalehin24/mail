@@ -638,3 +638,23 @@ proptest! {
         prop_assert_eq!(fixture.store.repair().expect("repair"), RepairReport::default());
     }
 }
+
+#[test]
+fn a_password_hash_belongs_to_its_account_only() {
+    let mut fixture = fixture();
+    let mailbox = address("mail@rsalehin24.me");
+    let nobody = address("nobody@rsalehin24.me");
+    assert_eq!(fixture.store.password_hash(&mailbox).expect("query"), None);
+    fixture
+        .store
+        .set_password_hash(&mailbox, "hash", NOW)
+        .expect("set");
+    let mut fixture = fixture.reopen();
+    let stored = fixture.store.password_hash(&mailbox).expect("query");
+    assert_eq!(stored.as_deref(), Some("hash"));
+    assert_eq!(fixture.store.password_hash(&nobody).expect("query"), None);
+    assert!(matches!(
+        fixture.store.set_password_hash(&nobody, "hash", NOW),
+        Err(StoreError::NotFound)
+    ));
+}
