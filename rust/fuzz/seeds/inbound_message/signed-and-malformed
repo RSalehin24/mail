@@ -1,0 +1,5 @@
+From: a@b
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=b; s=s; h=From; bh=AAAA; b=AAAA
+junk
+Authentication-Results: (\)) mail.example.org; dkim=pass
+

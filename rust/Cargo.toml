@@ -19,7 +19,7 @@ license = "UNLICENSED"
 
 # Dependencies are pinned exactly: every crate and version is approved in docs/archive/DECISIONS.md (D-148).
 [workspace.dependencies]
-tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "macros", "signal"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 aws-lc-rs = { version = "=1.19.0" }
@@ -29,6 +29,9 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 thiserror = "=2.0.21"
 tempfile = "=3.27.0"
 smtp-proto = "=0.2.5"
+serde = { version = "=1.0.229", default-features = false, features = ["std", "derive"] }
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "json"] }
 mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc-rs"] }
 time = { version = "=0.3.55", default-features = false, features = ["std", "formatting"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

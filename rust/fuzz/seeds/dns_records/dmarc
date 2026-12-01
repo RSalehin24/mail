@@ -1,0 +1,1 @@
+v=DMARC1; p=reject; sp=none; rua=mailto:d@example.org; pct=50; adkim=s

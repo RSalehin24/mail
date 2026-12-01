@@ -1,0 +1,8 @@
+Return-Path: <x@y>
+Authentication-Results: mail.example.org; spf=pass
+Received: by a
+Subject: folded
+ value
+From: a@sender.example
+
+body

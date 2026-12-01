@@ -13,12 +13,27 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc-rs"] }
 mailadmin-smtp = { path = "../crates/smtp" }
 smtp-proto = "=0.2.5"
 
 [[bin]]
 name = "smtp_session"
 path = "fuzz_targets/smtp_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inbound_message"
+path = "fuzz_targets/inbound_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_records"
+path = "fuzz_targets/dns_records.rs"
 test = false
 doc = false
 bench = false
