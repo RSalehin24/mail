@@ -3,6 +3,7 @@
 //! Stage R0 only proves the build: the command line has `--version` and `selftest`, which
 //! exercise every approved dependency (runtime, TLS provider, SQLite) and report resource use.
 
+mod data_directory;
 mod health;
 mod quarantine;
 mod selftest;

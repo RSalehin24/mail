@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use mailadmin_core::Address;
-use mailadmin_store::{Restored, Store, StoreError};
+use mailadmin_store::{Restored, Store};
+
+use crate::data_directory;
 
 type Outcome = Result<String, Box<dyn Error>>;
 
@@ -25,15 +27,11 @@ pub fn run(arguments: &[&str]) -> Outcome {
 }
 
 fn open(directory: &str) -> Result<Store, Box<dyn Error>> {
-    let path = Path::new(directory);
     // `Store::open` creates what is missing; a mistyped path must not create an empty store.
-    if !path.join("mailadmin.db").is_file() {
+    if !Path::new(directory).join("mailadmin.db").is_file() {
         return Err(format!("no mail store in {directory}").into());
     }
-    match Store::open(path) {
-        Err(StoreError::InUse) => Err("the server is running; stop it first".into()),
-        other => Ok(other?),
-    }
+    data_directory::open(directory)
 }
 
 fn list(store: &Store) -> Outcome {

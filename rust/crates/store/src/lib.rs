@@ -24,4 +24,6 @@ pub use store::{RepairReport, Store};
 #[cfg(test)]
 mod folder_tests;
 #[cfg(test)]
+mod recovery_tests;
+#[cfg(test)]
 mod tests;

@@ -6,7 +6,7 @@
 use std::time::UNIX_EPOCH;
 
 use mailadmin_core::Address;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::messages::sha256_hex;
 use crate::{AccountId, Flags, FolderId, NewMessage, Store, StoreError, Uid};
@@ -74,17 +74,22 @@ impl Store {
         Ok(restored)
     }
 
+    /// Whether the mailbox really has these bytes. A row alone proves nothing (its file may be
+    /// gone or damaged), and a message flagged `\Deleted` is about to go.
     fn holds(&self, account: AccountId, bytes: &[u8]) -> Result<bool, StoreError> {
-        let found: Option<i64> = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM messages JOIN folders ON folders.id = messages.folder_id
-                 WHERE folders.account_id = ?1 AND messages.sha256 = ?2 LIMIT 1",
-                params![account.0, sha256_hex(bytes)],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(found.is_some())
+        let mut statement = self.connection.prepare(
+            "SELECT messages.file FROM messages JOIN folders ON folders.id = messages.folder_id
+             WHERE folders.account_id = ?1 AND messages.sha256 = ?2 AND messages.flags & ?3 = 0",
+        )?;
+        let files = statement
+            .query_map(
+                params![account.0, sha256_hex(bytes), Flags::DELETED.0],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(files
+            .iter()
+            .any(|file| std::fs::read(self.files.path(file)).is_ok_and(|stored| stored == bytes)))
     }
 
     fn inbox(&self, account: AccountId) -> Result<FolderId, StoreError> {

@@ -84,14 +84,26 @@ impl Store {
     /// replayed from the log, so the file goes only once the row is durably gone; if that
     /// cannot be confirmed the file stays, and repair deals with it.
     fn discard(&mut self, file: &str) {
-        if self
-            .connection
-            .execute("DELETE FROM messages WHERE file = ?1", [file])
-            .is_ok()
-        {
+        if self.forget(file).is_ok() {
             // The delivery already failed; a file left here is quarantined at the next start.
             let _ = self.files.remove(file);
         }
+    }
+
+    /// Deletes any row for `file` in a commit that always writes. Deleting nothing writes
+    /// nothing, which would not prove that the log moved past the failed commit.
+    fn forget(&mut self, file: &str) -> Result<(), StoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute("DELETE FROM messages WHERE file = ?1", [file])?;
+        transaction.execute(
+            "INSERT INTO meta (key, value) VALUES ('discarded', 1)
+             ON CONFLICT (key) DO UPDATE SET value = value + 1",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Step 3 of a delivery: the index row, which takes the folder's next UID.

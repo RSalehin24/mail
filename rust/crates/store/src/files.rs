@@ -41,6 +41,7 @@ impl Files {
             quarantine: data_directory.join("quarantine"),
         };
         create_private_directory(&files.temporary())?;
+        create_private_directory(&files.quarantine)?;
         sync_directory(&files.root)?;
         sync_directory(data_directory)?;
         Ok(files)
@@ -121,13 +122,19 @@ impl Files {
         }
     }
 
-    /// Sets an unrecorded file aside, keeping its relative name. Nothing is deleted.
+    /// Sets an unrecorded file aside under its relative name, or under a new name if an earlier
+    /// file already has that one. Nothing is deleted or overwritten.
     pub(crate) fn quarantine(&self, file: &str) -> Result<(), StoreError> {
-        let target = self.quarantine.join(file);
-        let directory = target.parent().unwrap_or(&self.quarantine);
-        create_private_directory(directory)?;
+        let mut target = self.quarantine.join(file);
+        let directory = target.parent().unwrap_or(&self.quarantine).to_path_buf();
+        create_private_directory(&directory)?;
+        sync_directory(&self.quarantine)?;
+        // The store holds the directory lock, so nothing can appear between check and rename.
+        if target.symlink_metadata().is_ok() {
+            target = directory.join(random_name()?);
+        }
         fs::rename(self.path(file), &target)?;
-        sync_directory(directory)?;
+        sync_directory(&directory)?;
         sync_directory(self.path(file).parent().unwrap_or(&self.root))
     }
 

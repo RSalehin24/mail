@@ -113,17 +113,27 @@ fn lock_directory(data_directory: &Path) -> Result<File, StoreError> {
 
 /// A new database beside existing mail means the old one was lost: stop, do not start over.
 fn refuse_lost_database(database: &Path, files: &Files) -> Result<(), StoreError> {
-    let has_database = std::fs::metadata(database).is_ok_and(|metadata| metadata.len() > 0);
     let has_mail = files
         .list()?
         .files
         .iter()
         .any(|file| !file.starts_with("tmp/"));
-    if has_mail && !has_database {
+    if has_mail && !has_schema(database)? {
         Err(StoreError::DatabaseMissing)
     } else {
         Ok(())
     }
+}
+
+/// Whether the file is a database this program has set up. A copy taken without its log can be
+/// a bare header with no tables, which is as lost as a missing file.
+fn has_schema(database: &Path) -> Result<bool, StoreError> {
+    if !std::fs::metadata(database).is_ok_and(|metadata| metadata.len() > 0) {
+        return Ok(false);
+    }
+    let version: i64 =
+        Connection::open(database)?.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version > 0)
 }
 
 /// Creates the database owner-only before SQLite opens it; its WAL files inherit the mode.
