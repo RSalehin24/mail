@@ -23,6 +23,10 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 
 ## Next action
 1. Replace the IMAP library with our own parser, encoder and framing (D-163, D-167); repeat the R3 tests (unit, break-test, fuzz, `imaptest`). `make rust-check` is red at `cargo audit` until `chrono` is gone.
+   - Not started in code (stopped 2026-12-01 on the owner's request); the sources have been read.
+   - First record what the current library sends (replies of `crates/imap/src/tests.rs`, `FETCH` output for the fuzz seed messages), then compare the new encoder byte for byte; compare accept/reject of old and new command parsing while both are present.
+   - Shape: own command and response types and parser in `crates/imap`; `Scanner` takes over framing from `imap-next` (it must also ask for the `+` continuation and answer an oversized `APPEND`); strict base64 in `core` (R4 AUTH needs it too); dates with `time`.
+   - `imap_framing` fuzz target compares against the library and needs a replacement oracle; log that in DECISIONS. Keeping `imap-codec` only inside `rust/fuzz` as a test oracle would leave `chrono` in that lockfile: ask the owner first.
 2. R4 (D-164): submission, queue, relay, bounces, forwarding, crash tests, with `mail-builder` and `webpki-roots`. No live send (6.6 not approved).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox command (D-166).
 
