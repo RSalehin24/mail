@@ -18,7 +18,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 
 ## Next action
 1. Finish 3.3 (folder rename and delete, account delete), then 3.4 (Argon2id m=64 MiB, t=3, p=1, one at a time, D-155) and 3.6 (`mailadmin bootstrap`).
-2. Spawn a testing subagent on what changes (D-152).
+2. Spawn a testing subagent (D-152) on what changes, **and on the quarantine restore (`crates/store/src/quarantine.rs`, `mailadmin quarantine`) and the storage fixes made after the last break-test: none of these has been independently tested.**
 3. Then R2 (approved, D-153). When its server loop is built, switch on tokio `rt-multi-thread` and `signal` (D-155). R4 onwards needs new approval.
 
 ## Known limits
