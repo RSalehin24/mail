@@ -38,13 +38,15 @@ pub struct Folder {
     pub uidvalidity: u32,
     /// The UID the next message gets.
     pub uidnext: u32,
+    /// Whether it is in the client's subscription list.
+    pub subscribed: bool,
 }
 
 impl Store {
     /// The folders of an account, in creation order.
     pub fn folders(&self, account: AccountId) -> Result<Vec<Folder>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT id, name, special_use, uidvalidity, uidnext FROM folders
+            "SELECT id, name, special_use, uidvalidity, uidnext, subscribed FROM folders
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([account.0], |row| {
@@ -54,6 +56,7 @@ impl Store {
                 special_use: row.get(2)?,
                 uidvalidity: row.get(3)?,
                 uidnext: row.get(4)?,
+                subscribed: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

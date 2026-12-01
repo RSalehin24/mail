@@ -94,6 +94,15 @@ impl Files {
         sync_directory(&self.root)
     }
 
+    /// Gives a message file a second name in the mailbox's directory. Message files are never
+    /// rewritten, so both names stay correct for as long as each is recorded.
+    pub(crate) fn link(&self, file: &str, mailbox: &str) -> Result<String, StoreError> {
+        let copy = format!("{mailbox}/{}", random_name()?);
+        fs::hard_link(self.path(file), self.path(&copy))?;
+        sync_directory(&self.root.join(mailbox))?;
+        Ok(copy)
+    }
+
     /// Removes a message file the caller no longer records.
     pub(crate) fn remove(&self, file: &str) -> Result<(), StoreError> {
         match fs::remove_file(self.path(file)) {

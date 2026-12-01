@@ -60,6 +60,8 @@ pub struct Message {
     pub internal_date: i64,
     /// System flags.
     pub flags: Flags,
+    /// User keywords, sorted.
+    pub keywords: Vec<String>,
     /// Relative file name below the mail directory.
     pub(crate) file: String,
 }
@@ -112,7 +114,7 @@ impl Store {
     /// Cleans up after a delivery whose row could not be written. A failed commit can still be
     /// replayed from the log, so the file goes only once the row is durably gone; if that
     /// cannot be confirmed the file stays, and repair deals with it.
-    fn discard(&mut self, file: &str) {
+    pub(crate) fn discard(&mut self, file: &str) {
         if self.forget(file).is_ok() {
             // The delivery already failed; a file left here is quarantined at the next start.
             let _ = self.files.remove(file);
@@ -164,10 +166,34 @@ impl Store {
                 size: row.get::<_, i64>(1)?.unsigned_abs(),
                 internal_date: row.get(2)?,
                 flags: Flags(row.get(3)?),
+                keywords: Vec::new(),
                 file: row.get(4)?,
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
+        self.add_keywords(folder, &mut messages)?;
+        Ok(messages)
+    }
+
+    /// Fills in the keywords; `messages` is in UID order.
+    fn add_keywords(&self, folder: FolderId, messages: &mut [Message]) -> Result<(), StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT messages.uid, keywords.keyword FROM keywords
+             JOIN messages ON messages.id = keywords.message_id
+             WHERE messages.folder_id = ?1 ORDER BY messages.uid, keywords.keyword",
+        )?;
+        let rows = statement.query_map([folder.0], |row| {
+            Ok((Uid(row.get(0)?), row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (uid, keyword) = row?;
+            if let Ok(at) = messages.binary_search_by_key(&uid, |message| message.uid)
+                && let Some(message) = messages.get_mut(at)
+            {
+                message.keywords.push(keyword);
+            }
+        }
+        Ok(())
     }
 
     /// The raw bytes of one message, checked against the recorded checksum.
@@ -252,19 +278,14 @@ fn insert(
     (folder, file): (FolderId, &str),
     message: NewMessage<'_>,
 ) -> Result<Uid, StoreError> {
-    let uid: u32 = transaction.query_row(
-        "SELECT uidnext FROM folders WHERE id = ?1",
-        [folder.0],
-        |row| row.get(0),
-    )?;
-    let following = uid.checked_add(1).ok_or(StoreError::UidExhausted)?;
+    let uid = next_uid(transaction, folder)?;
     let size = i64::try_from(message.bytes.len()).unwrap_or(i64::MAX);
     transaction.execute(
         "INSERT INTO messages (folder_id, uid, file, size, internal_date, flags, sha256)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             folder.0,
-            uid,
+            uid.0,
             file,
             size,
             message.internal_date,
@@ -272,6 +293,20 @@ fn insert(
             sha256_hex(message.bytes)
         ],
     )?;
+    Ok(uid)
+}
+
+/// Takes the folder's next UID.
+pub(crate) fn next_uid(transaction: &Transaction<'_>, folder: FolderId) -> Result<Uid, StoreError> {
+    let uid: u32 = transaction
+        .query_row(
+            "SELECT uidnext FROM folders WHERE id = ?1",
+            [folder.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let following = uid.checked_add(1).ok_or(StoreError::UidExhausted)?;
     transaction.execute(
         "UPDATE folders SET uidnext = ?1 WHERE id = ?2",
         params![following, folder.0],

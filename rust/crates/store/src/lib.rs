@@ -10,6 +10,7 @@ mod admin;
 mod error;
 mod files;
 mod folders;
+mod mailbox_ops;
 mod messages;
 mod quarantine;
 mod recipients;
