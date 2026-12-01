@@ -30,7 +30,8 @@ Goal of the subset: the smallest command set that real clients and real senders 
    - DKIM (6376) signatures verified (RSA-SHA256, Ed25519-SHA256); result recorded.
    - DMARC (7489) evaluated from SPF and DKIM alignment; the policy decides Junk versus Inbox (`p=reject` or `quarantine` failures go to Junk, `none` goes to Inbox).
    - The sender domain must have an MX or address record (require MX); a null MX (RFC 7505) counts as none; failure goes to Junk.
-   - As built (R2, D-159): Junk if the sender domain cannot receive mail, DMARC fails with `p=reject` or `quarantine`, or SPF fails hard without an aligned DMARC pass. A broken DKIM signature alone, softfail and neutral are only recorded. A DNS failure that may pass (timeout, server error) judges nothing. Lookups: 5 s, 2 attempts, resolver cache including negative answers; all checks together at most 60 s.
+   - As built (R2, D-159): Junk if the sender domain cannot receive mail, DMARC fails with `p=reject` or `quarantine`, or SPF fails hard without an aligned DMARC pass. A broken DKIM signature alone, softfail and neutral are only recorded. A DNS failure that may pass (timeout, server error) judges nothing. Lookups: 5 s, 2 attempts, resolver cache including negative answers; each stage has its own limit (SPF 20 s, MX 10 s, DKIM 15 s, DMARC 15 s).
+   - Also Junk (found by break-testing): a `From` that DMARC cannot be applied to (two `From` headers, two author domains, a domain with a trailing dot). The header limits of section 8 are measured to the first blank line and applied before anything parses the message.
    - Mail arriving through Cloudflare Email Routing breaks SPF and often DMARC alignment (it re-sends from Cloudflare). Messages from the Cloudflare routing hosts are judged on the original authentication results Cloudflare adds (and ARC, 8617), not on our own SPF. Mail on `direct` domains (04-DOMAINS) is judged on our own checks. **This rule is not built yet:** it needs ARC and arrives in R5 (05-DEPENDENCIES section 13); until then forwarded mail is judged like any other.
 5. Message headers: add `Received`, `Authentication-Results`, `Return-Path` (final delivery) once, strip any pre-existing `Authentication-Results` claiming our hostname.
 6. Size and structure limits (section 8); then delivery: write the message to a temporary file, `fsync` it, rename it into the account directory, `fsync` the directories, commit the index row, and only then send `250`. A crash before `250` means the sender retries; a crash after `250` loses nothing.
@@ -57,9 +58,9 @@ Mailbox (one file plus index row, 02 section 4), forward (re-queue to an externa
 
 ## 4. Authentication standards
 ### 4.1 SPF (RFC 7208)
-Evaluation limits: 10 DNS lookups, 2 void lookups, 5 s per lookup, 20 s per evaluation. Records and macros parsed by the chosen crate (05-DEPENDENCIES), with our own limits wrapper.
+Evaluation limits: 10 DNS lookups, 2 void lookups, 5 s per lookup, 20 s per evaluation. Records and macros parsed by the chosen crate (05-DEPENDENCIES), **Gap:** `mail-auth` enforces the 10-lookup and 20 s limits but not the 2 void-lookup limit, and no wrapper adds it.
 ### 4.2 DKIM (RFC 6376, 8463)
-Verify only; accept `rsa-sha256` (min key 1024 bits for verification, warn below 2048) and `ed25519-sha256`; canonicalisation `relaxed/relaxed` and `simple`; max 10 signatures verified per message; max header size per signature bounded.
+Verify only; accept `rsa-sha256` (min key 1024 bits for verification, warn below 2048) and `ed25519-sha256`; canonicalisation `relaxed/relaxed` and `simple`; as built, up to 5 signatures of the `From` domain are verified, or up to 3 others when it has none (for the record only), none with more than 100 signed header names.
 ### 4.3 DMARC (RFC 7489)
 Organisational domain found by DNS tree walk (RFC 9989, as `mail-auth` does it; no public suffix list is embedded, D-159); aggregate reports not sent in the first release (cut); failure reports not sent.
 ### 4.4 Outbound DKIM
