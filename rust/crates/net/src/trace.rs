@@ -1,0 +1,259 @@
+//! The headers a receiving server adds, and the ones it must not let a sender pre-set.
+
+use std::net::IpAddr;
+
+use mailadmin_smtp::Envelope;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc2822;
+
+const LONGEST_HEADER: usize = 256 * 1024;
+const MOST_HEADER_LINES: usize = 1_000;
+/// More hops than this means the message is going round in a loop (RFC 5321 6.3).
+const MOST_HOPS: usize = 50;
+
+/// Why a message's header section is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeaderProblem {
+    TooLarge,
+    Loop,
+}
+
+/// Facts recorded in the `Received` header.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Receipt<'a> {
+    pub(crate) hostname: &'a str,
+    pub(crate) envelope: &'a Envelope,
+    pub(crate) peer: IpAddr,
+    pub(crate) id: &'a str,
+    pub(crate) now: i64,
+}
+
+/// The message to store: our trace headers, any `results` header, then the original without
+/// `Return-Path` and without `Authentication-Results` claiming to be ours.
+pub(crate) fn stamp(
+    raw: &[u8],
+    receipt: Receipt<'_>,
+    results: Option<&str>,
+) -> Result<Vec<u8>, HeaderProblem> {
+    let (fields, rest) = header_section(raw)?;
+    if count(&fields, "received") > MOST_HOPS {
+        return Err(HeaderProblem::Loop);
+    }
+    let mut stamped = Vec::with_capacity(raw.len() + 512);
+    let sender = receipt.envelope.sender.as_deref().unwrap_or_default();
+    stamped.extend_from_slice(format!("Return-Path: <{sender}>\r\n").as_bytes());
+    if let Some(results) = results {
+        stamped.extend_from_slice(results.as_bytes());
+    }
+    stamped.extend_from_slice(received(receipt).as_bytes());
+    for field in &fields {
+        if !forged(field, receipt.hostname) {
+            stamped.extend_from_slice(field);
+        }
+    }
+    // A message that does not start with a header gets a blank line, or its first lines would
+    // be read as more of ours.
+    if fields.is_empty() && !rest.starts_with(b"\r\n") {
+        stamped.extend_from_slice(b"\r\n");
+    }
+    stamped.extend_from_slice(rest);
+    Ok(stamped)
+}
+
+/// Splits off the header fields, each with its continuation lines. The rest starts with the
+/// blank line that ends the section, or with the first line that is not a header.
+fn header_section(raw: &[u8]) -> Result<(Vec<&[u8]>, &[u8]), HeaderProblem> {
+    let mut fields: Vec<(usize, usize)> = Vec::new();
+    let (mut end, mut lines) = (0, 0);
+    for line in raw.split_inclusive(|&byte| byte == b'\n') {
+        let continuation = matches!(line.first(), Some(b' ' | b'\t')) && !fields.is_empty();
+        if !continuation && field_name(line).is_none() {
+            break;
+        }
+        end += line.len();
+        lines += 1;
+        if end > LONGEST_HEADER || lines > MOST_HEADER_LINES {
+            return Err(HeaderProblem::TooLarge);
+        }
+        match fields.last_mut() {
+            Some(last) if continuation => last.1 = end,
+            _ => fields.push((end - line.len(), end)),
+        }
+    }
+    let fields = fields
+        .into_iter()
+        .filter_map(|(from, to)| raw.get(from..to))
+        .collect();
+    Ok((fields, raw.get(end..).unwrap_or_default()))
+}
+
+/// The name before the colon: printable ASCII without spaces (RFC 5322 2.2), though the
+/// obsolete form with spaces before the colon is still read.
+fn field_name(line: &[u8]) -> Option<&[u8]> {
+    let colon = line.iter().position(|&byte| byte == b':')?;
+    let name = line.get(..colon)?.trim_ascii_end();
+    (!name.is_empty() && name.iter().all(u8::is_ascii_graphic)).then_some(name)
+}
+
+fn is_named(field: &[u8], name: &str) -> bool {
+    field_name(field).is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+}
+
+fn count(fields: &[&[u8]], name: &str) -> usize {
+    fields.iter().filter(|field| is_named(field, name)).count()
+}
+
+fn forged(field: &[u8], hostname: &str) -> bool {
+    is_named(field, "return-path")
+        || (is_named(field, "authentication-results") && claims(field, hostname))
+}
+
+/// Whether the authserv-id (the first word of the value, comments aside) is our name.
+fn claims(field: &[u8], hostname: &str) -> bool {
+    let value = String::from_utf8_lossy(field);
+    let value = value.split_once(':').map_or("", |(_, value)| value);
+    let mut depth = 0_u32;
+    let outside_comments: String = value
+        .chars()
+        .filter(|&character| {
+            let kept = depth == 0 && character != '(';
+            match character {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            kept
+        })
+        .collect();
+    outside_comments
+        .split(|character: char| character.is_whitespace() || character == ';')
+        .find(|word| !word.is_empty())
+        .is_some_and(|id| {
+            id.trim_matches('"')
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(hostname)
+        })
+}
+
+fn received(receipt: Receipt<'_>) -> String {
+    let Receipt {
+        hostname,
+        envelope,
+        peer,
+        id,
+        now,
+    } = receipt;
+    let address = match peer {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => format!("IPv6:{address}"),
+    };
+    let protocol = if envelope.tls { "ESMTPS" } else { "ESMTP" };
+    // Only a clock far outside any real date cannot be written.
+    let date = OffsetDateTime::from_unix_timestamp(now)
+        .ok()
+        .and_then(|moment| moment.format(&Rfc2822).ok())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+    format!(
+        "Received: from {} ([{address}])\r\n\tby {hostname} with {protocol} id {id};\r\n\t{date}\r\n",
+        envelope.helo
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope() -> Envelope {
+        Envelope {
+            helo: "sender.example".to_owned(),
+            sender: Some("a@sender.example".to_owned()),
+            recipients: vec!["u@example.org".to_owned()],
+            tls: true,
+        }
+    }
+
+    fn stamp_text(raw: &str) -> Result<String, HeaderProblem> {
+        let envelope = envelope();
+        let receipt = Receipt {
+            hostname: "mail.example.org",
+            envelope: &envelope,
+            peer: "192.0.2.7".parse().expect("address"),
+            id: "abc123",
+            now: 1_764_547_200,
+        };
+        let stamped = stamp(raw.as_bytes(), receipt, None)?;
+        Ok(String::from_utf8(stamped).expect("utf8"))
+    }
+
+    const ADDED: &str = "Return-Path: <a@sender.example>\r\n\
+        Received: from sender.example ([192.0.2.7])\r\n\
+        \tby mail.example.org with ESMTPS id abc123;\r\n\
+        \tMon, 01 Dec 2025 00:00:00 +0000\r\n";
+
+    #[test]
+    fn trace_headers_go_in_front_and_the_message_is_untouched() {
+        let raw = "Subject: hi\r\n there\r\nFrom: a@b\r\n\r\nbody\r\n";
+        assert_eq!(stamp_text(raw).expect("stamp"), format!("{ADDED}{raw}"));
+    }
+
+    #[test]
+    fn headers_a_sender_must_not_set_are_removed_with_their_continuations() {
+        let raw = "Return-Path: <forged@x>\r\n\
+            Authentication-Results: mail.example.org;\r\n spf=pass\r\n\
+            authentication-results : (comment) \"MAIL.example.org.\" 1; dkim=pass\r\n\
+            Authentication-Results: other.example; spf=pass\r\n\
+            Subject: hi\r\n\r\nReturn-Path: in the body\r\n";
+        let kept = "Authentication-Results: other.example; spf=pass\r\n\
+            Subject: hi\r\n\r\nReturn-Path: in the body\r\n";
+        assert_eq!(stamp_text(raw).expect("stamp"), format!("{ADDED}{kept}"));
+    }
+
+    #[test]
+    fn a_message_without_headers_keeps_its_text_in_the_body() {
+        for raw in ["just text\r\n", " indented: not a header\r\n", ""] {
+            assert_eq!(
+                stamp_text(raw).expect("stamp"),
+                format!("{ADDED}\r\n{raw}"),
+                "{raw:?}"
+            );
+        }
+        let blank_first = "\r\nbody\r\n";
+        assert_eq!(
+            stamp_text(blank_first).expect("stamp"),
+            format!("{ADDED}{blank_first}")
+        );
+    }
+
+    #[test]
+    fn oversize_headers_and_mail_loops_are_refused() {
+        let lines = "X-A: 1\r\n".repeat(MOST_HEADER_LINES + 1);
+        assert_eq!(stamp_text(&lines), Err(HeaderProblem::TooLarge));
+        let long = format!("X-A: {}\r\n", " x\r\n ".repeat(60_000));
+        assert_eq!(stamp_text(&long), Err(HeaderProblem::TooLarge));
+        let hops = "Received: by x\r\n".repeat(MOST_HOPS + 1);
+        assert_eq!(stamp_text(&hops), Err(HeaderProblem::Loop));
+        assert!(stamp_text(&"Received: by x\r\n".repeat(MOST_HOPS)).is_ok());
+    }
+
+    #[test]
+    fn ipv6_peers_and_bounces_are_written_in_their_forms() {
+        let mut envelope = envelope();
+        envelope.sender = None;
+        envelope.tls = false;
+        let receipt = Receipt {
+            hostname: "mail.example.org",
+            envelope: &envelope,
+            peer: "2001:db8::1".parse().expect("address"),
+            id: "x",
+            now: 0,
+        };
+        let stamped = stamp(
+            b"\r\n",
+            receipt,
+            Some("Authentication-Results: ours; none\r\n"),
+        );
+        let text = String::from_utf8(stamped.expect("stamp")).expect("utf8");
+        assert!(text.starts_with("Return-Path: <>\r\nAuthentication-Results: ours; none\r\n"));
+        assert!(text.contains("([IPv6:2001:db8::1])") && text.contains("with ESMTP id"));
+    }
+}

@@ -3,12 +3,16 @@
 
 mod connection;
 mod delivery;
+mod local_delivery;
 mod permits;
 mod smtp_server;
+mod spool;
 mod tls;
+mod trace;
 
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};
+pub use local_delivery::{DeliverySettings, LocalDelivery, Receiving};
 pub use permits::ConnectionLimits;
 pub use smtp_server::{SmtpServer, SmtpSettings};
 pub use tls::{TlsError, TlsSource};

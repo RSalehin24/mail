@@ -173,6 +173,18 @@ fn an_unknown_recipient_is_refused_and_data_needs_a_known_one() {
 }
 
 #[test]
+fn the_bare_postmaster_address_is_passed_on_and_an_empty_recipient_is_not() {
+    let mut peer = Peer::greeted();
+    assert_eq!(
+        peer.say(b"MAIL FROM:<>\r\nRCPT TO:<>\r\nRCPT TO:<PostMaster>\r\n"),
+        [250, 501, 250]
+    );
+    peer.say(b"DATA\r\nx\r\n.\r\n");
+    let recipients = peer.messages.first().map(|(e, _)| e.recipients.clone());
+    assert_eq!(recipients, Some(vec!["postmaster".to_owned()]));
+}
+
+#[test]
 fn reset_and_a_new_hello_forget_the_transaction() {
     for forget in [&b"RSET\r\n"[..], b"EHLO again\r\n"] {
         let mut peer = Peer::greeted();

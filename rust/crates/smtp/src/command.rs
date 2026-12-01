@@ -9,7 +9,23 @@ const LONGEST_NAME: usize = 255;
 /// Parses a line already cut at its CR LF, so it holds no other CR or LF.
 pub(crate) fn parse(mut line: Vec<u8>) -> Result<Request<String>, ParseError> {
     line.extend_from_slice(b"\r\n");
-    Request::parse(&mut line.iter()).map(Request::into_owned)
+    let mut request = Request::parse(&mut line.iter()).map(Request::into_owned)?;
+    // The parser returns `<postmaster>`, which every server must accept, as an empty address,
+    // the same as `<>`.
+    if let Request::Rcpt { to } = &mut request
+        && to.address.is_empty()
+        && path_of(&line).is_some_and(|path| path.eq_ignore_ascii_case(b"postmaster"))
+    {
+        "postmaster".clone_into(&mut to.address);
+    }
+    Ok(request)
+}
+
+/// What is between the first `<` and the `>` after it.
+fn path_of(line: &[u8]) -> Option<&[u8]> {
+    let from = line.iter().position(|&byte| byte == b'<')? + 1;
+    let rest = line.get(from..)?;
+    rest.get(..rest.iter().position(|&byte| byte == b'>')?)
 }
 
 /// Visible ASCII of a sensible length. Host names and addresses end up in headers and logs.

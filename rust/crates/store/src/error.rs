@@ -61,3 +61,33 @@ pub enum StoreError {
     #[error("folder has no free UID")]
     UidExhausted,
 }
+
+impl StoreError {
+    /// Whether the failure is a full disk or quota, which a sender should simply retry later.
+    #[must_use]
+    pub fn is_out_of_space(&self) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        match self {
+            Self::Io(error) => matches!(error.kind(), StorageFull | QuotaExceeded),
+            Self::Database(error) => {
+                error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_told_apart_from_other_failures() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert!(StoreError::from(full).is_out_of_space());
+        let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL);
+        let database = rusqlite::Error::SqliteFailure(code, None);
+        assert!(StoreError::from(database).is_out_of_space());
+        assert!(!StoreError::NotFound.is_out_of_space());
+    }
+}
