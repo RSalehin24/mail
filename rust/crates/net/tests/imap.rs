@@ -275,6 +275,23 @@ async fn append_takes_both_kinds_of_literal() {
 }
 
 #[tokio::test]
+async fn a_command_that_cannot_be_understood_is_refused_under_its_tag() {
+    let server = start().await;
+    let mut client = server.signed_in().await;
+    // IMAP literals cannot carry NUL.
+    for command in ["a NONSENSE", "b APPEND INBOX {3+}\r\nx\0y", "c FETCH"] {
+        client.send(&format!("{command}\r\n")).await;
+        let tag = &command[..1];
+        let reply = client.until(&format!("{tag} ")).await;
+        assert!(
+            reply.contains(&format!("{tag} BAD ")),
+            "{command:?}: {reply}"
+        );
+    }
+    assert!(client.command("NOOP").await.contains(" OK "));
+}
+
+#[tokio::test]
 async fn pipelined_commands_are_answered_in_order() {
     let server = start().await;
     server.deliver("Subject: x\r\n\r\ny\r\n");

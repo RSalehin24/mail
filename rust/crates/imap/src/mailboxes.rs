@@ -12,7 +12,6 @@ use imap_types::response::{Code, Data, Response};
 use imap_types::status::{StatusDataItem, StatusDataItemName};
 use mailadmin_store::{AccountId, Flags, Folder, StoreError};
 
-use crate::flags::offered;
 use crate::names::{DELIMITER, mailbox, matches, name_of, pattern};
 use crate::respond::{data, no, no_with, note, ok, ok_with};
 use crate::session::{Account, Context, Outcome, Session, State, code};
@@ -303,7 +302,7 @@ impl Session {
 
 /// The untagged responses of a successful `SELECT`.
 fn selection(view: &View, folder: &Folder) -> Vec<Response<'static>> {
-    let flags = offered();
+    let flags = view.flags();
     let mut permanent: Vec<FlagPerm<'static>> = flags.iter().cloned().map(FlagPerm::Flag).collect();
     permanent.push(FlagPerm::Asterisk);
     if view.read_only {

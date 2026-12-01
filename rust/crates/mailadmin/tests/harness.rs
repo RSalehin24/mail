@@ -45,8 +45,9 @@ fn the_corpus_is_answered_as_the_design_says() {
 
     let server = Server::start(&config);
     let results = directory.path().join("results.json");
-    let host = server.address.ip().to_string();
-    let port = server.address.port().to_string();
+    let address = server.address("smtp");
+    let host = address.ip().to_string();
+    let port = address.port().to_string();
     assert!(python(&[
         &harness("replay.py"),
         Path::new(&host),

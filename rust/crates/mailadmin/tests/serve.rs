@@ -30,7 +30,7 @@ fn it_serves_smtp_and_stops_on_sigterm() {
     let config = config(directory.path());
     let mut server = Server::start(&config);
 
-    let stream = TcpStream::connect(server.address).expect("connect");
+    let stream = TcpStream::connect(server.address("smtp")).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("timeout");

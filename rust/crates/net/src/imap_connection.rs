@@ -107,6 +107,13 @@ fn status(tag: Tag<'static>, kind: StatusKind, text: &'static str) -> Status<'st
     })
 }
 
+/// The tag a rejected command began with, if it began with one.
+fn tag_of(command: &[u8]) -> Option<Tag<'static>> {
+    let end = command.iter().position(|&byte| byte == b' ')?;
+    let word = std::str::from_utf8(command.get(..end)?).ok()?;
+    Tag::try_from(word.to_owned()).ok()
+}
+
 fn bye(text: &'static str) -> Response<'static> {
     Response::Status(Status::Bye(Bye {
         code: None,
@@ -239,14 +246,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
             self.farewell("too many errors").await?;
             return STOP;
         }
-        // A rejected literal has had its tagged answer from the framing already.
-        if !matches!(error, Error::LiteralTooLong { .. }) {
-            self.server.enqueue_status(Status::Untagged(StatusBody {
-                kind: StatusKind::Bad,
-                code: None,
-                text: Text::unvalidated("command not understood"),
-            }));
-        }
+        let discarded = match error {
+            Error::MalformedMessage { discarded_bytes }
+            | Error::ExpectedCrlfGotLf { discarded_bytes } => discarded_bytes.declassify(),
+            // A rejected literal has had its tagged answer from the framing already.
+            Error::LiteralTooLong { .. } | Error::CommandTooLong { .. } => return CONTINUE,
+        };
+        let body = StatusBody {
+            kind: StatusKind::Bad,
+            code: None,
+            text: Text::unvalidated("command not understood"),
+        };
+        // A client waits for the reply to its tag, so use it whenever it can be read.
+        let refusal = match tag_of(discarded) {
+            Some(tag) => Status::Tagged(Tagged { tag, body }),
+            None => Status::Untagged(body),
+        };
+        self.server.enqueue_status(refusal);
         CONTINUE
     }
 

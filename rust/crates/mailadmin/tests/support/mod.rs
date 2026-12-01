@@ -1,5 +1,6 @@
 //! Running the built program as a server.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -28,11 +29,11 @@ pub fn config(directory: &Path) -> PathBuf {
 /// A running server, killed when dropped.
 pub struct Server {
     pub child: Child,
-    pub address: SocketAddr,
+    listening: HashMap<String, SocketAddr>,
 }
 
 impl Server {
-    /// Starts the server and waits for the address it logs.
+    /// Starts the server and waits for the addresses it logs; SMTP is announced last.
     pub fn start(config: &Path) -> Self {
         let mut child = Command::new(PROGRAM)
             .args(["serve", "--config"])
@@ -41,18 +42,38 @@ impl Server {
             .spawn()
             .expect("start");
         let mut output = BufReader::new(child.stdout.take().expect("pipe")).lines();
-        let address = output
-            .by_ref()
-            .map_while(Result::ok)
-            .find_map(|line| {
-                let (_, rest) = line.split_once("\"address\":\"")?;
-                rest.split('"').next()?.parse().ok()
-            })
-            .expect("a listening line");
+        let mut listening = HashMap::new();
+        for line in output.by_ref().map_while(Result::ok) {
+            if let Some((component, address)) = listener_in(&line) {
+                let last = component == "smtp";
+                listening.insert(component, address);
+                if last {
+                    break;
+                }
+            }
+        }
+        assert!(listening.contains_key("smtp"), "no listening line");
         // Keep reading, or the server's later log lines would hit a closed pipe.
         std::thread::spawn(move || output.map_while(Result::ok).for_each(drop));
-        Self { child, address }
+        Self { child, listening }
     }
+
+    /// Where a listener (`smtp` or `imap`) is.
+    pub fn address(&self, component: &str) -> SocketAddr {
+        *self.listening.get(component).expect("listener")
+    }
+}
+
+/// The component and address of a "listening" log line.
+fn listener_in(line: &str) -> Option<(String, SocketAddr)> {
+    let value = |key: &str| {
+        let (_, rest) = line.split_once(&format!("\"{key}\":\""))?;
+        rest.split('"').next()
+    };
+    Some((
+        value("component")?.to_owned(),
+        value("address")?.parse().ok()?,
+    ))
 }
 
 impl Drop for Server {

@@ -423,6 +423,45 @@ fn store_changes_flags_and_keywords() {
 }
 
 #[test]
+fn a_keyword_is_listed_in_flags_before_any_message_shows_it() {
+    let mut client = Client::reading();
+    let stored = client.send("STORE 1 +FLAGS ($New)");
+    let listed = stored.find("* FLAGS (").expect("FLAGS");
+    assert!(
+        listed < stored.find("* 1 FETCH").expect("FETCH"),
+        "{stored}"
+    );
+    assert!(stored.contains("$New)\r\n"), "{stored}");
+    // Already announced: not repeated.
+    assert!(
+        !client
+            .send("STORE 2 +FLAGS.SILENT ($New)")
+            .contains("* FLAGS")
+    );
+    assert!(
+        client
+            .send("STORE 2 +FLAGS.SILENT ($Other)")
+            .contains("* FLAGS")
+    );
+    // A later SELECT lists what the folder holds.
+    assert!(client.send("SELECT INBOX").contains("$New $Other)"));
+
+    // A keyword set by someone else.
+    let inbox = client
+        .store
+        .folder_id(client.account, "INBOX")
+        .expect("query")
+        .expect("inbox");
+    client
+        .store
+        .set_keywords(inbox, Uid(1), &["$Theirs".to_owned()])
+        .expect("keywords");
+    let noop = client.send("NOOP");
+    let listed = noop.find("* FLAGS (").expect("FLAGS");
+    assert!(listed < noop.find("* 1 FETCH").expect("FETCH"), "{noop}");
+}
+
+#[test]
 fn search_finds_by_flags_headers_text_dates_and_sets() {
     let mut client = Client::reading();
     client.send("STORE 1 +FLAGS (\\Seen $Work)");

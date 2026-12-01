@@ -345,6 +345,7 @@ impl Session {
                 continue;
             }
             view.set_marks(picked, new.clone());
+            responses.extend(view.announce(&new.keywords));
             if matches!(change.response, StoreResponse::Answer) {
                 responses.extend(flags_response(picked.sequence, picked.uid, &new));
             }

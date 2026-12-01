@@ -1,16 +1,17 @@
 //! The selected mailbox as this client currently knows it: message sequence numbers are
 //! positions in this list, so it changes only when the client has been told.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
 
-use imap_types::core::Vec1;
+use imap_types::core::{Atom, Vec1};
 use imap_types::fetch::MessageDataItem;
+use imap_types::flag::Flag;
 use imap_types::response::{Data, Response};
 use imap_types::sequence::SequenceSet;
 use mailadmin_store::{FolderId, Message, Store, StoreError, Uid};
 
-use crate::flags::Marks;
+use crate::flags::{Marks, offered};
 use crate::respond::data;
 use crate::sequence::contains;
 
@@ -26,6 +27,8 @@ pub(crate) struct View {
     pub(crate) read_only: bool,
     pub(crate) uidvalidity: u32,
     pub(crate) known: Vec<Known>,
+    /// Keywords the client has been told of in a `FLAGS` response.
+    announced: BTreeSet<String>,
 }
 
 fn known(message: &Message) -> Known {
@@ -51,12 +54,40 @@ impl View {
         folder: FolderId,
         uidvalidity: u32,
     ) -> Result<Self, StoreError> {
+        let known: Vec<Known> = store.messages(folder)?.iter().map(known).collect();
         Ok(Self {
             folder,
             read_only: false,
             uidvalidity,
-            known: store.messages(folder)?.iter().map(known).collect(),
+            announced: known
+                .iter()
+                .flat_map(|entry| entry.marks.keywords.iter().cloned())
+                .collect(),
+            known,
         })
+    }
+
+    /// Every flag the client may meet here.
+    pub(crate) fn flags(&self) -> Vec<Flag<'static>> {
+        let keywords = self
+            .announced
+            .iter()
+            .filter_map(|word| Atom::try_from(word.clone()).ok())
+            .map(Flag::Keyword);
+        offered().into_iter().chain(keywords).collect()
+    }
+
+    /// A new `FLAGS` response if `keywords` holds one the client has not been told of; it
+    /// must come before any message that carries it (RFC 3501 7.2.6).
+    pub(crate) fn announce<'a>(
+        &mut self,
+        keywords: impl IntoIterator<Item = &'a String>,
+    ) -> Option<Response<'static>> {
+        let mut new = false;
+        for word in keywords {
+            new |= !self.announced.contains(word) && self.announced.insert(word.clone());
+        }
+        new.then(|| data(Data::Flags(self.flags())))
     }
 
     pub(crate) fn count(&self) -> u32 {
@@ -119,6 +150,7 @@ impl View {
             .map(|message| (message.uid.0, message))
             .collect();
         let mut told = Vec::new();
+        told.extend(self.announce(current.iter().flat_map(|message| &message.keywords)));
         let highest = self.known.last().map_or(0, |last| last.uid.0);
         if expunges {
             self.drop_removed(&by_uid, &mut told);
