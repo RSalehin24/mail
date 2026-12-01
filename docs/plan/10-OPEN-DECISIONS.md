@@ -6,10 +6,9 @@ Each item is worded to go straight into AskUserQuestion: one decision, 2 to 4 op
 ## Still open (read this first; the tables below keep the history and many are answered or void)
 | Item | Question | Ask before |
 |---|---|---|
-| Q8 | `cargo audit`: 07-SECURITY section 3.6 (approved) requires it, only `cargo deny` is approved and used. Add `cargo audit` as a tool, or amend 07 to rely on `cargo deny` (recommended: it checks the same advisory database) | next owner batch |
 | Q7, Q10, Q11 | HTTP framework, dependency budgets, vendoring | R5 |
 | C2 to C5 | Inbound mode per new subdomain, apex MX, Cloudflare token, `mail@`/`website@` rules | R5 (7.7) |
-| D2, D3, D5, D6, D8, D9 | Quarantine versus reject, port 465, archive key custody, Argon2 parameters, first-release cuts, mail clients | before the node that needs it (D6 before 3.4) |
+| D2, D3, D5, D8, D9 | Quarantine versus reject, port 465, archive key custody, Argon2 parameters, first-release cuts, mail clients | before the node that needs it (D6 answered: D-155) |
 | H2 to H4 | What stays on the host, rehearsal tool, deploy mechanism | R6 |
 
 ## A. Incident and facts (ANSWERED 2026-12-01, D-141: A1 do not rotate; A2 yes, 1 account)
@@ -44,7 +43,7 @@ Each item is worded to go straight into AskUserQuestion: one decision, 2 to 4 op
 | D3 | Port 465 (implicit TLS submission) | Not offered (Recommended; today it is not served) / Offer 465 as well, opens a firewall port | Client compatibility versus a firewall change |
 | D4 | Boot-time DNS update | ANSWERED by D-144 (no Python or extra units on the server): becomes a task inside the app | It runs before the app can start; failure isolation |
 | D5 | Deleted-mailbox archive key custody | Keep today's scheme: key file on the VM, included in encrypted backups (Recommended) / Owner-held key | Recovery after a disaster versus theft of the VM |
-| D6 | Password hashing parameters (Argon2id) | OWASP minimum m=19 MiB, t=2, p=1 (Recommended; today's `HASH_MEMORY_KIB` is the starting point) / Higher, with a longer login | Memory on a 952 MB VM |
+| D6 | Password hashing parameters | ANSWERED D-155: m=64 MiB, t=3, p=1 | |
 | D7 | Maddy password hashes | ANSWERED D-142: reset the password at cutover | 08 section 4.2 |
 | D8 | First-release cuts (09 section 3) | Take the drop-unused-routes and archive cuts (Recommended) / Also cut MOVE and body search / Cut nothing | Effort versus features |
 | D9 | Which clients do you really use (for the client matrix) | Thunderbird, Apple Mail, Gmail app, K-9, Outlook (select) | Focuses the real-client test time |
@@ -54,7 +53,7 @@ Each item is worded to go straight into AskUserQuestion: one decision, 2 to 4 op
 |---|---|---|---|
 
 ## G. From the crate research (05-DEPENDENCIES section 28; ask before R0)
-Q1 musl build route (builder container image recommended); Q3 crypto provider (aws-lc-rs recommended); Q4 imap-codec 2.0 alpha pinned and fuzzed (recommended); Q5 accept mail-parser's `unsafe` (recommended; note it conflicts with 07 section 3.1 'no unsafe in our code', which stays true for our crates); Q7 axum or hyper alone; Q8 cargo-deny now, cargo-vet at R5, cargo-audit dropped; Q10 budget table; Q11 vendoring as release archive. Answered: Q2 (Stalwart spike) skipped (D-142), Q6 (hash) reset (D-142), Q9 (plaintext passwords) rotate and remove (D-142).
+Answered: Q1, Q3 (D-148); Q4, Q5 (D-153); Q2 skipped and Q6 reset and Q9 rotate and remove (D-142). Open: Q7 (axum or hyper alone), Q10 (budgets), Q11 (vendoring).
 
 ## F. Facts not yet verified (to check during the work, not decisions)
 - Brevo free tier: number of authenticated sending domains allowed.
@@ -72,7 +71,7 @@ Q1 musl build route (builder container image recommended); Q3 crypto provider (a
 | H4 | Deploy mechanism | `deploy.sh`: upload, SHA-256 check, `check-config`, symlink flip, restart; `rollback.sh` flips back (Recommended) / Manual copy | Releases without Docker |
 
 
-## I. After the clean-up (DISMISSED by the owner, D-146: no stopgap, fresh dashboard enrolment, old archives dropped; kept here for the record)
+## I. (D-156 later: nothing is imported at all) After the clean-up (DISMISSED by the owner, D-146: no stopgap, fresh dashboard enrolment, old archives dropped; kept here for the record)
 | Id | Question | Options | Why |
 |---|---|---|---|
 | I1 | Dashboard identity (password hash, TOTP secret, recovery codes) | Import from the restore point so the same password and TOTP keep working (Recommended) / Start fresh with `mailadmin bootstrap` and a new TOTP | 08 section 4.3 |

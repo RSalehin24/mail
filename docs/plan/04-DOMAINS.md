@@ -13,19 +13,19 @@ Facts used: live inbound path and config (00-INVENTORY part C), owner scope D-13
 ```
 domains(
   name        TEXT PRIMARY KEY,           -- lower-case, e.g. library.rsalehin24.me
-  primary_    INTEGER NOT NULL DEFAULT 0, -- exactly one row is 1
+  is_primary  INTEGER NOT NULL DEFAULT 0, -- exactly one row is 1
   state       TEXT NOT NULL,              -- pending | active
   inbound     TEXT NOT NULL,              -- direct | cloudflare   (section 4)
   created     INTEGER NOT NULL,
   checked_at  INTEGER,
   last_checks TEXT                        -- JSON of the last check results
 )
-accounts(address TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name), ...)
+accounts(id INTEGER PRIMARY KEY, address TEXT NOT NULL UNIQUE, domain TEXT NOT NULL REFERENCES domains(name), ...)
 ```
 Rules:
 - The primary domain is seeded at first start and can never be removed or renamed.
 - A subdomain name must be exactly `<label>.<primary>`: one label, `[a-z0-9-]`, 1 to 63 characters, not starting or ending with `-`. Reserved labels (rejected with `reserved_domain`): `mail`, `delivery`, `www`, plus any label that already has a DNS record in the zone that is not a mail record (read from Cloudflare; examples: ACME, Brevo or Google verification names) and the `_`-prefixed names.
-- The address validator (`address()` in the old `shared/validation.py`) becomes: local part rules unchanged (64 characters, reserved local names such as `postmaster`, `abuse`, `admin`, kept), domain must exist in `domains`. State `pending` is allowed for creating a mailbox only with an explicit override (the owner may create the box before DNS propagates); mail for a `pending` domain is accepted by the server regardless, since the state only reports DNS health.
+- The address validator (`address()` in the old `shared/validation.py`) becomes: local part rules unchanged (64 characters, reserved local names `postmaster`, `abuse`, `hostmaster`, `mailer-daemon`, kept; the create route refuses them), domain must exist in `domains`. State `pending` is allowed for creating a mailbox only with an explicit override (the owner may create the box before DNS propagates); mail for a `pending` domain is accepted by the server regardless, since the state only reports DNS health.
 - `DELETE` is refused while any account, retained deleted mailbox or forwarding rule uses the domain (`domain_in_use`).
 
 ## 3. How the server treats domains (replaces `local_domains`, `local_rewrites`, `submission_queue` bounce list)
@@ -81,7 +81,7 @@ Mailbox creation takes the full address (`POST /api/accounts` keeps its shape; t
 - **Forwarding** (to an outside address): native in the new server (re-queue through the relay with a loop limit), per full address; the Cloudflare Worker is used only for inbound routing in `cloudflare` mode and no longer for outside forwarding. The `mail@` and `website@` legacy rules (forward straight to Gmail) are listed in 10-OPEN-DECISIONS for keep or drop.
 - **Backups and restore:** the domain table is in the same SQLite database as accounts, so a restore brings the domain set back; the restore test uses two domains.
 - **Delivery history, monitors, alerts:** unchanged; per-domain breakdown is a later nicety, not in the first release.
-- **Interim on Maddy:** the live Maddy config has no include mechanism for domains and a hard-coded `local_domains`; a Maddy-only subdomain would need a T3 `maddy.conf` edit, a Worker change and a dashboard change (the old design). 09-ROADMAP section 4 compares that with waiting for the Rust R5 and asks the owner.
+- **No interim on Maddy** (D-141, and Maddy is removed, D-145): subdomain mail arrives with the new server.
 
 ## 9. Tests
 Unit: name validation table (labels, reserved, length, uppercase), address validation with a domain set, alias rewrite table (`delivery`, subdomain alias, plus tag, postmaster). Property: rewrite then parse is idempotent. Integration: the domain API contract (golden JSON shared with the frontend tests), mailbox creation on two domains, deletion guards. Differential: the same inbound corpus delivered to `library` and `cloud` boxes stays separate. Live (owner-approved, per subdomain): mail in and out.

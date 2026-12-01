@@ -9,7 +9,7 @@ Principle: the Rust server is accepted by evidence, not by feeling. Three layers
 |---|---|---|---|
 | `tests/unit` | 86 files, 448 test functions | `make unit` | Python logic tests: each is mapped in 00-INVENTORY to a Rust unit test (port), or dropped with the code it tested |
 | `tests/integration` | 22 files, 94 test functions | `make integration` | The HTTP contract. **Reused unchanged** as black-box tests against the Rust API (6.2) |
-| `tests/maddy` | 28 files, 82 test functions | `make maddy-integration` (real Maddy 0.9.6 in Docker) | Scenario source: each scenario is re-expressed against the new server (6.3) |
+| `tests/maddy` | 28 files, 82 test functions | `make maddy-integration` (real Maddy in Docker: a patched 0.9.5 fixture; 0.9.6 only in the production-image cases) | Scenario source: each scenario is re-expressed against the new server (6.3) |
 | `tests/runtime` | 10 files | `make runtime-integration` | Hardening, secrets, crash and backup tests: ported to the systemd service (run under `systemd-run` with the same sandbox properties on the workstation, then once on the VM) |
 | `tests/browser` and `tools/check_browser.mjs` | `make browser` | UI in real Chrome against a fixture backend | Kept; the fixture backend becomes the Rust binary in test mode (see 01-FRONTEND) |
 | `frontend` unit and reads | `make reads`, `npm run test:*` | Kept as they are |
@@ -26,6 +26,7 @@ Principle: the Rust server is accepted by evidence, not by feeling. Three layers
 ## 3. Reusing the existing Python suites
 ### 3.1 The HTTP contract (integration suite)
 `tests/integration` drives the API through an in-process ASGI app today. The plan keeps the files and adds a tiny adapter so the same tests can run against a real HTTP server (`MAIL_ADMIN_TEST_BASE_URL`), started with the Rust binary in `--test-mode` (temporary data dir, a fake clock, fake Cloudflare/Brevo endpoints). Tests that poke Python internals (monkeypatching modules) are listed in 00-INVENTORY and rewritten as Rust integration tests, one by one, with a mapping table kept in `docs/plan/` so nothing disappears silently.
+The new server requires a CSRF token on state changes (D-155), which the old tests do not send: the test adapter reads it from the sign-in reply and adds the header, and dedicated tests prove a missing or wrong token is refused. This is a logged test change, not a weakened test.
 ### 3.2 The 28 real-Maddy modules
 Each module has a scenario (create a mailbox, send through submission, deliver inbound, delete and restore, backup and restore, reload on config change, crash mid-mutation, ...). The plan: a table `scenario -> Rust test -> status`. Scenarios about Maddy internals (self-reload, imapsql schema upgrade, security upgrade of 0.9.5 databases) are dropped, with the reason; scenarios about behaviour (provisioning failures, submission with relay TLS and durable queue, direct deletion, restore, shared state ownership) are kept and run against the new binary in a Docker container exactly like today.
 ### 3.3 Runtime suite
@@ -39,25 +40,25 @@ Service hardening (dedicated user, only `CAP_NET_BIND_SERVICE`, `ProtectSystem=s
 ## 5. Crash and load tests
 1. **5.1 Crash safety:** a harness sends N messages while `kill -9` hits the server at random points (and also `systemctl kill -s KILL`, power-loss emulation with `dmsetup`-free approach: fsync-failure injection via a test filesystem wrapper in unit tests). Invariant: every message that got `250` is present after restart, exactly once; the queue resumes; the index matches the files. Run 1,000 kill cycles per gate.
 2. **5.2 Disk full and read-only filesystem:** the server answers `452` and stays alive; no partial files remain.
-3. **5.3 Load:** 50 concurrent SMTP and 60 IMAP connections with mixed traffic on an e2-micro-sized sandbox (`systemd-run -p MemoryMax=256M -p CPUQuota=25%`); budgets: resident memory under 150 MiB at load, p95 delivery latency under 500 ms, no memory growth over a 2-hour soak (check RSS slope).
+3. **5.3 Load:** 50 concurrent SMTP connection attempts (the limit is 10 per listener; the rest must be refused cleanly) and 60 IMAP connections with mixed traffic on an e2-micro-sized sandbox (`systemd-run -p MemoryMax=256M -p CPUQuota=25%`); budgets: resident memory under 150 MiB at load (plus at most 64 MiB while a password hash runs, D-155), p95 delivery latency under 500 ms, no memory growth over a 2-hour soak (check RSS slope).
 4. **5.4 Slow and hostile peers:** slow-loris, giant literals, pipelined garbage, half-open TLS, 10,000 recipients, deep MIME. The server must stay within the limits table and keep serving other clients.
 
-## 6. Differential harness: Maddy versus the new server
-- A recorder script takes a corpus (the real 23 messages from production with addresses anonymised, plus synthetic cases: attachments, non-ASCII, huge headers, malformed MIME, DKIM-signed mail, SPF fails) and replays each message to a Maddy container and to the new server on separate ports with the same envelope.
-- It compares: SMTP reply codes (accept/reject parity), the stored message (identical bytes apart from the allowed headers: `Received`, `Authentication-Results`), IMAP FETCH results for the same sequence of commands (BODYSTRUCTURE and ENVELOPE are compared as parsed structures), flags, UID sequences, quotas.
-- Differences are triaged: bug in ours, deliberate change (logged), or Maddy quirk (documented). The harness output is the entry gate for the first deployment (08-MIGRATION).
+## 6. Comparison harness: Maddy as an optional reference (D-156: matching it is not a requirement)
+- A recorder script takes a corpus (synthetic cases in `rust/harness/corpus.py`: attachments, non-ASCII, huge headers, malformed MIME; DKIM-signed and SPF-fail cases are added in R2; the 23 real messages in the restore point are used only in local runs and are never committed) and replays each message to a Maddy container and to the new server on separate ports with the same envelope.
+- It compares: SMTP reply codes (accept/reject parity), the stored message (identical bytes apart from the allowed headers: `Received`, `Authentication-Results`), IMAP FETCH results for the same sequence of commands (BODYSTRUCTURE and ENVELOPE are compared as parsed structures), flags, UID sequences.
+- Differences are triaged: bug in ours, deliberate change (logged), or Maddy quirk (documented). The harness is a diagnostic aid, not a gate (D-156).
 - The reference Maddy runs in a container on the workstation only (the VM no longer has Maddy, D-145); the production data for import tests is the offline restore point `~/mail-restore-point-20261201/`.
 
 ## 7. Gates per stage (matches 09-ROADMAP)
 | Stage | Required evidence |
 |---|---|
 | R0 | `make rust-check` green on an empty workspace, harness skeleton runs against Maddy only |
-| R1 | Storage unit and property tests, import round trip on a copy of production data, crash tests for storage |
-| R2 | SMTP conformance table, fuzz 30 min clean, differential inbound parity 100% on the corpus |
-| R3 | `imaptest` table with no unexpected failure, client matrix passes, IMAP fuzz clean |
+| R1 | Storage unit and property tests, `kill -9` crash tests, quarantine and restore tests |
+| R2 | SMTP conformance table, fuzz 30 min clean, the harness corpus accepted or refused as 03-PROTOCOLS says (differences from Maddy are information, not failures) |
+| R3 | `imaptest` table with no unexpected failure, client matrix passes (run with the owner before R6; not part of the R3 approval, D-153), IMAP fuzz clean |
 | R4 | Submission and queue tests, crash tests (5.1) pass 1,000 cycles, real send/receive through Brevo to a test address |
 | R5 | `tests/integration` passes against the Rust API, browser suite passes, ACME against staging, restore of a backup |
-| R6 | Loopback dry start on the VM: import of the restore-point data, tunnelled client checks, native backup and scratch restore |
+| R6 | Loopback dry start on the VM: tunnelled client checks, native backup and scratch restore |
 | R7 | Acceptance in 08 section 5 with the owner present: real senders, the five clients, backups, monitors |
 
 ## 7b. How tests are run during the work (owner rule, D-152)

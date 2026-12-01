@@ -32,7 +32,7 @@ Out of scope: a hostile Google Cloud project owner, physical access to the cloud
 
 ### 3.2 Protocol and authentication
 - Port 25 accepts mail only for domains in the domain table; no open relay (no relay for unauthenticated clients, ever). 587 and 993 require TLS 1.2 or later before any credential is read; AUTH is refused in clear text.
-- Passwords stored as Argon2id (parameters tuned to the e2-micro, about 64 MiB at most per hash and a global limit of one concurrent hash on the web path and two on the mail path); Maddy's bcrypt hashes imported as they are and re-hashed to Argon2id on the first successful login.
+- Passwords stored as Argon2id (m=64 MiB, t=3, p=1; one hash at a time across the web and mail paths, so hashing never takes more than 64 MiB, D-155). No Maddy hash is imported: the mailbox password is set again at first start (D-142).
 - Per-IP and per-account throttling with exponential back-off for failed logins on 587, 993 and the dashboard; temporary lockout is time-based (no permanent lock that an attacker can trigger against the owner).
 - From must match the authenticated login (or an address the account owns); one account cannot send as another.
 - SPF, DKIM and DMARC verified on inbound; the policy decision is logged with the reason. Forwarded mail through Cloudflare is evaluated with its ARC or SRS handling (decided in 03-PROTOCOLS section 4).
@@ -55,7 +55,7 @@ Out of scope: a hostile Google Cloud project owner, physical access to the cloud
 - No privileged helper. The application runs unprivileged; root-only jobs (OS security updates through `unattended-upgrades`) are the only root activity on the host. The boot-time DNS update is a task inside the app (no separate unit).
 
 ### 3.6 Supply chain and updates
-- Few, well-known crates (budget in 05-DEPENDENCIES). `Cargo.lock` is committed and never hand-edited; `cargo deny` (licences, advisories, duplicate versions, sources) and `cargo audit` run in `make rust-check` and before each release.
+- Few, well-known crates (budget in 05-DEPENDENCIES). `Cargo.lock` is committed and never hand-edited; `cargo deny` (licences, advisories, duplicate versions, sources) and `cargo audit` (installed 0.23.0, D-155) run in `make rust-check` and before each release.
 - Reproducible-style builds: pinned toolchain (`rust-toolchain.toml`), `--locked`, `--frozen` in CI, build in a container with a fixed base image digest.
 - Update policy: security advisories for any dependency are triaged within 2 days; a patched release goes through the same tier gate as any change (T3 for the mail path). Rust toolchain and base image are bumped at least every quarter.
 - Every new crate needs owner approval and a D- entry (CLAUDE.md hard rule).

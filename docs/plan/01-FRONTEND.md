@@ -118,7 +118,7 @@ Shell: left rail on >= 900 px, drawer on phones (`Navigation.tsx`, one list for 
 - Lines that break when the UI changes: `settingsTabs` asserts the Settings tabs are exactly `['Security','Outgoing mail provider']`; button names `New mailbox`, `Create mailbox`, `Username prefix`, `Mailbox password` are used in `mailboxFlows`.
 
 ### 3.3 What a Rust backend must provide for `make browser`
-1. A fixture server executable (same crate or workspace member, test-only, loopback only) replacing `serve_fixture.py`; start it from `check_browser.mjs` by path (`target/release/mail-admin-fixture`), same readiness probe `GET /api/status` on `http://localhost:8765`.
+1. The one binary in `--test-mode` (loopback only) replaces `serve_fixture.py`; start it from `check_browser.mjs` by path (`mailadmin serve --test-mode`), same readiness probe `GET /api/status` on `http://localhost:8765`.
 2. Origin and Host checks configurable so `http://localhost:8765` passes; `Secure` cookie must work over plain HTTP on `localhost` (Chrome treats it as secure).
 3. Same seeded data as above (names, counts, 125 snapshots, 14 protected, failed backup operation), synthetic telemetry that advances once per second, email OTP off, fake Maddy/helper/DNS/Cloudflare/Brevo behind traits (no network).
 4. Writes `build/ui-fixture.json` with the same keys (`password`, `totp`, `recovery_code`, `source_sha256`, `frontend_image_id`) plus a new `recovery_codes` array (so the new Domains scenario can re-authenticate without depending on the 300 s grant from the earlier relay step). `frontend_image_id` becomes the SHA-256 of the embedded asset manifest.
@@ -325,7 +325,7 @@ Options:
 
 Recommendation: embed for release, with an optional directory override read only when `MAIL_ADMIN_STATIC_DIR` is set (development and the fixture). The embedding crate is a dependency decision for `05-DEPENDENCIES.md`; with no new crate the binary can embed with `include_bytes!` from a small build-script-free asset list (manual, error-prone). Needs owner approval either way.
 
-Build order (Docker): node stage builds `dist/` with the committed lockfile, the Rust stage copies it in before compiling, final image holds only the binary. `frontend/dist` stays git-ignored. The binary exposes `--print-assets` (name, size, SHA-256) so evidence tooling replaces `build/frontend-export.json` and `export_frontend.py`.
+Build order: npm builds `dist/` with the committed lockfile on the workstation, then the static release build embeds it (no image on the server, D-144). `frontend/dist` stays git-ignored. The binary exposes `--print-assets` (name, size, SHA-256) so evidence tooling replaces `build/frontend-export.json` and `export_frontend.py`.
 
 ### 7.2 Routing order
 1. `/api/**`: API router; unknown paths return JSON 404 `api_not_found` with `no-store`, never HTML.
@@ -353,13 +353,13 @@ Keep today's policy: `default-src 'self'; img-src 'self' data:; style-src 'self'
 - Add a browser assertion: no `Content-Security-Policy` violation messages during the whole run (not tested today).
 
 ### 7.5 CSRF
-Current protection is exact `Origin`, JSON-only content type and a `SameSite=Strict` `__Host-` cookie, with no token, so the frontend needs no change. `07-SECURITY.md` proposes a CSRF token; if the owner approves it, the frontend change is confined to `api.ts` `request()`: read the token from the `/2fa/verify` and `/session` replies (`{authenticated:true, csrf:"..."}`), keep it in memory, send `X-CSRF-Token` on every non-GET call, and clear it in `clearSessionData`. Cost 1 h 30 min including a `check_reads.mjs` case and one more `Fetch` assertion in the browser run. Decision recorded in section 9.
+**Decided (D-155): add a CSRF token**, on top of the exact `Origin` check, JSON-only content type and the `SameSite=Strict` `__Host-` cookie of today. The server issues a random per-session token and refuses a state change without it (`403 invalid_csrf_token`, compared in constant time; sign-in routes, which have no session yet, rely on the other checks). the frontend change is confined to `api.ts` `request()`: read the token from the `/2fa/verify` and `/session` replies (`{authenticated:true, csrf:"..."}`), keep it in memory, send `X-CSRF-Token` on every non-GET call, and clear it in `clearSessionData`. Cost 1 h 30 min including a `check_reads.mjs` case and one more `Fetch` assertion in the browser run, plus about 0 h 30 min on the server.
 
 ### 7.6 Effort (Rust-side work this file asks for)
 | Item | Time |
 |---|---|
 | Asset embedding, routing, SPA fallback, headers, `304`, gzip variants, unit tests | 4 h 0 min |
-| Docker node stage to Rust stage wiring, `--print-assets`, Makefile `browser` target change | 1 h 30 min |
+| Frontend build to Rust build wiring, `--print-assets`, Makefile `browser` target change | 1 h 30 min |
 | Fixture executable, seeded data, `ui-fixture.json`, fake DNS, readiness probe | 6 h 0 min |
 | Port the HTTP boundary tests (cache, CSP, `api_not_found`, host/origin) | 1 h 30 min |
 | **Total** | **13 h 0 min** |
@@ -374,7 +374,7 @@ Current protection is exact `Origin`, JSON-only content type and a `SameSite=Str
 1. Embedding crate versus manual `include_bytes!` versus directory (7.1). Recommended: a small embedding crate for release plus the directory override for development.
 2. Domain state model: keep `pending`/`active` (recommended) or add `degraded` for an active domain whose DNS later fails (extra chip and tooltip, about 1 h more).
 3. Brevo DKIM record values: shown only if a Brevo API key is stored (`api_key` already exists in relay settings), or the owner copies them from Brevo by hand (recommended, no new secret scope).
-4. CSRF token (7.5): keep Origin plus SameSite (recommended, no frontend change) or add the token.
+4. CSRF token (7.5): ANSWERED D-155, add the token.
 5. Tab placement: Domains as the third Settings tab (recommended, minimal churn) or a top-level "Domains" navigation item.
 6. Rename `New mailbox`/`Create mailbox` to Title Case literals now (touches the test lines that click them by name) or leave to the owner's redesign session (recommended).
 7. Drop the three unused backend routes (2.3) and the dead `DeleteDialog` (recommended).

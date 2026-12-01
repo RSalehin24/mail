@@ -19,7 +19,7 @@ Work continuously without stopping to ask for permission or report progress. The
 - Keep working without pausing to report: when a step is finished, start the next approved one.
 - Run testing in parallel subagents while implementation continues (the owner asked for subagents for this). Fix what they find; their reports are evidence to verify, not approval.
 - Stop only for an owner decision (above) or when no approved work is left. An explicit "stop" from the owner overrides this rule.
-- This does not widen what is approved: new dependencies, live changes, destructive actions and commits still need the owner's yes.
+- This does not widen what is approved: new dependencies, live changes, destructive actions and pushes still need the owner's yes (local commits on `rewrite/rust-server` are approved, D-153).
 
 ## Coding rules (mandatory)
 @AGENTS.md
@@ -43,13 +43,14 @@ Precedence: the user's explicit instruction, then the nearest `AGENTS.md`, then 
 - Do not claim "works" or "done" without running the checks; say what was changed, what was only inspected, and what could not be verified.
 
 ## Release tiers (D-003; tests are re-baselined in Phase 0)
+- **Rust application:** every change runs `make rust-check`; the stage gates are in `docs/plan/06-TEST-STRATEGY.md` section 7. The tiers below that name UI or Python suites apply to `frontend/` and the old Python code.
 - **T0** docs/config in repo: no gate.
 - **T1** UI only: lint, typecheck, reads, unit tests, `make browser`, then deploy with rollback retained.
 - **T2** backend/API: T1 plus integration and runtime tests.
 - **T3** helper, host, DNS or mail path: T2 plus Maddy/runtime/ACME suites where still valid, a restore point taken first, and an explicit rollback plan.
 
 ## Commands (from `Makefile`/`README.md`; run from the repo root)
-Rust (the new application, in `rust/`): `make rust-check` (fmt, clippy, tests, cargo-deny, deploy-script and harness tests), `make rust-musl` (static release build in a pinned container).
+Rust (the new application, in `rust/`): `make rust-check` (fmt, clippy, tests, cargo-deny, cargo-audit, deploy-script and harness tests), `make rust-musl` (static release build in a pinned container).
 Old Python application and frontend:
 `make lint typecheck reads unit integration` (or `make check`), `make build` (needs Docker + Buildx), `make browser`. Setup: Python 3.15 `.venv` from `requirements-dev.lock`, `npm --prefix frontend ci --ignore-scripts`.
 

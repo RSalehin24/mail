@@ -43,6 +43,8 @@ mkdir -p build
 
 ## Checks
 
+Rust application: `make rust-check` and `make rust-musl` (static release build). The commands below check the old Python application and the frontend.
+
 | Command | What it runs |
 |---|---|
 | `make lint` `make typecheck` | Ruff, strict mypy, TypeScript |
@@ -68,4 +70,4 @@ sessions, mailbox management, client configuration, DNS/Maddy diagnostics, encry
 relay settings, delivery confirmation, backups and recovery. Email OTP and permanent
 deletion default to disabled. No incoming mailbox password is stored in plaintext.
 
-Before maintenance read [docs/archive/RUNBOOK.md](docs/archive/RUNBOOK.md).
+The old system's runbook ([docs/archive/RUNBOOK.md](docs/archive/RUNBOOK.md)) is history: that system was removed on 2026-12-01.

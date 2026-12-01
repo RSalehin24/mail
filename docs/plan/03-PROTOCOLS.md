@@ -32,11 +32,11 @@ Goal of the subset: the smallest command set that real clients and real senders 
    - The sender domain must have an MX or A record (require MX), checked with a 10 s resolver timeout and a negative cache; failure goes to Junk.
    - Mail arriving through Cloudflare Email Routing breaks SPF and often DMARC alignment (it re-sends from Cloudflare). Messages from the Cloudflare routing hosts are judged on the original authentication results Cloudflare adds (and ARC, 8617), not on our own SPF. Mail on `direct` domains (04-DOMAINS) is judged on our own checks.
 5. Message headers: add `Received`, `Authentication-Results`, `Return-Path` (final delivery) once, strip any pre-existing `Authentication-Results` claiming our hostname.
-6. Size and structure limits (section 8); then delivery: write the message to a temporary file, `fsync` the file and its directory, rename into `new/`, commit the index row, and only then send `250`. A crash before `250` means the sender retries; a crash after `250` loses nothing.
+6. Size and structure limits (section 8); then delivery: write the message to a temporary file, `fsync` it, rename it into the account directory, `fsync` the directories, commit the index row, and only then send `250`. A crash before `250` means the sender retries; a crash after `250` loses nothing.
 7. Multiple recipients: one transaction, per-recipient result at `RCPT`; local delivery is all-or-nothing per recipient, never partial for a single recipient.
 
 ### 1.3 Local delivery targets
-Mailbox (Maildir `new/` plus index), forward (re-queue to an external address through the relay, with a loop limit of 3 hops via a `X-Forwarded-By` counter), or reject. Quota over limit gives a temporary `452 4.2.2` first, `552` after a grace period.
+Mailbox (one file plus index row, 02 section 4), forward (re-queue to an external address through the relay, with a loop limit of 3 hops via a `X-Forwarded-By` counter), or reject. There is no per-mailbox quota (D-155); a full disk gives a temporary `452 4.3.1`.
 
 ## 2. Submission (port 587), RFC 6409
 - TLS: `STARTTLS` mandatory before `AUTH`; TLS 1.2 or later; certificate from the ACME store. Port 465 (implicit TLS submission, RFC 8314) is an optional addition for clients that prefer it (decision in 10-OPEN-DECISIONS; the firewall opens only 25, 587, 993, 443 today).
@@ -78,7 +78,7 @@ Port 143 is not opened; STARTTLS on IMAP is not offered.
 | Not authenticated | LOGIN, AUTHENTICATE PLAIN (SASL-IR accepted) |
 | Authenticated | SELECT, EXAMINE, CREATE, DELETE, RENAME, SUBSCRIBE, UNSUBSCRIBE, LIST, LSUB, STATUS, APPEND, NAMESPACE, ENABLE, IDLE |
 | Selected | CHECK, CLOSE, UNSELECT, EXPUNGE, UID EXPUNGE, SEARCH, UID SEARCH, FETCH, UID FETCH, STORE, UID STORE, COPY, UID COPY, MOVE, UID MOVE |
-Responses: untagged `EXISTS`, `RECENT`, `EXPUNGE`, `FETCH` (flag changes), `FLAGS`, `LIST`, `LSUB`, `STATUS`, `SEARCH`, `CAPABILITY`, `NAMESPACE`; response codes `UIDVALIDITY`, `UIDNEXT`, `UNSEEN`, `PERMANENTFLAGS`, `READ-WRITE`, `READ-ONLY`, `TRYCREATE`, `APPENDUID`, `COPYUID`, `ALREADYEXISTS`, `NONEXISTENT`, `OVERQUOTA`, `AUTHENTICATIONFAILED`.
+Responses: untagged `EXISTS`, `RECENT`, `EXPUNGE`, `FETCH` (flag changes), `FLAGS`, `LIST`, `LSUB`, `STATUS`, `SEARCH`, `CAPABILITY`, `NAMESPACE`; response codes `UIDVALIDITY`, `UIDNEXT`, `UNSEEN`, `PERMANENTFLAGS`, `READ-WRITE`, `READ-ONLY`, `TRYCREATE`, `APPENDUID`, `COPYUID`, `ALREADYEXISTS`, `NONEXISTENT`, `AUTHENTICATIONFAILED`.
 
 ### 5.3 What each needs (exact subset)
 - **FETCH items:** `FLAGS UID INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY BODY[...] BODY.PEEK[...] RFC822 RFC822.HEADER RFC822.TEXT`; sections `HEADER`, `HEADER.FIELDS`, `HEADER.FIELDS.NOT`, `TEXT`, `MIME`, numeric part paths; partial `<offset.count>`. The macros `ALL`, `FAST`, `FULL`.
@@ -113,7 +113,7 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 ## 7. TLS and ACME
 - rustls, TLS 1.2 and 1.3 only, modern cipher suites (no CBC, no RSA key exchange), session tickets on, OCSP stapling off. One certificate for `mail.rsalehin24.me` and one SAN list covering any mail host names; SNI selects the certificate so the dashboard (443) and mail ports share it.
 - ACME (RFC 8555) with Let's Encrypt: DNS-01 through the Cloudflare API (TXT `_acme-challenge`), renewal when 30 days remain (checked every 12 h with jitter), the new certificate is swapped in memory without a restart, the old one stays until the new one validates; failures alert the owner. Staging directory used in all tests. Account key and certificate stored in the data volume, mode 0600.
-- The certificate currently renews at the 2027-02-19 expiry (facts); the new server must reuse that ACME account or request a fresh one at the cutover (08-MIGRATION).
+- The new server requests its own certificate at first start, staging first (08-MIGRATION section 4.5); the removed system's certificate is not reused.
 
 ## 8. Limits (all configurable, defaults proposed; compare with the live Maddy values)
 | Limit | Default |
@@ -135,7 +135,7 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 
 ## 9. Bounce and failure rules (summary)
 - Inbound reject at SMTP time (`5xx`) instead of accepting and bouncing.
-- Temporary failures (`4xx`) for: relay unavailable, DNS timeout, disk full, quota grace.
+- Temporary failures (`4xx`) for: relay unavailable, DNS timeout, disk full.
 - Never send a bounce to a non-local envelope sender; never send a bounce for a bounce (null sender).
 - Greylisting is not used (Cloudflare retries, but it delays legitimate mail for no gain on a handful of mailboxes).
 

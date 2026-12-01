@@ -1,7 +1,7 @@
 # Plan tree: Mail Admin rebuild (one Rust application)
 
 Status: Approved (2026-12-01, D-147). Updated 2026-12-01. Current state and the resume instruction are in `STATE.md`.
-Status values: `todo`, `doing`, `done`, `blocked`. Sizes are focused working time in hours and minutes for one developer (Claude with the owner reviewing), including self-review and tests; they are estimates with the stated spread. Calendar time is longer: owner approvals, the 14-day shadow period and rate limits are not working time.
+Status values: `todo`, `doing`, `done`, `blocked`. Sizes are focused working time in hours and minutes for one developer (Claude with the owner reviewing), including self-review and tests; they are estimates with the stated spread. Calendar time is longer: owner approvals and rate limits are not working time.
 Design documents (each `Status: Draft` until the owner approves it through AskUserQuestion, then `Approved` with date and D- number): 00-INVENTORY, 01-FRONTEND, 02-ARCHITECTURE, 03-PROTOCOLS, 04-DOMAINS, 05-DEPENDENCIES, 06-TEST-STRATEGY, 07-SECURITY, 08-MIGRATION-AND-CUTOVER, 09-ROADMAP, 10-OPEN-DECISIONS.
 
 ## 0. Owner decisions already taken (not re-opened)
@@ -14,6 +14,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 0.5 | Docs layout: `docs/archive/` (old planning), `docs/plan/` (this plan) | D-139 |
 | 0.6 | Code lives in `rust/` in this repo; no interim subdomain change on Maddy; Brevo key not rotated; 1 live account confirmed | D-141 |
 | 0.9 | Clean-up done on the live VM on 2026-12-01 with an offline restore point in `~/mail-restore-point-20261201/` | D-145 |
+| 1.0 | First deployment is a first install: nothing is imported; unrecorded files are quarantined and restorable | D-156, D-157 |
 | 0.8 | The server runs only the application: no Docker, no Maddy, no unrequired packages; native systemd service, clean minimal host (02 section 13, stage R8) | D-144 |
 | 0.7 | Own custom server (no Stalwart spike); password reset at cutover (no hash import); native Rust backup instead of Restic; plaintext passwords removed from the tracked doc | D-142 |
 
@@ -37,23 +38,24 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 |---|---|---|---|---|---|---|
 | 2.1 | Approve the R0 crate set; log each in DECISIONS | done | 1.4 | 0 h 30 min | D- entry per crate | crate policy |
 | 2.2 | Create the Cargo workspace (code location per decision) with `forbid(unsafe_code)`, clippy and rustfmt config, `rust-toolchain.toml` | done | 2.1 | 1 h 30 min | empty workspace builds | code location |
-| 2.3 | `make rust-check` (fmt, clippy -D warnings, test, deny; `cargo audit` is an open question) | done | 2.2 | 1 h 30 min | green in a clean checkout | |
+| 2.3 | `make rust-check` (fmt, clippy -D warnings, test, deny; `cargo audit`, D-155) | done | 2.2 | 1 h 30 min | green in a clean checkout | |
 | 2.4 | Differential and protocol harness skeleton (Python and shell; real Maddy runs in a container on the workstation only) | done | 2.2 | 3 h 0 min | corpus replay against Maddy produces a baseline report | |
 | 2.5 | Static musl binary, `mailadmin.service` unit, release layout, `deploy.sh` and `rollback.sh`, `systemd-analyze security` baseline (no Docker on the server, D-144) | done | 2.2 | 2 h 0 min | binary runs `--version` on the workstation under the same unit hardening, under 25 MB | |
 | 2.6 | Test-mode server stub (`--test-mode`, `/api/health` only; fake clock, Cloudflare and Brevo move to R5) | done | 2.2 | 1 h 0 min | stub answers `/api/health` | |
 | | **R0 total** | | | 9 h 30 min | | |
 
-## 3. R1 Storage and import
+## 3. R1 Storage
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
 | 3.1 | SQLite schema v1 and migration runner (mail tables: accounts, folders, messages, domains; the admin tables arrive with 3.6) | done | 2.3 | 4 h 0 min | schema tests, migration forward test | |
 | 3.2 | Message file store (tmp, fsync, rename, index row), startup repair scan | done | 3.1 | 5 h 0 min | crash tests at each step | |
-| 3.3 | Accounts and folders (create with six special folders, UIDs, UIDVALIDITY done; folder rename and delete, account delete to do; no quota: none existed, add when needed) | doing | 3.1 | 4 h 0 min | property tests for UID invariants | |
-| 3.4 | Password hashing (Argon2id); no Maddy hash import, the password is reset at cutover (D-142) | todo | 3.3 | 1 h 30 min | known-vector tests | hash crate |
-| 3.5 | Importer for `imapsql.db` (read-only, idempotent; passwords are not imported) | todo | 3.2, 3.3 | 5 h 0 min | round trip on a copy of production data, counts and checksums equal | |
+| 3.3 | Accounts and folders (create with six special folders, UIDs, UIDVALIDITY done; folder rename and delete, account delete to do; no mailbox quota, D-155) | doing | 3.1 | 4 h 0 min | property tests for UID invariants | |
+| 3.4 | Password hashing (Argon2id m=64 MiB, t=3, p=1, one at a time); no Maddy hash import, the password is reset at cutover (D-142) | todo | 3.3 | 1 h 30 min | known-vector tests | approved (D-153) |
+| 3.5 | ~~Importer~~ dropped: the server starts empty (D-156) | done | | 0 h 0 min | not built | answered |
 | 3.6 | First-run enrolment: `mailadmin bootstrap` (token, password, TOTP, recovery codes); no import of the old dashboard state (D-146) | todo | 3.1 | 1 h 0 min | enrolment test, same JSON as `/api/setup` | |
-| 3.7 | Exporter to Maildir (data portability and a test oracle) | todo | 3.2 | 2 h 0 min | exported data imports into a workstation Maddy fixture | |
-| | **R1 total** | | | 22 h 30 min | | |
+| 3.7 | ~~Exporter~~ dropped (D-156) | done | | 0 h 0 min | not built | answered |
+| 3.8 | Quarantine instead of deletion, list and restore (`mailadmin quarantine`), refusal to start on a lost database | done | 3.2 | 2 h 0 min | tests in `crates/store` | answered (D-156, D-157) |
+| | **R1 total** | | | 17 h 30 min | | |
 
 ## 4. R2 SMTP inbound (port 25)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
@@ -63,7 +65,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 4.3 | TLS (rustls) with a static certificate; hot swap point | todo | 4.2 | 2 h 30 min | TLS 1.2/1.3 test, injection test | |
 | 4.4 | Recipient resolution: domains, delivery alias rewrite, plus tags, postmaster | todo | 3.3 | 3 h 0 min | rewrite table tests, 04 section 3 | |
 | 4.5 | Message intake: size, headers, trace headers, fsync before 250 | todo | 3.2, 4.2 | 3 h 0 min | crash test passes | |
-| 4.6 | SPF, DKIM, DMARC, require-MX with quarantine to Junk | todo | 4.5 | 8 h 0 min | differential parity on the corpus | verification crate |
+| 4.6 | SPF, DKIM, DMARC, require-MX with quarantine to Junk | todo | 4.5 | 8 h 0 min | corpus behaves as 03 says | approved (D-153) |
 | 4.7 | Resolver with timeouts and negative cache; fake resolver for tests | todo | 4.6 | 2 h 0 min | tests with fake DNS | |
 | 4.8 | Interop run against real senders on a test domain | todo | 4.6 | 3 h 0 min | Gmail and Outlook.com test mails accepted | owner approval for the live test |
 | | **R2 total** | | | 31 h 30 min | | |
@@ -74,11 +76,11 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 5.1 | IMAP tokenizer and command parser (literals, LITERAL+, sequence sets), RFC 3501 examples | todo | 2.3 | 8 h 0 min | table tests, fuzz clean | |
 | 5.2 | Session state machine and responses; LOGIN, AUTHENTICATE PLAIN, CAPABILITY, NOOP, LOGOUT, ID | todo | 5.1, 3.4 | 5 h 0 min | auth tests incl. throttle | |
 | 5.3 | LIST, LSUB, STATUS, SELECT, EXAMINE, CREATE, DELETE, RENAME, SUBSCRIBE, NAMESPACE | todo | 5.2, 3.3 | 7 h 0 min | conformance table rows pass | |
-| 5.4 | MIME structure: BODYSTRUCTURE, ENVELOPE, section addressing, partial fetch | todo | 5.1 | 10 h 0 min | structure parity with Maddy on the corpus | |
+| 5.4 | MIME structure: BODYSTRUCTURE, ENVELOPE, section addressing, partial fetch | todo | 5.1 | 10 h 0 min | RFC 3501 structure tests on the corpus | |
 | 5.5 | FETCH, UID FETCH, STORE, COPY, MOVE, EXPUNGE, UID EXPUNGE | todo | 5.3, 5.4 | 10 h 0 min | flag and UID invariants, imaptest rows | |
 | 5.6 | SEARCH and UID SEARCH (subset in 03 section 5.3) | todo | 5.5 | 6 h 0 min | search table tests | |
 | 5.7 | APPEND, IDLE with in-process notifications, UNSELECT, CLOSE, CHECK, ENABLE | todo | 5.5 | 6 h 0 min | IDLE latency under 1 s | |
-| 5.8 | `imaptest` conformance run and fixes | todo | 5.7 | 8 h 0 min | no unexpected failures | tool approval |
+| 5.8 | `imaptest` conformance run and fixes | todo | 5.7 | 8 h 0 min | no unexpected failures | approved (D-153) |
 | 5.9 | Client matrix: Thunderbird, Apple Mail, Gmail app, K-9, Outlook | todo | 5.8 | 6 h 0 min | result table committed | owner clients |
 | | **R3 total** | | | 66 h 0 min | | |
 
@@ -90,7 +92,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 6.3 | Relay client to Brevo (STARTTLS, AUTH, verified TLS, timeouts 15 s, 30 s, 2 min) | todo | 6.2 | 5 h 0 min | fake-relay tests, TLS failure tests | |
 | 6.4 | Bounces (DSN) to local senders, drop for non-local | todo | 6.2 | 3 h 0 min | backscatter tests | |
 | 6.5 | Native forwarding (outside address) with loop limit | todo | 6.2, 4.4 | 4 h 0 min | forwarding scenarios | |
-| 6.6 | Real send and receive through Brevo to a test address | todo | 6.3 | 2 h 0 min | headers show SPF, DKIM, DMARC pass | owner approval, new Brevo key |
+| 6.6 | Real send and receive through Brevo to a test address | todo | 6.3 | 2 h 0 min | headers show SPF, DKIM, DMARC pass | owner approval; Brevo key from the restore point (D-141) |
 | 6.7 | Kill -9 and disk-full tests for the queue | todo | 6.2 | 3 h 0 min | 1,000 cycles clean | |
 | | **R4 total** | | | 28 h 0 min | | |
 
@@ -99,8 +101,8 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 |---|---|---|---|---|---|---|
 | 7.1 | ACME client with DNS-01 through Cloudflare, renewal, hot swap, staging tests | todo | 4.3 | 8 h 0 min | staging certificate issued and swapped without restart | ACME crate |
 | 7.2 | HTTP server, TLS, security headers, work pools, admission (Host, Origin, JSON, 64 KiB), SPA fallback | todo | 4.3 | 6 h 0 min | header tests, 01 section 7 | web crates |
-| 7.3 | Auth: password, TOTP, recovery codes, email code, sessions, rate limits, `__Host-mail_admin` cookie | todo | 7.2, 3.6 | 12 h 0 min | `tests/integration` auth files pass | |
-| 7.4 | Mailbox routes (create, password, delete with retention, restore, list), idempotency by `request_id` | todo | 7.3, 3.3 | 10 h 0 min | `test_api`, `test_mailbox_validation` pass | |
+| 7.3 | Auth: password, TOTP, recovery codes, email code, sessions, rate limits, `__Host-mail_admin` cookie, CSRF token | todo | 7.2, 3.6 | 12 h 30 min | `tests/integration` auth files pass | |
+| 7.4 | Mailbox routes (create, refusing reserved names, password, delete with retention, restore, list), idempotency by `request_id` | todo | 7.3, 3.3 | 10 h 0 min | `test_api`, `test_mailbox_validation` pass | |
 | 7.5 | Relay settings, delivery test, quota (Brevo credits), history | todo | 7.3, 6.3 | 6 h 0 min | relay tests pass | |
 | 7.6 | Forwarding routes and Cloudflare Worker sync (full-address table) | todo | 7.3, 6.5 | 6 h 0 min | forwarding tests pass | Cloudflare token scope |
 | 7.7 | Domains: table, API, checks, background refresh (04) | todo | 7.3 | 8 h 0 min | domain golden JSON, DNS checks with fake resolver | |
@@ -108,16 +110,16 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.9 | Monitors, alert mail, telemetry, TLS observation tasks | todo | 7.3 | 6 h 0 min | monitor and alert tests pass | |
 | 7.10 | Deleted-mailbox archive (AES-GCM), expiry task, restore | todo | 7.4 | 5 h 0 min | recovery tests pass | archive key custody |
 | 7.11 | Boot-time DNS update (task or unit) | todo | 7.2 | 2 h 0 min | IP-change test | |
-| 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6) | todo | 7.7 | 8 h 0 min | lint, typecheck, `make reads`, `make browser` | |
+| 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6), CSRF header in `api.ts` (01 section 7.5) | todo | 7.7 | 9 h 30 min | lint, typecheck, `make reads`, `make browser` | |
 | 7.13 | Embed UI assets, caching and CSP (01 section 7) | todo | 7.2, 7.12 | 4 h 0 min | `make browser` against the Rust binary | |
 | 7.14 | Run the whole `tests/integration` and `tests/runtime` suites against the Rust binary | todo | 7.3 to 7.13 | 8 h 0 min | all pass or mapped with reasons | |
-| | **R5 total** | | | 119 h 0 min | | |
+| | **R5 total** | | | 121 h 0 min | | |
 
 ## 8. R6 First deployment (08 section 5; no shadow period, D-145)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
 | 8.1 | Prepare the host: user, directories, `mailadmin.service`, config and secrets from the restore point | todo | 7.14 | 1 h 30 min | `check-config` passes on the VM | credentials approval |
-| 8.2 | Dry start on loopback: import the restore-point mail, tunnelled IMAP, SMTP and dashboard checks, native backup and scratch restore | todo | 8.1 | 2 h 30 min | all self-tests pass | |
+| 8.2 | Dry start on loopback: create the test mailbox, tunnelled IMAP, SMTP and dashboard checks, native backup and scratch restore | todo | 8.1 | 2 h 30 min | all self-tests pass | |
 | 8.3 | Go live on the real ports, production certificate, Cloudflare Worker update | todo | 8.2 | 1 h 0 min | ports answer, certificate valid | T3 approvals |
 | | **R6 total** | | | 5 h 0 min | | |
 
@@ -125,7 +127,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
 | 9.1 | Approve stage R0 as ready (gate for section 2) | done | 1.4 | 0 h 10 min | all designs approved | owner |
-| 9.2 | `deploy.sh`, `rollback.sh` and the runbook, tested on the workstation sandbox | todo | 2.5 | 2 h 0 min | deploy and rollback tested | |
+| 9.2 | `deploy.sh`, `rollback.sh` (done in 2.5) and the runbook; add `check-config` to the release switch once it exists | doing | 2.5 | 2 h 0 min | deploy and rollback tested | |
 | 9.3 | Acceptance with the owner: mail in and out, five clients, backup, monitors | todo | 8.3 | 3 h 0 min | results recorded in `STATE.md` | owner present |
 | 9.4 | Subdomains `library` then `cloud`: DNS, Brevo, live test (04 section 6) | todo | 9.3 | 2 h 0 min | mail in and out per subdomain | per-step approvals |
 | | **R7 total** | | | 7 h 10 min | | |
@@ -141,4 +143,4 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 No nodes. Subdomain mail (`library`, `cloud`) arrives with the Rust cutover; the design is in 04-DOMAINS and the work in 7.7 and 7.12.
 
 ## 11. Totals (working time)
-R0 9 h 30 min, R1 22 h 30 min, R2 31 h 30 min, R3 66 h, R4 28 h, R5 119 h, R6 5 h, R7 7 h 10 min, R8 remaining 2 h = **290 h 40 min** (about 7 weeks of full-time work; realistic calendar time is 3 to 5 months with reviews, spread of plus or minus 35%, and IMAP the largest uncertainty). No interim path (D-141).
+R0 9 h 30 min, R1 17 h 30 min, R2 31 h 30 min, R3 66 h, R4 28 h, R5 121 h, R6 5 h, R7 7 h 10 min, R8 remaining 2 h = **287 h 40 min** (about 7 weeks of full-time work; realistic calendar time is 3 to 5 months with reviews, spread of plus or minus 35%, and IMAP the largest uncertainty). No interim path (D-141).
