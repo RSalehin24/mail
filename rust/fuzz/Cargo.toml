@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc-rs"] }
+mailadmin-core = { path = "../crates/core" }
 mailadmin-imap = { path = "../crates/imap" }
 mailadmin-smtp = { path = "../crates/smtp" }
 imap-codec = { version = "=2.0.0-alpha.10", features = ["ext_id", "ext_namespace"] }
@@ -58,6 +59,13 @@ bench = false
 [[bin]]
 name = "imap_framing"
 path = "fuzz_targets/imap_framing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "imap_parse_diff"
+path = "fuzz_targets/imap_parse_diff.rs"
 test = false
 doc = false
 bench = false

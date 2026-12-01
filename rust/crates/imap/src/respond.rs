@@ -1,57 +1,29 @@
-//! Building status responses.
+//! Status responses, by their usual shapes.
 
-use imap_types::core::{Tag, Text};
-use imap_types::response::{Code, Data, Response, Status, StatusBody, StatusKind, Tagged};
+use crate::command::Tag;
+use crate::response::{Condition, Response, tagged};
 
-/// The texts are fixed ASCII without line breaks, which is what `Text` requires.
-fn body(kind: StatusKind, code: Option<Code<'static>>, text: &'static str) -> StatusBody<'static> {
-    StatusBody {
-        kind,
-        code,
-        text: Text::unvalidated(text),
-    }
+pub(crate) fn ok(tag: &Tag, text: &'static str) -> Response {
+    tagged(tag, Condition::Ok, None, text)
 }
 
-fn tagged(tag: &Tag<'static>, body: StatusBody<'static>) -> Response<'static> {
-    Response::Status(Status::Tagged(Tagged {
-        tag: tag.clone(),
-        body,
-    }))
+pub(crate) fn ok_with(tag: &Tag, code: &str, text: &'static str) -> Response {
+    tagged(tag, Condition::Ok, Some(code), text)
 }
 
-pub(crate) fn ok(tag: &Tag<'static>, text: &'static str) -> Response<'static> {
-    tagged(tag, body(StatusKind::Ok, None, text))
+pub(crate) fn no(tag: &Tag, text: &'static str) -> Response {
+    tagged(tag, Condition::No, None, text)
 }
 
-pub(crate) fn ok_with(
-    tag: &Tag<'static>,
-    code: Code<'static>,
-    text: &'static str,
-) -> Response<'static> {
-    tagged(tag, body(StatusKind::Ok, Some(code), text))
+pub(crate) fn no_with(tag: &Tag, code: &str, text: &'static str) -> Response {
+    tagged(tag, Condition::No, Some(code), text)
 }
 
-pub(crate) fn no(tag: &Tag<'static>, text: &'static str) -> Response<'static> {
-    tagged(tag, body(StatusKind::No, None, text))
-}
-
-pub(crate) fn no_with(
-    tag: &Tag<'static>,
-    code: Code<'static>,
-    text: &'static str,
-) -> Response<'static> {
-    tagged(tag, body(StatusKind::No, Some(code), text))
-}
-
-pub(crate) fn bad(tag: &Tag<'static>, text: &'static str) -> Response<'static> {
-    tagged(tag, body(StatusKind::Bad, None, text))
+pub(crate) fn bad(tag: &Tag, text: &'static str) -> Response {
+    tagged(tag, Condition::Bad, None, text)
 }
 
 /// An untagged `OK` carrying a response code.
-pub(crate) fn note(code: Code<'static>, text: &'static str) -> Response<'static> {
-    Response::Status(Status::Untagged(body(StatusKind::Ok, Some(code), text)))
-}
-
-pub(crate) fn data(data: Data<'static>) -> Response<'static> {
-    Response::Data(data)
+pub(crate) fn note(code: &str, text: &'static str) -> Response {
+    crate::response::note(Condition::Ok, Some(code), text)
 }

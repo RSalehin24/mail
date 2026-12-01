@@ -1,112 +1,72 @@
-//! The command scanner against the framing library, fed exactly as the connection feeds it:
-//! one command at a time. Wherever the scanner says a command ended, the library must have
-//! acted on it; before that the library must still be waiting. A disagreement would let a
-//! client smuggle commands or make the server buffer without limit. The first byte sets the
-//! piece size.
+//! The framing and the parser must agree on where a command ends, or a client could smuggle
+//! one command inside another. The first byte sets the piece size. Checked: what is found does
+//! not depend on how the bytes arrive; nothing is lost or invented; the unfinished command
+//! stays bounded; and whatever the parser takes as one command the framing cuts as one.
 #![no_main]
 
-use imap_next::imap_types::core::Text;
-use imap_next::imap_types::response::{CommandContinuationRequest, Status};
-use imap_next::server::{Event, Options, Server};
-use imap_next::{Interrupt, Io, State};
 use libfuzzer_sys::fuzz_target;
-use mailadmin_imap::{Expecting, Scanned, Scanner, Session};
+use mailadmin_imap::{Expecting, Scanned, Scanner, parse};
 
 /// Small enough for the fuzzer to announce literals on both sides of it.
-const LARGEST: u32 = 4096;
+const LARGEST: u64 = 4096;
+/// Lines, small literals and one large one.
+const MOST_HELD: u64 = 64 * 1024 + 256 * 1024 + LARGEST;
 
-struct Connection {
-    server: Server,
-    expecting: Expecting,
-    signed_in: bool,
-}
-
-impl Connection {
-    /// Runs the library until it wants input; returns how many commands or errors came out.
-    fn pump(&mut self) -> usize {
-        let mut acted = 0;
-        loop {
-            match self.server.next() {
-                Ok(event) => acted += self.handle(event),
-                Err(Interrupt::Io(Io::Output(_))) => {}
-                Err(Interrupt::Io(Io::NeedMoreInput)) => return acted,
-                Err(Interrupt::Error(_)) => acted += 1,
+/// Everything found, ending after a refusal.
+fn scan(stream: &[u8], piece: usize) -> Vec<Scanned> {
+    let mut scanner = Scanner::new(LARGEST);
+    let mut found = Vec::new();
+    for chunk in stream.chunks(piece) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let (used, scanned) = scanner.take(rest, Expecting::Command);
+            assert!(used > 0 && used <= rest.len(), "no progress");
+            assert!(scanner.pending() <= MOST_HELD, "unbounded");
+            rest = &rest[used..];
+            match scanned {
+                Scanned::More => {}
+                Scanned::Refused => {
+                    found.push(Scanned::Refused);
+                    return found;
+                }
+                other => found.push(other),
             }
         }
     }
-
-    fn handle(&mut self, event: Event) -> usize {
-        match event {
-            Event::CommandReceived { .. } => 1,
-            Event::CommandAuthenticateReceived { .. } => {
-                let request = CommandContinuationRequest::base64(Vec::new());
-                let _ = self.server.authenticate_continue(request);
-                self.expecting = Expecting::Reply;
-                1
-            }
-            Event::AuthenticateDataReceived { .. } => {
-                if let Ok(status) = Status::ok(None, None, "ok") {
-                    let _ = self.server.authenticate_finish(status);
-                }
-                self.signed_in = true;
-                self.expecting = Expecting::Command;
-                1
-            }
-            Event::IdleCommandReceived { .. } => {
-                let request = CommandContinuationRequest::basic(None, Text::unvalidated("idling"));
-                if let Ok(request) = request {
-                    let _ = self.server.idle_accept(request);
-                }
-                self.expecting = Expecting::Reply;
-                1
-            }
-            Event::IdleDoneReceived => {
-                self.expecting = if self.signed_in {
-                    Expecting::Command
-                } else {
-                    Expecting::StrangersCommand
-                };
-                1
-            }
-            Event::GreetingSent { .. } | Event::ResponseSent { .. } => 0,
-        }
-    }
+    found
 }
 
 fuzz_target!(|input: &[u8]| {
-    let [piece, who, stream @ ..] = input else {
+    let Some((&piece, stream)) = input.split_first() else {
         return;
     };
-    let mut options = Options::default();
-    options.max_literal_size = LARGEST;
-    options.max_command_size = 1024 * 1024;
-    let signed_in = who % 2 == 1;
-    let mut connection = Connection {
-        server: Server::new(options, Session::greeting()),
-        expecting: if signed_in {
-            Expecting::Command
-        } else {
-            Expecting::StrangersCommand
-        },
-        signed_in,
-    };
-    connection.pump();
-    let mut scanner = Scanner::new(u64::from(LARGEST));
-    for chunk in stream.chunks(usize::from(*piece).max(1)) {
-        let mut rest = chunk;
-        while !rest.is_empty() {
-            let (used, scanned) = scanner.take(rest, connection.expecting);
-            if scanned == Scanned::Refused {
-                return;
+    let whole = scan(stream, stream.len().max(1));
+    assert_eq!(whole, scan(stream, usize::from(piece).max(1)), "{input:?}");
+
+    // Until something is turned away, the commands are the stream, in order.
+    let mut at = 0;
+    for scanned in &whole {
+        match scanned {
+            Scanned::Complete(command) => {
+                assert_eq!(stream.get(at..at + command.len()), Some(&command[..]));
+                assert!(command.ends_with(b"\n"));
+                at += command.len();
             }
-            connection.server.enqueue_input(&rest[..used]);
-            rest = &rest[used..];
-            let acted = connection.pump();
-            match scanned {
-                Scanned::Complete(_) => assert_eq!(acted, 1, "command not taken: {input:?}"),
-                Scanned::More => assert_eq!(acted, 0, "command ended early: {input:?}"),
-                Scanned::Refused => {}
-            }
+            Scanned::TooLarge(_) | Scanned::Refused => break,
+            Scanned::More | Scanned::Continue => {}
+        }
+    }
+
+    if parse::command(stream).is_ok() && !whole.contains(&Scanned::Refused) {
+        let commands: Vec<_> = whole
+            .iter()
+            .filter(|scanned| !matches!(scanned, Scanned::Continue))
+            .collect();
+        match commands.as_slice() {
+            [Scanned::Complete(command)] => assert_eq!(command, stream),
+            // The parser has no size limit of its own; the framing's applies.
+            [Scanned::TooLarge(_), ..] => {}
+            other => panic!("parsed as one command, framed as {other:?}: {input:?}"),
         }
     }
 });

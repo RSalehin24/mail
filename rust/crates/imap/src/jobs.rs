@@ -2,17 +2,14 @@
 //! store between pieces, so that one large request does not stop everyone else.
 
 use std::collections::VecDeque;
-use std::num::NonZeroU32;
 
-use imap_types::core::Tag;
-use imap_types::fetch::MessageDataItemName;
-use imap_types::response::{Data, Response};
-use imap_types::search::SearchKey;
 use mailadmin_store::{Store, StoreError};
 
+use crate::command::{FetchItem, SearchKey, Tag};
 use crate::fetch;
 use crate::flags::Marks;
-use crate::respond::{data, no, ok};
+use crate::respond::{no, ok};
+use crate::response::{self, Response};
 use crate::search::{self, Candidate};
 use crate::session::{Session, State, failed};
 use crate::view::{Picked, View};
@@ -24,9 +21,9 @@ const SEARCH_BYTES: u64 = 4 * 1024 * 1024;
 /// A command under way.
 #[derive(Debug)]
 pub struct Job {
-    pub(crate) tag: Tag<'static>,
+    pub(crate) tag: Tag,
     /// Told before anything else: what changed in the mailbox.
-    pub(crate) before: Vec<Response<'static>>,
+    pub(crate) before: Vec<Response>,
     pub(crate) waiting: VecDeque<Picked>,
     pub(crate) work: Work,
     pub(crate) finished: bool,
@@ -34,11 +31,11 @@ pub struct Job {
 
 #[derive(Debug)]
 pub(crate) enum Work {
-    Fetch(Vec<MessageDataItemName<'static>>),
+    Fetch(Vec<FetchItem>),
     Search {
-        keys: Vec<SearchKey<'static>>,
+        keys: Vec<SearchKey>,
         by_uid: bool,
-        found: Vec<NonZeroU32>,
+        found: Vec<u32>,
     },
 }
 
@@ -59,11 +56,7 @@ impl Session {
     }
 
     /// The next responses of a job (possibly none yet); `None` once it is over.
-    pub fn stream_next(
-        &mut self,
-        job: &mut Job,
-        store: &mut Store,
-    ) -> Option<Vec<Response<'static>>> {
+    pub fn stream_next(&mut self, job: &mut Job, store: &mut Store) -> Option<Vec<Response>> {
         if !job.before.is_empty() {
             return Some(std::mem::take(&mut job.before));
         }
@@ -102,10 +95,7 @@ impl Session {
                     return Vec::new();
                 }
                 job.finished = true;
-                vec![
-                    data(Data::Search(std::mem::take(found))),
-                    ok(&job.tag, "searched"),
-                ]
+                vec![response::search(found), ok(&job.tag, "searched")]
             }),
         };
         Some(step.unwrap_or_else(|error| {
@@ -119,8 +109,8 @@ impl Session {
 fn search_some(
     view: &View,
     store: &Store,
-    (keys, by_uid): (&[SearchKey<'static>], bool),
-    (waiting, found): (&mut VecDeque<Picked>, &mut Vec<NonZeroU32>),
+    (keys, by_uid): (&[SearchKey], bool),
+    (waiting, found): (&mut VecDeque<Picked>, &mut Vec<u32>),
 ) -> Result<(), StoreError> {
     let largest_uid = view.known.last().map_or(0, |last| last.uid.0);
     let largest_sequence = view.count();
@@ -153,12 +143,11 @@ fn search_some(
             message: raw.as_deref().and_then(crate::mime::parse),
         };
         if keys.iter().all(|key| search::matches(key, &candidate)) {
-            let number = if by_uid {
-                NonZeroU32::new(picked.uid.0)
+            found.push(if by_uid {
+                picked.uid.0
             } else {
-                Some(picked.sequence)
-            };
-            found.extend(number);
+                picked.sequence.get()
+            });
         }
     }
     Ok(())

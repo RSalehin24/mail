@@ -3,16 +3,10 @@
 //!
 //! Header values are passed on as written (still encoded); clients decode them.
 
-use imap_types::body::{
-    BasicFields, Body, BodyStructure, Disposition, MultiPartExtensionData, SinglePartExtensionData,
-    SpecificFields,
-};
-use imap_types::core::{NString, Vec1};
-use imap_types::envelope::{Address, Envelope};
-use imap_types::fetch::{Part, Section};
 use mail_parser::{ContentType, Headers, Message, MessageParser, MessagePart};
 
-use crate::strings::{istring, nstring, text};
+use crate::command::{Bytes, Piece, Section};
+use crate::response::{nstring, parenthesised, string};
 
 /// Limits of 03-PROTOCOLS section 8.
 const DEEPEST: usize = 20;
@@ -40,8 +34,9 @@ pub(crate) fn raw_header(headers: Headers<'_>, name: &str) -> Option<Vec<u8>> {
     Some(unfolded.trim_ascii().to_vec())
 }
 
-/// The addresses of a header, with display names left encoded as written.
-fn addresses(headers: Headers<'_>, name: &str) -> Vec<Address<'static>> {
+/// The addresses of a header as `ENVELOPE` writes them, with display names left encoded as
+/// written.
+fn addresses(headers: Headers<'_>, name: &str) -> Vec<Bytes> {
     let Some(value) = raw_header(headers, name) else {
         return Vec::new();
     };
@@ -64,12 +59,14 @@ fn addresses(headers: Headers<'_>, name: &str) -> Vec<Address<'static>> {
             };
             // A missing host would read as the start of a group (RFC 3501 7.4.2).
             let host = host.or_else(|| local.is_some().then(|| b".MISSING-HOST-NAME.".to_vec()));
-            Address {
-                name: nstring(mailbox.name().map(restore)),
-                adl: NString::NIL,
-                mailbox: nstring(local),
-                host: nstring(host),
-            }
+            let name = mailbox.name().map(restore);
+            // Name, source route (never given), mailbox and host.
+            parenthesised(&[
+                nstring(name.as_deref()),
+                nstring(None),
+                nstring(local.as_deref()),
+                nstring(host.as_deref()),
+            ])
         })
         .collect()
 }
@@ -84,115 +81,137 @@ fn split_address(address: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     }
 }
 
+/// `(address...)` with nothing between them, or `NIL`.
+fn address_list(addresses: &[Bytes]) -> Bytes {
+    if addresses.is_empty() {
+        return nstring(None);
+    }
+    let mut list = vec![b'('];
+    list.extend(addresses.concat());
+    list.push(b')');
+    list
+}
+
+/// The value of a header as a string, or `NIL`.
+fn header_value(headers: Headers<'_>, name: &str) -> Bytes {
+    nstring(raw_header(headers, name).as_deref())
+}
+
 /// The ENVELOPE of the message these headers belong to.
-pub(crate) fn envelope(headers: Headers<'_>) -> Envelope<'static> {
+pub(crate) fn envelope(headers: Headers<'_>) -> Bytes {
     let from = addresses(headers, "From");
     // RFC 3501 7.4.2: a missing Sender or Reply-To is reported as the From addresses.
     let or_from = |name: &str| {
         let found = addresses(headers, name);
-        if found.is_empty() {
-            from.clone()
-        } else {
-            found
-        }
+        address_list(if found.is_empty() { &from } else { &found })
     };
-    Envelope {
-        date: nstring(raw_header(headers, "Date")),
-        subject: nstring(raw_header(headers, "Subject")),
-        sender: or_from("Sender"),
-        reply_to: or_from("Reply-To"),
-        to: addresses(headers, "To"),
-        cc: addresses(headers, "Cc"),
-        bcc: addresses(headers, "Bcc"),
-        in_reply_to: nstring(raw_header(headers, "In-Reply-To")),
-        message_id: nstring(raw_header(headers, "Message-ID")),
-        from,
-    }
+    let list = |name: &str| address_list(&addresses(headers, name));
+    parenthesised(&[
+        header_value(headers, "Date"),
+        header_value(headers, "Subject"),
+        address_list(&from),
+        or_from("Sender"),
+        or_from("Reply-To"),
+        list("To"),
+        list("Cc"),
+        list("Bcc"),
+        header_value(headers, "In-Reply-To"),
+        header_value(headers, "Message-ID"),
+    ])
 }
 
 /// The BODYSTRUCTURE of a part; `extended` adds the extension data (`BODY` leaves it out).
-pub(crate) fn body_structure(part: MessagePart<'_>, extended: bool) -> BodyStructure<'static> {
+pub(crate) fn body_structure(part: MessagePart<'_>, extended: bool) -> Bytes {
     if part.is_multipart() {
-        let children: Vec<BodyStructure<'static>> = part
+        let children: Vec<Bytes> = part
             .children()
             .map(|child| body_structure(child, extended))
             .collect();
-        if let Ok(bodies) = Vec1::try_from(children) {
-            return BodyStructure::Multi {
-                bodies,
-                subtype: text(subtype(part.content_type(), "mixed")),
-                extension_data: extended.then(|| MultiPartExtensionData {
-                    parameter_list: parameters(part.content_type()),
-                    tail: Some(disposition_of(part)),
-                }),
-            };
+        if !children.is_empty() {
+            let mut fields = vec![
+                children.concat(),
+                string(subtype(part.content_type(), "mixed").as_bytes()),
+            ];
+            if extended {
+                fields.push(parameters(part.content_type()));
+                fields.push(disposition_of(part));
+            }
+            return parenthesised(&fields);
         }
     }
     single(part, extended)
 }
 
-fn single(part: MessagePart<'_>, extended: bool) -> BodyStructure<'static> {
+fn single(part: MessagePart<'_>, extended: bool) -> Bytes {
     let body = part.raw_body();
     let content_type = part.content_type();
-    let nested = part.nested();
     let kind = content_type.map_or("text", |content| content.ctype());
-    let specific = if let Some(nested) = nested {
+    let quoted = |value: &str| string(value.as_bytes());
+    let size = |count: u32| count.to_string().into_bytes();
+    let mut fields = if let Some(nested) = part.nested() {
         let root = nested.root_part();
-        SpecificFields::Message {
-            envelope: Box::new(envelope(root.headers())),
-            body_structure: Box::new(body_structure(root, extended)),
-            number_of_lines: lines(body),
-        }
+        vec![
+            quoted("MESSAGE"),
+            quoted("RFC822"),
+            basic_fields(part, false),
+            envelope(root.headers()),
+            body_structure(root, extended),
+            size(lines(body)),
+        ]
     } else if kind.eq_ignore_ascii_case("message")
         && subtype(content_type, "").eq_ignore_ascii_case("rfc822")
     {
         // No message could be read inside. The `message/rfc822` form requires one, so it is
         // shown as plain bytes.
-        SpecificFields::Basic {
-            r#type: text("application"),
-            subtype: text("octet-stream"),
-        }
+        vec![
+            quoted("application"),
+            quoted("octet-stream"),
+            basic_fields(part, false),
+        ]
     } else if kind.eq_ignore_ascii_case("text") || part.is_multipart() {
         // A multipart without parts is shown as text.
-        SpecificFields::Text {
-            subtype: text(subtype(content_type, "plain")),
-            number_of_lines: lines(body),
-        }
+        vec![
+            quoted("TEXT"),
+            quoted(subtype(content_type, "plain")),
+            basic_fields(part, true),
+            size(lines(body)),
+        ]
     } else {
-        SpecificFields::Basic {
-            r#type: text(&kind.to_ascii_lowercase()),
-            subtype: text(subtype(content_type, "octet-stream")),
-        }
+        vec![
+            quoted(&kind.to_ascii_lowercase()),
+            quoted(subtype(content_type, "octet-stream")),
+            basic_fields(part, false),
+        ]
     };
-    BodyStructure::Single {
-        body: Body {
-            basic: basic_fields(part, &specific),
-            specific,
-        },
-        extension_data: extended.then(|| SinglePartExtensionData {
-            md5: NString::NIL,
-            tail: Some(disposition_of(part)),
-        }),
+    if extended {
+        // The MD5 of the body is never given.
+        fields.push(nstring(None));
+        fields.push(disposition_of(part));
     }
+    parenthesised(&fields)
 }
 
-fn basic_fields(part: MessagePart<'_>, specific: &SpecificFields<'_>) -> BasicFields<'static> {
+/// Parameters, id, description, encoding and size, separated by spaces.
+fn basic_fields(part: MessagePart<'_>, text: bool) -> Bytes {
     let headers = part.headers();
-    let mut parameter_list = parameters(part.content_type());
     // RFC 2045 5.2: text without a stated character set is US-ASCII.
-    if part.content_type().is_none() && matches!(specific, SpecificFields::Text { .. }) {
-        parameter_list.push((text("charset"), text("us-ascii")));
-    }
+    let parameters = if part.content_type().is_none() && text {
+        parameter_list(&[("charset", "us-ascii")])
+    } else {
+        parameters(part.content_type())
+    };
     let encoding = raw_header(headers, "Content-Transfer-Encoding")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| b"7bit".to_vec());
-    BasicFields {
-        parameter_list,
-        id: nstring(raw_header(headers, "Content-ID")),
-        description: nstring(raw_header(headers, "Content-Description")),
-        content_transfer_encoding: istring(encoding),
-        size: u32::try_from(part.raw_body().len()).unwrap_or(u32::MAX),
-    }
+    let size = u32::try_from(part.raw_body().len()).unwrap_or(u32::MAX);
+    [
+        parameters,
+        header_value(headers, "Content-ID"),
+        header_value(headers, "Content-Description"),
+        string(&encoding),
+        size.to_string().into_bytes(),
+    ]
+    .join(&b' ')
 }
 
 fn subtype<'a>(content_type: Option<ContentType<'a>>, fallback: &'a str) -> &'a str {
@@ -201,26 +220,34 @@ fn subtype<'a>(content_type: Option<ContentType<'a>>, fallback: &'a str) -> &'a 
         .unwrap_or(fallback)
 }
 
-fn parameters(
-    content_type: Option<ContentType<'_>>,
-) -> Vec<(
-    imap_types::core::IString<'static>,
-    imap_types::core::IString<'static>,
-)> {
-    content_type.map_or_else(Vec::new, |content| {
-        content
-            .attributes()
-            .map(|(name, value)| (text(name), text(value)))
-            .collect()
-    })
+/// `(name value ...)`, or `NIL` when there are none.
+fn parameter_list(pairs: &[(&str, &str)]) -> Bytes {
+    if pairs.is_empty() {
+        return nstring(None);
+    }
+    let words: Vec<Bytes> = pairs
+        .iter()
+        .flat_map(|(name, value)| [string(name.as_bytes()), string(value.as_bytes())])
+        .collect();
+    parenthesised(&words)
 }
 
-fn disposition_of(part: MessagePart<'_>) -> imap_types::body::Disposition<'static> {
-    let found = part.content_disposition();
-    Disposition {
-        disposition: found.map(|content| (text(content.ctype()), parameters(Some(content)))),
-        tail: None,
-    }
+fn parameters(content_type: Option<ContentType<'_>>) -> Bytes {
+    let pairs: Vec<(&str, &str)> =
+        content_type.map_or_else(Vec::new, |content| content.attributes().collect());
+    parameter_list(&pairs)
+}
+
+fn disposition_of(part: MessagePart<'_>) -> Bytes {
+    part.content_disposition().map_or_else(
+        || nstring(None),
+        |content| {
+            parenthesised(&[
+                string(content.ctype().as_bytes()),
+                parameters(Some(content)),
+            ])
+        },
+    )
 }
 
 fn lines(body: &[u8]) -> u32 {
@@ -232,32 +259,32 @@ fn lines(body: &[u8]) -> u32 {
 pub(crate) fn section(
     message: &Message<'_>,
     raw: &[u8],
-    section: Option<&Section<'_>>,
+    section: Option<&Section>,
 ) -> Option<Vec<u8>> {
     let root = message.root_part();
-    let Some(section) = section else {
+    let Some(Section { part, piece }) = section else {
         return Some(raw.to_vec());
     };
-    match section {
-        Section::Part(path) => Some(numbered(root, path)?.raw_body().to_vec()),
-        Section::Mime(path) => Some(numbered(root, path)?.raw_headers().to_vec()),
-        Section::Header(path) => Some(message_at(root, path.as_ref())?.raw_headers().to_vec()),
-        Section::Text(path) => Some(message_at(root, path.as_ref())?.raw_body().to_vec()),
-        Section::HeaderFields(path, names) => {
-            let part = message_at(root, path.as_ref())?;
-            Some(header_fields(part, |name| listed(names.as_ref(), name)))
-        }
-        Section::HeaderFieldsNot(path, names) => {
-            let part = message_at(root, path.as_ref())?;
-            Some(header_fields(part, |name| !listed(names.as_ref(), name)))
-        }
+    let Some(piece) = piece else {
+        return Some(numbered(root, part)?.raw_body().to_vec());
+    };
+    if matches!(piece, Piece::Mime) {
+        return Some(numbered(root, part)?.raw_headers().to_vec());
     }
+    let found = message_at(root, part)?;
+    Some(match piece {
+        Piece::Header => found.raw_headers().to_vec(),
+        Piece::Text => found.raw_body().to_vec(),
+        Piece::HeaderFields(names) => header_fields(found, |name| listed(names, name)),
+        Piece::HeaderFieldsNot(names) => header_fields(found, |name| !listed(names, name)),
+        Piece::Mime => return None,
+    })
 }
 
 /// The part with the given number path.
-fn numbered<'a>(root: MessagePart<'a>, path: &Part) -> Option<MessagePart<'a>> {
+fn numbered<'a>(root: MessagePart<'a>, path: &[u32]) -> Option<MessagePart<'a>> {
     let mut current = root;
-    for (depth, number) in path.0.as_ref().iter().enumerate() {
+    for (depth, &number) in path.iter().enumerate() {
         // Below a message/rfc822 part the numbers refer to the message inside it; below any
         // other single part there is nothing.
         let container = match current.nested() {
@@ -265,7 +292,7 @@ fn numbered<'a>(root: MessagePart<'a>, path: &Part) -> Option<MessagePart<'a>> {
             None if depth > 0 && !current.is_multipart() => return None,
             _ => current,
         };
-        let index = usize::try_from(number.get()).ok()? - 1;
+        let index = usize::try_from(number).ok()?.checked_sub(1)?;
         current = if container.is_multipart() {
             container.children().nth(index)?
         } else if index == 0 {
@@ -278,18 +305,18 @@ fn numbered<'a>(root: MessagePart<'a>, path: &Part) -> Option<MessagePart<'a>> {
 }
 
 /// The root of the whole message, or of the message inside the part at `path`.
-fn message_at<'a>(root: MessagePart<'a>, path: Option<&Part>) -> Option<MessagePart<'a>> {
-    match path {
-        None => Some(root),
-        Some(path) => Some(numbered(root, path)?.nested()?.root_part()),
+fn message_at<'a>(root: MessagePart<'a>, path: &[u32]) -> Option<MessagePart<'a>> {
+    if path.is_empty() {
+        Some(root)
+    } else {
+        Some(numbered(root, path)?.nested()?.root_part())
     }
 }
 
-fn listed(names: &[imap_types::core::AString<'_>], name: &str) -> bool {
-    names.iter().any(|wanted| {
-        let wanted: &[u8] = wanted.as_ref();
-        wanted.eq_ignore_ascii_case(name.as_bytes())
-    })
+fn listed(names: &[Bytes], name: &str) -> bool {
+    names
+        .iter()
+        .any(|wanted| wanted.eq_ignore_ascii_case(name.as_bytes()))
 }
 
 /// The chosen header fields, with their folding, followed by the blank line.

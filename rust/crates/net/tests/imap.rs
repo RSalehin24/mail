@@ -585,3 +585,38 @@ async fn shutting_down_says_goodbye_even_to_idling_clients() {
         .expect("stopped")
         .expect("no panic");
 }
+
+#[tokio::test]
+async fn only_done_ends_an_idle() {
+    let server = start().await;
+    let mut client = server.signed_in().await;
+    client.send("i IDLE\r\n").await;
+    assert!(client.line().await.starts_with('+'));
+    client.send("done\r\n").await;
+    assert!(client.until("i ").await.contains("i OK "));
+    client.send("j IDLE\r\n").await;
+    client.line().await;
+    client.send("k NOOP\r\n").await;
+    let mut rest = Vec::new();
+    let closed = timeout(Duration::from_secs(5), client.stream.read_to_end(&mut rest)).await;
+    assert!(closed.is_ok(), "still open");
+    assert!(!String::from_utf8_lossy(&rest).contains("OK"), "{rest:?}");
+}
+
+#[tokio::test]
+async fn a_line_ended_by_a_bare_lf_is_not_a_command() {
+    let server = start().await;
+    let mut client = server.signed_in().await;
+    client.send("a NOOP\n").await;
+    assert!(client.until("a ").await.contains("a BAD "));
+    assert!(client.command("NOOP").await.contains(" OK "));
+}
+
+#[tokio::test]
+async fn a_client_that_keeps_sending_nonsense_is_sent_away() {
+    let server = start().await;
+    let mut client = server.connect().await;
+    client.send(&"x NONSENSE\r\n".repeat(11)).await;
+    let reply = client.until("* BYE").await;
+    assert_eq!(reply.matches("x BAD ").count(), 10, "{reply}");
+}

@@ -11,7 +11,6 @@ license.workspace = true
 mailadmin-auth = { path = "../auth", version = "0.0.1" }
 mailadmin-core = { path = "../core", version = "0.0.1" }
 mailadmin-imap = { path = "../imap", version = "0.0.1" }
-imap-next = { workspace = true }
 mailadmin-smtp = { path = "../smtp", version = "0.0.1" }
 mailadmin-store = { path = "../store", version = "0.0.1" }
 tokio = { workspace = true }

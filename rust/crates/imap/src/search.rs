@@ -1,12 +1,10 @@
 //! `SEARCH`: does one message match the keys (03-PROTOCOLS section 5.3)?
 
-use imap_types::core::AString;
-use imap_types::datetime::NaiveDate;
-use imap_types::search::SearchKey;
 use mail_parser::{Message, MessagePart};
 use mailadmin_store::{Flags, Message as Stored};
-use time::{Date, OffsetDateTime};
+use time::OffsetDateTime;
 
+use crate::command::{Day, SearchKey};
 use crate::flags::Marks;
 use crate::mime;
 use crate::sequence::contains;
@@ -23,9 +21,9 @@ pub(crate) struct Candidate<'a> {
 }
 
 /// How many keys a key is made of.
-pub(crate) fn count(key: &SearchKey<'_>) -> usize {
+pub(crate) fn count(key: &SearchKey) -> usize {
     match key {
-        SearchKey::And(keys) => keys.as_ref().iter().map(count).sum(),
+        SearchKey::And(keys) => keys.iter().map(count).sum(),
         SearchKey::Not(key) => 1 + count(key),
         SearchKey::Or(first, second) => 1 + count(first) + count(second),
         _ => 1,
@@ -33,9 +31,9 @@ pub(crate) fn count(key: &SearchKey<'_>) -> usize {
 }
 
 /// Whether the message itself has to be read.
-pub(crate) fn needs_content(key: &SearchKey<'_>) -> bool {
+pub(crate) fn needs_content(key: &SearchKey) -> bool {
     match key {
-        SearchKey::And(keys) => keys.as_ref().iter().any(needs_content),
+        SearchKey::And(keys) => keys.iter().any(needs_content),
         SearchKey::Not(key) => needs_content(key),
         SearchKey::Or(first, second) => needs_content(first) || needs_content(second),
         SearchKey::SentBefore(_)
@@ -53,27 +51,10 @@ pub(crate) fn needs_content(key: &SearchKey<'_>) -> bool {
     }
 }
 
-/// A calendar day as (year, month, day).
-type Day = (i32, u8, u8);
-
-fn day_of(date: Date) -> Day {
-    (date.year(), u8::from(date.month()), date.day())
-}
-
-/// The wanted day, read from its `YYYY-MM-DD` form.
-fn wanted_day(date: &NaiveDate) -> Option<Day> {
-    let text = date.as_ref().to_string();
-    let mut pieces = text.split('-');
-    let year = pieces.next()?.parse().ok()?;
-    let month = pieces.next()?.parse().ok()?;
-    let day = pieces.next()?.parse().ok()?;
-    Some((year, month, day))
-}
-
-pub(crate) fn matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
+pub(crate) fn matches(key: &SearchKey, message: &Candidate<'_>) -> bool {
     let has = |flag: Flags| message.marks.flags.contains(flag);
     match key {
-        SearchKey::And(keys) => keys.as_ref().iter().all(|key| matches(key, message)),
+        SearchKey::And(keys) => keys.iter().all(|key| matches(key, message)),
         SearchKey::Not(key) => !matches(key, message),
         SearchKey::Or(first, second) => matches(first, message) || matches(second, message),
         SearchKey::All => true,
@@ -90,18 +71,18 @@ pub(crate) fn matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
         // Messages are never reported as recent, so none is new and all are old.
         SearchKey::New | SearchKey::Recent => false,
         SearchKey::Old => true,
-        SearchKey::Keyword(word) => keyword(message, word.as_ref()),
-        SearchKey::Unkeyword(word) => !keyword(message, word.as_ref()),
+        SearchKey::Keyword(word) => keyword(message, word),
+        SearchKey::Unkeyword(word) => !keyword(message, word),
         SearchKey::Larger(size) => message.stored.size > u64::from(*size),
         SearchKey::Smaller(size) => message.stored.size < u64::from(*size),
-        SearchKey::SequenceSet(set) => contains(set, message.sequence, message.largest_sequence),
-        SearchKey::Uid(set) => contains(set, message.stored.uid.0, message.largest_uid),
-        SearchKey::Before(date) => compare(received(message), date, |had, want| had < want),
-        SearchKey::On(date) => compare(received(message), date, |had, want| had == want),
-        SearchKey::Since(date) => compare(received(message), date, |had, want| had >= want),
-        SearchKey::SentBefore(date) => compare(sent(message), date, |had, want| had < want),
-        SearchKey::SentOn(date) => compare(sent(message), date, |had, want| had == want),
-        SearchKey::SentSince(date) => compare(sent(message), date, |had, want| had >= want),
+        SearchKey::Sequences(set) => contains(set, message.sequence, message.largest_sequence),
+        SearchKey::Uids(set) => contains(set, message.stored.uid.0, message.largest_uid),
+        SearchKey::Before(date) => compare(received(message), *date, |had, want| had < want),
+        SearchKey::On(date) => compare(received(message), *date, |had, want| had == want),
+        SearchKey::Since(date) => compare(received(message), *date, |had, want| had >= want),
+        SearchKey::SentBefore(date) => compare(sent(message), *date, |had, want| had < want),
+        SearchKey::SentOn(date) => compare(sent(message), *date, |had, want| had == want),
+        SearchKey::SentSince(date) => compare(sent(message), *date, |had, want| had >= want),
         content => content_matches(content, message),
     }
 }
@@ -114,17 +95,15 @@ fn keyword(message: &Candidate<'_>, word: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(word))
 }
 
-fn compare(had: Option<Day>, wanted: &NaiveDate, holds: fn(Day, Day) -> bool) -> bool {
-    match (had, wanted_day(wanted)) {
-        (Some(had), Some(wanted)) => holds(had, wanted),
-        _ => false,
-    }
+fn compare(had: Option<Day>, wanted: Day, holds: fn(Day, Day) -> bool) -> bool {
+    had.is_some_and(|had| holds(had, wanted))
 }
 
 /// The internal date, in UTC.
 fn received(message: &Candidate<'_>) -> Option<Day> {
     let moment = OffsetDateTime::from_unix_timestamp(message.stored.internal_date).ok()?;
-    Some(day_of(moment.date()))
+    let date = moment.date();
+    Some((date.year(), u8::from(date.month()), date.day()))
 }
 
 /// The day written in the `Date` header, whatever its time zone.
@@ -134,11 +113,11 @@ fn sent(message: &Candidate<'_>) -> Option<Day> {
 }
 
 /// The keys that look at what the message says.
-fn content_matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
+fn content_matches(key: &SearchKey, message: &Candidate<'_>) -> bool {
     let Some(parsed) = message.message.as_ref() else {
         return false;
     };
-    let in_header = |name: &str, wanted: &AString<'_>| header_contains(parsed, name, wanted);
+    let in_header = |name: &str, wanted: &[u8]| header_contains(parsed, name, wanted);
     match key {
         SearchKey::From(text) => in_header("From", text),
         SearchKey::To(text) => in_header("To", text),
@@ -146,11 +125,11 @@ fn content_matches(key: &SearchKey<'_>, message: &Candidate<'_>) -> bool {
         SearchKey::Bcc(text) => in_header("Bcc", text),
         SearchKey::Subject(text) => in_header("Subject", text),
         SearchKey::Header(name, text) => {
-            std::str::from_utf8(name.as_ref()).is_ok_and(|name| in_header(name, text))
+            std::str::from_utf8(name).is_ok_and(|name| in_header(name, text))
         }
-        SearchKey::Body(text) => body_contains(parsed, &folded(text.as_ref())),
+        SearchKey::Body(text) => body_contains(parsed, &folded(text)),
         SearchKey::Text(text) => {
-            let wanted = folded(text.as_ref());
+            let wanted = folded(text);
             let headers = decoded_headers(parsed.root_part());
             headers.contains(&wanted) || body_contains(parsed, &wanted)
         }
@@ -163,8 +142,8 @@ fn folded(text: &[u8]) -> String {
 }
 
 /// An empty text asks only whether the header exists.
-fn header_contains(message: &Message<'_>, name: &str, wanted: &AString<'_>) -> bool {
-    let wanted = folded(wanted.as_ref());
+fn header_contains(message: &Message<'_>, name: &str, wanted: &[u8]) -> bool {
+    let wanted = folded(wanted);
     message
         .root_part()
         .headers()

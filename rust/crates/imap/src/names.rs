@@ -1,52 +1,30 @@
 //! Mailbox names on the wire, and the `LIST` wildcards (RFC 3501 section 6.3.8).
 
-use imap_types::mailbox::{ListMailbox, Mailbox, MailboxOther};
-
 pub(crate) const DELIMITER: char = '/';
 const LONGEST_PATTERN: usize = 512;
 
 /// The name a client gave. Names are ASCII (clients encode other characters in modified
-/// UTF-7, which is kept as it is).
-pub(crate) fn name_of(mailbox: &Mailbox<'_>) -> Option<String> {
-    match mailbox {
-        Mailbox::Inbox => Some("INBOX".to_owned()),
-        Mailbox::Other(other) => {
-            let bytes: &[u8] = other.as_ref();
-            let mut name = bytes
-                .is_ascii()
-                .then(|| String::from_utf8_lossy(bytes).into_owned())?;
-            let first = name.find(DELIMITER).unwrap_or(name.len());
-            if name
-                .get(..first)
-                .is_some_and(|level| level.eq_ignore_ascii_case("INBOX"))
-            {
-                name.replace_range(..first, "INBOX");
-            }
-            Some(name)
-        }
+/// UTF-7, which is kept as it is); `INBOX` as the first level is spelt in capitals.
+pub(crate) fn name_of(bytes: &[u8]) -> Option<String> {
+    let mut name = bytes
+        .is_ascii()
+        .then(|| String::from_utf8_lossy(bytes).into_owned())?;
+    let first = name.find(DELIMITER).unwrap_or(name.len());
+    if name
+        .get(..first)
+        .is_some_and(|level| level.eq_ignore_ascii_case("INBOX"))
+    {
+        name.replace_range(..first, "INBOX");
     }
-}
-
-/// The wire form of a stored name.
-pub(crate) fn mailbox(name: &str) -> Option<Mailbox<'static>> {
-    if name.eq_ignore_ascii_case("INBOX") {
-        Some(Mailbox::Inbox)
-    } else {
-        MailboxOther::try_from(name.to_owned())
-            .ok()
-            .map(Mailbox::Other)
-    }
+    Some(name)
 }
 
 /// The text of a `LIST` or `LSUB` pattern, with the reference name in front.
-pub(crate) fn pattern(reference: &Mailbox<'_>, wildcard: &ListMailbox<'_>) -> Option<String> {
-    let reference = match reference {
-        Mailbox::Inbox => "INBOX".to_owned(),
-        Mailbox::Other(_) => name_of(reference)?,
-    };
-    let wildcard: &[u8] = match wildcard {
-        ListMailbox::Token(token) => token.as_ref(),
-        ListMailbox::String(string) => string.as_ref(),
+pub(crate) fn pattern(reference: &[u8], wildcard: &[u8]) -> Option<String> {
+    let reference = if reference.eq_ignore_ascii_case(b"INBOX") {
+        "INBOX".to_owned()
+    } else {
+        name_of(reference)?
     };
     let wildcard = std::str::from_utf8(wildcard).ok()?;
     let joined = format!("{reference}{wildcard}");

@@ -10,8 +10,6 @@ license.workspace = true
 [dependencies]
 mailadmin-core = { path = "../core", version = "0.0.1" }
 mailadmin-store = { path = "../store", version = "0.0.1" }
-imap-codec = { workspace = true }
-imap-types = { workspace = true }
 mail-parser = { workspace = true }
 time = { workspace = true }
 tracing = { workspace = true }

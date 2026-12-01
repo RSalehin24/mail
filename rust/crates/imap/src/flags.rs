@@ -1,18 +1,19 @@
 //! Between the stored flags and keywords and their IMAP names.
 
-use imap_types::core::Atom;
-use imap_types::flag::{Flag, FlagFetch};
 use mailadmin_store::Flags;
+
+use crate::chars;
+use crate::command::Flag;
 
 const MOST_KEYWORDS: usize = 64;
 const LONGEST_KEYWORD: usize = 128;
 
-const SYSTEM: [(Flags, fn() -> Flag<'static>); 5] = [
-    (Flags::ANSWERED, || Flag::Answered),
-    (Flags::FLAGGED, || Flag::Flagged),
-    (Flags::DELETED, || Flag::Deleted),
-    (Flags::SEEN, || Flag::Seen),
-    (Flags::DRAFT, || Flag::Draft),
+const SYSTEM: [(Flags, Flag, &str); 5] = [
+    (Flags::ANSWERED, Flag::Answered, "\\Answered"),
+    (Flags::FLAGGED, Flag::Flagged, "\\Flagged"),
+    (Flags::DELETED, Flag::Deleted, "\\Deleted"),
+    (Flags::SEEN, Flag::Seen, "\\Seen"),
+    (Flags::DRAFT, Flag::Draft, "\\Draft"),
 ];
 
 /// A message's flags and keywords.
@@ -25,14 +26,14 @@ pub(crate) struct Marks {
 
 impl Marks {
     /// What a client sent; `None` for a flag we do not keep or too many or long keywords.
-    pub(crate) fn from_wire(flags: &[Flag<'_>]) -> Option<Self> {
+    pub(crate) fn from_wire(flags: &[Flag]) -> Option<Self> {
         let mut marks = Self::default();
         for flag in flags {
             match flag {
-                Flag::Keyword(atom) => marks.keywords.push(atom.as_ref().to_owned()),
-                Flag::Extension(_) => return None,
-                system => {
-                    let (bit, _) = SYSTEM.iter().find(|(_, make)| make() == *system)?;
+                Flag::Keyword(word) => marks.keywords.push(word.clone()),
+                // `\Recent` and extension flags are not kept.
+                other => {
+                    let (bit, ..) = SYSTEM.iter().find(|(_, flag, _)| flag == other)?;
                     marks.flags = marks.flags.with(*bit);
                 }
             }
@@ -79,18 +80,24 @@ impl Marks {
         }
     }
 
-    pub(crate) fn to_wire(&self) -> Vec<FlagFetch<'static>> {
+    /// The names as `FETCH` shows them.
+    pub(crate) fn to_wire(&self) -> Vec<String> {
         let system = SYSTEM
             .iter()
-            .filter(|(bit, _)| self.flags.contains(*bit))
-            .map(|(_, make)| make());
+            .filter(|(bit, ..)| self.flags.contains(*bit))
+            .map(|(.., name)| (*name).to_owned());
         let keywords = self
             .keywords
             .iter()
-            .filter_map(|word| Atom::try_from(word.clone()).ok())
-            .map(Flag::Keyword);
-        system.chain(keywords).map(FlagFetch::Flag).collect()
+            .filter(|word| is_keyword(word))
+            .cloned();
+        system.chain(keywords).collect()
     }
+}
+
+/// Whether a stored word can be written as a flag (it is an atom).
+pub(crate) fn is_keyword(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(chars::is_atom)
 }
 
 /// Sorted, each word once whatever its case; the first spelling is kept.
@@ -101,6 +108,6 @@ fn tidy(keywords: &mut Vec<String>) {
 }
 
 /// The flags every mailbox offers.
-pub(crate) fn offered() -> Vec<Flag<'static>> {
-    SYSTEM.iter().map(|(_, make)| make()).collect()
+pub(crate) fn offered() -> Vec<String> {
+    SYSTEM.iter().map(|(.., name)| (*name).to_owned()).collect()
 }

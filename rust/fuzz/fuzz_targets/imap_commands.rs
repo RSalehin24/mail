@@ -1,45 +1,35 @@
-//! Any bytes from a client, in any pieces, through the framing and command parser. The first
-//! byte sets the piece size.
+//! Any bytes from a client, in any pieces, through the framing and the command parser. The
+//! first byte sets the piece size, the second who is sending.
 #![no_main]
 
-use imap_next::server::{Event, Options, Server};
-use imap_next::{Interrupt, Io, State};
 use libfuzzer_sys::fuzz_target;
-use mailadmin_imap::Session;
+use mailadmin_imap::{Expecting, Scanned, Scanner, parse};
 
-fn pump(server: &mut Server) {
-    // Bounded: every turn consumes input or sends a queued reply.
-    for _ in 0..10_000 {
-        match server.next() {
-            Ok(Event::CommandAuthenticateReceived { .. }) => {
-                let request = imap_next::imap_types::response::CommandContinuationRequest::base64(
-                    Vec::new(),
-                );
-                let _ = server.authenticate_continue(request);
-            }
-            Ok(Event::IdleCommandReceived { tag }) => {
-                let status = imap_next::imap_types::response::Status::no(Some(tag), None, "no");
-                if let Ok(status) = status {
-                    let _ = server.idle_reject(status);
-                }
-            }
-            Ok(_) | Err(Interrupt::Io(Io::Output(_))) => {}
-            Err(Interrupt::Io(Io::NeedMoreInput)) | Err(Interrupt::Error(_)) => break,
-        }
-    }
-}
+/// Small enough for the fuzzer to announce literals on both sides of it.
+const LARGEST: u64 = 4096;
 
 fuzz_target!(|input: &[u8]| {
-    let Some((&piece, stream)) = input.split_first() else {
+    let [piece, who, stream @ ..] = input else {
         return;
     };
-    let mut options = Options::default();
-    options.max_literal_size = 4096;
-    options.max_command_size = 8192;
-    let mut server = Server::new(options, Session::greeting());
-    pump(&mut server);
-    for chunk in stream.chunks(usize::from(piece).max(1)) {
-        server.enqueue_input(chunk);
-        pump(&mut server);
+    let expecting = match who % 3 {
+        0 => Expecting::StrangersCommand,
+        1 => Expecting::Command,
+        _ => Expecting::Reply,
+    };
+    let mut scanner = Scanner::new(LARGEST);
+    for chunk in stream.chunks(usize::from(*piece).max(1)) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let (used, scanned) = scanner.take(rest, expecting);
+            rest = &rest[used..];
+            match scanned {
+                Scanned::Complete(command) => {
+                    let _ = parse::command(&command);
+                }
+                Scanned::Refused => return,
+                Scanned::More | Scanned::Continue | Scanned::TooLarge(_) => {}
+            }
+        }
     }
 });

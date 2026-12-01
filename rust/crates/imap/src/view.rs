@@ -4,16 +4,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
 
-use imap_types::core::{Atom, Vec1};
-use imap_types::fetch::MessageDataItem;
-use imap_types::flag::Flag;
-use imap_types::response::{Data, Response};
-use imap_types::sequence::SequenceSet;
 use mailadmin_store::{FolderId, Message, Store, StoreError, Uid};
 
-use crate::flags::{Marks, offered};
-use crate::respond::data;
-use crate::sequence::contains;
+use crate::flags::{Marks, is_keyword, offered};
+use crate::response::{self, Response};
+use crate::sequence::{SequenceSet, contains};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Known {
@@ -68,12 +63,12 @@ impl View {
     }
 
     /// Every flag the client may meet here.
-    pub(crate) fn flags(&self) -> Vec<Flag<'static>> {
+    pub(crate) fn flags(&self) -> Vec<String> {
         let keywords = self
             .announced
             .iter()
-            .filter_map(|word| Atom::try_from(word.clone()).ok())
-            .map(Flag::Keyword);
+            .filter(|word| is_keyword(word))
+            .cloned();
         offered().into_iter().chain(keywords).collect()
     }
 
@@ -82,12 +77,12 @@ impl View {
     pub(crate) fn announce<'a>(
         &mut self,
         keywords: impl IntoIterator<Item = &'a String>,
-    ) -> Option<Response<'static>> {
+    ) -> Option<Response> {
         let mut new = false;
         for word in keywords {
             new |= !self.announced.contains(word) && self.announced.insert(word.clone());
         }
-        new.then(|| data(Data::Flags(self.flags())))
+        new.then(|| response::flags(&self.flags()))
     }
 
     pub(crate) fn count(&self) -> u32 {
@@ -143,7 +138,7 @@ impl View {
         &mut self,
         store: &Store,
         expunges: bool,
-    ) -> Result<Vec<Response<'static>>, StoreError> {
+    ) -> Result<Vec<Response>, StoreError> {
         let current = store.messages(self.folder)?;
         let by_uid: HashMap<u32, &Message> = current
             .iter()
@@ -164,18 +159,14 @@ impl View {
                 .map(known),
         );
         if self.known.len() > before {
-            told.push(data(Data::Exists(self.count())));
-            told.push(data(Data::Recent(0)));
+            told.push(response::exists(self.count()));
+            told.push(response::recent(0));
         }
         Ok(told)
     }
 
     /// From the end, so that the numbers still to be reported do not shift.
-    fn drop_removed(
-        &mut self,
-        current: &HashMap<u32, &Message>,
-        told: &mut Vec<Response<'static>>,
-    ) {
+    fn drop_removed(&mut self, current: &HashMap<u32, &Message>, told: &mut Vec<Response>) {
         for index in (0..self.known.len()).rev() {
             let gone = self
                 .known
@@ -184,17 +175,13 @@ impl View {
             if gone {
                 self.known.remove(index);
                 if let Some(sequence) = u32::try_from(index + 1).ok().and_then(NonZeroU32::new) {
-                    told.push(data(Data::Expunge(sequence)));
+                    told.push(response::expunge(sequence.get()));
                 }
             }
         }
     }
 
-    fn take_changes(
-        &mut self,
-        current: &HashMap<u32, &Message>,
-        told: &mut Vec<Response<'static>>,
-    ) {
+    fn take_changes(&mut self, current: &HashMap<u32, &Message>, told: &mut Vec<Response>) {
         for (index, entry) in self.known.iter_mut().enumerate() {
             let Some(message) = current.get(&entry.uid.0) else {
                 continue;
@@ -204,26 +191,18 @@ impl View {
                 entry.marks = new.marks;
                 let sequence = u32::try_from(index + 1).ok().and_then(NonZeroU32::new);
                 if let Some(sequence) = sequence {
-                    told.extend(flags_response(sequence, entry.uid, &entry.marks));
+                    told.push(flags_response(sequence, entry.uid, &entry.marks));
                 }
             }
         }
     }
 }
 
-/// `* n FETCH (UID u FLAGS (...))`.
-pub(crate) fn flags_response(
-    sequence: NonZeroU32,
-    uid: Uid,
-    marks: &Marks,
-) -> Option<Response<'static>> {
-    let mut items = vec![MessageDataItem::Flags(marks.to_wire())];
-    if let Some(uid) = NonZeroU32::new(uid.0) {
-        items.push(MessageDataItem::Uid(uid));
-    }
-    let items = Vec1::try_from(items).ok()?;
-    Some(data(Data::Fetch {
-        seq: sequence,
-        items,
-    }))
+/// `* n FETCH (FLAGS (...) UID u)`.
+pub(crate) fn flags_response(sequence: NonZeroU32, uid: Uid, marks: &Marks) -> Response {
+    let items = [
+        crate::fetch::flags_item(marks),
+        format!("UID {}", uid.0).into_bytes(),
+    ];
+    response::fetch(sequence.get(), &items)
 }

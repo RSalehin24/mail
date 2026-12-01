@@ -1,18 +1,16 @@
 //! Producing one message of a `FETCH`, and marking it read when the items ask for that.
 
-use imap_types::core::Vec1;
-use imap_types::fetch::MessageDataItemName;
-use imap_types::response::{Data, Response};
 use mailadmin_store::{Flags, Store, StoreError};
 
+use crate::command::FetchItem;
 use crate::fetch::{self, Subject};
 use crate::flags::Marks;
-use crate::respond::data;
+use crate::response::{self, Response};
 use crate::view::{Picked, View};
 
 /// What became of one message.
 pub(crate) struct Fetched {
-    pub(crate) responses: Vec<Response<'static>>,
+    pub(crate) responses: Vec<Response>,
     pub(crate) marked_read: bool,
 }
 
@@ -21,7 +19,7 @@ pub(crate) struct Fetched {
 pub(crate) fn one(
     view: &mut View,
     store: &mut Store,
-    (picked, names): (Picked, &[MessageDataItemName<'static>]),
+    (picked, names): (Picked, &[FetchItem]),
 ) -> Result<Option<Fetched>, StoreError> {
     let mut fetched = Fetched {
         responses: Vec::new(),
@@ -47,11 +45,11 @@ pub(crate) fn one(
         store.set_flags(view.folder, picked.uid, marks.flags)?;
         fetched.marked_read = true;
         // The client is told the new flags together with the data.
-        if !names.contains(&MessageDataItemName::Flags) {
-            names.push(MessageDataItemName::Flags);
+        if !names.contains(&FetchItem::Flags) {
+            names.push(FetchItem::Flags);
         }
     }
-    if names.contains(&MessageDataItemName::Flags) {
+    if names.contains(&FetchItem::Flags) {
         fetched.responses.extend(view.announce(&marks.keywords));
         view.set_marks(picked, marks.clone());
     }
@@ -63,11 +61,10 @@ pub(crate) fn one(
     let Some(items) = fetch::items(&names, &subject) else {
         return Ok(None);
     };
-    if let Ok(items) = Vec1::try_from(items) {
-        fetched.responses.push(data(Data::Fetch {
-            seq: picked.sequence,
-            items,
-        }));
+    if !items.is_empty() {
+        fetched
+            .responses
+            .push(response::fetch(picked.sequence.get(), &items));
     }
     Ok(Some(fetched))
 }

@@ -1,39 +1,30 @@
 //! Commands about messages: `APPEND`, `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `SEARCH`, `CHECK`,
 //! `CLOSE` and `UNSELECT`, and the dispatch of every command of a signed-in client.
 
-use std::num::NonZeroU32;
-
-use imap_types::command::CommandBody;
-use imap_types::core::{Charset, Tag, Vec1};
-use imap_types::datetime::DateTime;
-use imap_types::extensions::binary::LiteralOrLiteral8;
-use imap_types::extensions::uidplus::{UidElement, UidSet};
-use imap_types::flag::{Flag, StoreResponse, StoreType};
-use imap_types::mailbox::Mailbox;
-use imap_types::response::{Code, Data};
-use imap_types::search::SearchKey;
-use imap_types::sequence::SequenceSet;
 use mailadmin_store::{NewMessage, StoreError, Uid};
 
+use crate::command::{Bytes, CommandBody, Flag, SearchKey, StoreKind, Tag};
 use crate::flags::Marks;
 use crate::jobs::{Job, Work};
 use crate::mailboxes::{Listing, find};
-use crate::respond::{bad, data, no, no_with, note, ok, ok_with};
+use crate::respond::{bad, no, no_with, note, ok, ok_with};
+use crate::response;
 use crate::search;
-use crate::session::{Action, Context, LARGEST_MESSAGE, Outcome, Session, State, code, failed};
+use crate::sequence::SequenceSet;
+use crate::session::{Action, Context, LARGEST_MESSAGE, Outcome, Session, State, failed};
 use crate::view::{Picked, flags_response};
 
 struct Appended {
-    flags: Vec<Flag<'static>>,
-    date: Option<DateTime>,
-    message: LiteralOrLiteral8<'static>,
+    flags: Vec<Flag>,
+    date: Option<i64>,
+    message: Bytes,
 }
 
 struct Change {
     set: SequenceSet,
-    kind: StoreType,
-    response: StoreResponse,
-    flags: Vec<Flag<'static>>,
+    kind: StoreKind,
+    silent: bool,
+    flags: Vec<Flag>,
     by_uid: bool,
 }
 
@@ -44,53 +35,37 @@ enum Transfer {
     Move,
 }
 
-fn uid_set(uids: &[Uid]) -> Option<UidSet> {
-    let elements: Vec<UidElement> = uids
-        .iter()
-        .filter_map(|uid| NonZeroU32::new(uid.0).map(UidElement::Single))
-        .collect();
-    Vec1::try_from(elements).ok().map(UidSet)
+/// `1,2,5`: the UIDs of a `COPYUID` code.
+fn uid_set(uids: &[Uid]) -> String {
+    let numbers: Vec<String> = uids.iter().map(|uid| uid.0.to_string()).collect();
+    numbers.join(",")
 }
 
 impl Session {
     pub(crate) fn authenticated_command(
         &mut self,
-        tag: &Tag<'static>,
-        body: CommandBody<'static>,
+        tag: &Tag,
+        body: CommandBody,
         context: &mut Context<'_>,
     ) -> Outcome {
         match body {
-            CommandBody::List {
-                reference,
-                mailbox_wildcard,
-            } => self.list(tag, (&reference, &mailbox_wildcard, Listing::All), context),
-            CommandBody::Lsub {
-                reference,
-                mailbox_wildcard,
-            } => self.list(
-                tag,
-                (&reference, &mailbox_wildcard, Listing::Subscribed),
-                context,
-            ),
-            CommandBody::Status {
-                mailbox,
-                item_names,
-            } => self.status(tag, (mailbox, &item_names), context),
-            CommandBody::Select { mailbox } => self.select(tag, (&mailbox, false), context),
-            CommandBody::Examine { mailbox } => self.select(tag, (&mailbox, true), context),
-            CommandBody::Create { mailbox } => self.create(tag, &mailbox, context),
-            CommandBody::Delete { mailbox } => self.delete(tag, &mailbox, context),
+            CommandBody::List { reference, pattern } => {
+                self.list(tag, (&reference, &pattern, Listing::All), context)
+            }
+            CommandBody::Lsub { reference, pattern } => {
+                self.list(tag, (&reference, &pattern, Listing::Subscribed), context)
+            }
+            CommandBody::Status { mailbox, items } => self.status(tag, (&mailbox, &items), context),
+            CommandBody::Select(mailbox) => self.select(tag, (&mailbox, false), context),
+            CommandBody::Examine(mailbox) => self.select(tag, (&mailbox, true), context),
+            CommandBody::Create(mailbox) => self.create(tag, &mailbox, context),
+            CommandBody::Delete(mailbox) => self.delete(tag, &mailbox, context),
             CommandBody::Rename { from, to } => self.rename(tag, (&from, &to), context),
-            CommandBody::Subscribe { mailbox } => self.subscribe(tag, (&mailbox, true), context),
-            CommandBody::Unsubscribe { mailbox } => self.subscribe(tag, (&mailbox, false), context),
+            CommandBody::Subscribe(mailbox) => self.subscribe(tag, (&mailbox, true), context),
+            CommandBody::Unsubscribe(mailbox) => self.subscribe(tag, (&mailbox, false), context),
             CommandBody::Namespace => Ok(Self::namespace(tag)),
-            CommandBody::Enable { .. } => Ok(vec![
-                // Nothing that needs enabling is offered.
-                data(Data::Enabled {
-                    capabilities: Vec::new(),
-                }),
-                ok(tag, "enable"),
-            ]),
+            // Nothing that needs enabling is offered.
+            CommandBody::Enable => Ok(vec![response::enabled(), ok(tag, "enable")]),
             CommandBody::Append {
                 mailbox,
                 flags,
@@ -110,8 +85,8 @@ impl Session {
 
     fn selected_command(
         &mut self,
-        tag: &Tag<'static>,
-        body: CommandBody<'static>,
+        tag: &Tag,
+        body: CommandBody,
         context: &mut Context<'_>,
     ) -> Outcome {
         if !matches!(self.state, State::Selected(..)) {
@@ -126,67 +101,50 @@ impl Session {
             CommandBody::Close => self.leave(tag, true, context),
             CommandBody::Unselect => self.leave(tag, false, context),
             CommandBody::Expunge => self.expunge(tag, None, context),
-            CommandBody::ExpungeUid { sequence_set } => {
-                self.expunge(tag, Some(&sequence_set), context)
-            }
+            CommandBody::UidExpunge(set) => self.expunge(tag, Some(&set), context),
             CommandBody::Store {
-                sequence_set,
+                set,
                 kind,
-                response,
+                silent,
                 flags,
                 uid,
             } => {
                 let change = Change {
-                    set: sequence_set,
+                    set,
                     kind,
-                    response,
+                    silent,
                     flags,
                     by_uid: uid,
                 };
                 self.store_flags(tag, change, context)
             }
-            CommandBody::Copy {
-                sequence_set,
-                mailbox,
-                uid,
-            } => self.transfer(
-                tag,
-                (&sequence_set, uid, Transfer::Copy),
-                (&mailbox, context),
-            ),
-            CommandBody::Move {
-                sequence_set,
-                mailbox,
-                uid,
-            } => self.transfer(
-                tag,
-                (&sequence_set, uid, Transfer::Move),
-                (&mailbox, context),
-            ),
+            CommandBody::Copy { set, mailbox, uid } => {
+                self.transfer(tag, (&set, uid, Transfer::Copy), (&mailbox, context))
+            }
+            CommandBody::Move { set, mailbox, uid } => {
+                self.transfer(tag, (&set, uid, Transfer::Move), (&mailbox, context))
+            }
             _ => Ok(vec![bad(tag, "command not supported")]),
         }
     }
 
     fn append(
         &mut self,
-        tag: &Tag<'static>,
-        (target, appended): (&Mailbox<'_>, Appended),
+        tag: &Tag,
+        (target, appended): (&[u8], Appended),
         context: &mut Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
         let folder = match find(context, account.id, target) {
             Ok(folder) => folder,
             Err(StoreError::NotFound) => {
-                return Ok(vec![no_with(tag, Code::TryCreate, "no such mailbox")]);
+                return Ok(vec![no_with(tag, "TRYCREATE", "no such mailbox")]);
             }
             Err(error) => return Err(error),
         };
-        let bytes: &[u8] = match &appended.message {
-            LiteralOrLiteral8::Literal(literal) => literal.as_ref(),
-            LiteralOrLiteral8::Literal8(_) => return Ok(vec![bad(tag, "BINARY is not supported")]),
-        };
+        let bytes: &[u8] = &appended.message;
         if bytes.len() > LARGEST_MESSAGE {
-            return Ok(vec![no_with(tag, Code::TooBig, "message too large")]);
+            return Ok(vec![no_with(tag, "TOOBIG", "message too large")]);
         }
         if bytes.is_empty() {
             return Ok(vec![no(tag, "empty message")]);
@@ -196,9 +154,7 @@ impl Session {
         };
         let message = NewMessage {
             bytes,
-            internal_date: appended
-                .date
-                .map_or(context.now, |date| date.as_ref().timestamp()),
+            internal_date: appended.date.unwrap_or(context.now),
             flags: marks.flags,
         };
         let uid = context.store.deliver(folder.id, message)?;
@@ -209,19 +165,13 @@ impl Session {
                 .set_keywords(folder.id, uid, &marks.keywords)?;
         }
         let mut responses = self.changes(context.store)?;
-        responses.push(
-            match (NonZeroU32::new(folder.uidvalidity), NonZeroU32::new(uid.0)) {
-                (Some(uid_validity), Some(uid)) => {
-                    ok_with(tag, Code::AppendUid { uid_validity, uid }, "appended")
-                }
-                _ => ok(tag, "appended"),
-            },
-        );
+        let appended = format!("APPENDUID {} {}", folder.uidvalidity, uid.0);
+        responses.push(ok_with(tag, &appended, "appended"));
         Ok(responses)
     }
 
     /// `CLOSE` (which expunges silently) and `UNSELECT` (which does not).
-    fn leave(&mut self, tag: &Tag<'static>, expunge: bool, context: &mut Context<'_>) -> Outcome {
+    fn leave(&mut self, tag: &Tag, expunge: bool, context: &mut Context<'_>) -> Outcome {
         let account = self.account(tag)?;
         if let State::Selected(_, view) = &self.state
             && expunge
@@ -235,7 +185,7 @@ impl Session {
 
     fn expunge(
         &mut self,
-        tag: &Tag<'static>,
+        tag: &Tag,
         only: Option<&SequenceSet>,
         context: &mut Context<'_>,
     ) -> Outcome {
@@ -260,12 +210,7 @@ impl Session {
         Ok(responses)
     }
 
-    fn store_flags(
-        &mut self,
-        tag: &Tag<'static>,
-        change: Change,
-        context: &mut Context<'_>,
-    ) -> Outcome {
+    fn store_flags(&mut self, tag: &Tag, change: Change, context: &mut Context<'_>) -> Outcome {
         let State::Selected(_, view) = &mut self.state else {
             return Self::not_selected(tag);
         };
@@ -281,9 +226,9 @@ impl Session {
                 continue;
             };
             let new = match change.kind {
-                StoreType::Replace => Some(given.clone()),
-                StoreType::Add => old.with(&given),
-                StoreType::Remove => Some(old.without(&given)),
+                StoreKind::Replace => Some(given.clone()),
+                StoreKind::Add => old.with(&given),
+                StoreKind::Remove => Some(old.without(&given)),
             };
             let Some(new) = new else {
                 return Ok(vec![no(tag, "too many keywords")]);
@@ -294,8 +239,8 @@ impl Session {
             self.changed = true;
             view.set_marks(picked, new.clone());
             responses.extend(view.announce(&new.keywords));
-            if matches!(change.response, StoreResponse::Answer) {
-                responses.extend(flags_response(picked.sequence, picked.uid, &new));
+            if !change.silent {
+                responses.push(flags_response(picked.sequence, picked.uid, &new));
             }
         }
         responses.push(ok(tag, "stored"));
@@ -304,15 +249,15 @@ impl Session {
 
     fn transfer(
         &mut self,
-        tag: &Tag<'static>,
+        tag: &Tag,
         (set, by_uid, transfer): (&SequenceSet, bool, Transfer),
-        (target, context): (&Mailbox<'_>, &mut Context<'_>),
+        (target, context): (&[u8], &mut Context<'_>),
     ) -> Outcome {
         let account = self.account(tag)?;
         let destination = match find(context, account.id, target) {
             Ok(folder) => folder,
             Err(StoreError::NotFound) => {
-                return Ok(vec![no_with(tag, Code::TryCreate, "no such mailbox")]);
+                return Ok(vec![no_with(tag, "TRYCREATE", "no such mailbox")]);
             }
             Err(error) => return Err(error),
         };
@@ -349,31 +294,26 @@ impl Session {
             Ok(new) => new,
             // Someone else removed one of them; nothing was done.
             Err(StoreError::NotFound) => {
-                return Ok(vec![no_with(tag, code("EXPUNGEISSUED"), "try again")]);
+                return Ok(vec![no_with(tag, "EXPUNGEISSUED", "try again")]);
             }
             Err(error) => return Err(error),
         };
         self.changed = true;
-        let copied = NonZeroU32::new(destination.uidvalidity)
-            .zip(uid_set(&uids))
-            .zip(uid_set(&new))
-            .map(|((uid_validity, source), destination)| Code::CopyUid {
-                uid_validity,
-                source,
-                destination,
-            });
+        let copied = format!(
+            "COPYUID {} {} {}",
+            destination.uidvalidity,
+            uid_set(&uids),
+            uid_set(&new)
+        );
         let mut responses = Vec::new();
         match transfer {
             Transfer::Copy => {
                 responses.extend(view.refresh(context.store, true)?);
-                responses.push(match copied {
-                    Some(code) => ok_with(tag, code, "copied"),
-                    None => ok(tag, "copied"),
-                });
+                responses.push(ok_with(tag, &copied, "copied"));
             }
             Transfer::Move => {
                 // RFC 6851 4.3: the new UIDs come before the expunges.
-                responses.extend(copied.map(|code| note(code, "moving")));
+                responses.push(note(&copied, "moving"));
                 responses.extend(view.refresh(context.store, true)?);
                 responses.push(ok(tag, "moved"));
             }
@@ -406,19 +346,16 @@ impl Session {
     /// `SEARCH`, done a piece at a time.
     pub(crate) fn search(
         &mut self,
-        tag: &Tag<'static>,
-        (charset, keys, by_uid): (Option<Charset<'static>>, Vec<SearchKey<'static>>, bool),
+        tag: &Tag,
+        (charset, keys, by_uid): (Option<Bytes>, Vec<SearchKey>, bool),
         context: &mut Context<'_>,
     ) -> Action {
         let refused = |response| Action::Respond(vec![response]);
-        if let Some(charset) = &charset {
-            let name = format!("{charset:?}").to_ascii_uppercase();
-            if !name.contains("UTF-8") && !name.contains("US-ASCII") {
-                let bad_charset = Code::BadCharset {
-                    allowed: Vec::new(),
-                };
-                return refused(no_with(tag, bad_charset, "use UTF-8 or US-ASCII"));
-            }
+        let readable = |name: &Bytes| {
+            name.eq_ignore_ascii_case(b"UTF-8") || name.eq_ignore_ascii_case(b"US-ASCII")
+        };
+        if charset.as_ref().is_some_and(|name| !readable(name)) {
+            return refused(no_with(tag, "BADCHARSET", "use UTF-8 or US-ASCII"));
         }
         if keys.iter().map(search::count).sum::<usize>() > MOST_KEYS {
             return refused(bad(tag, "too many search keys"));

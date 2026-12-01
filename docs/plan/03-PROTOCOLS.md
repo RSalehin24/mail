@@ -91,6 +91,7 @@ Responses: untagged `EXISTS`, `RECENT`, `EXPUNGE`, `FETCH` (flag changes), `FLAG
 - **IDLE:** a change broadcast per account in-process; clients get `EXISTS` and `EXPUNGE` within 1 s; the server sends a keepalive `* OK Still here` every 29 min and drops idle connections after 30 min of silence outside IDLE and 60 min inside.
 - **APPEND:** literals via `LITERAL+`, size limit as in section 8, fsync before the tagged `OK`; `\Seen` handling and internal date honoured (clients store Sent items with APPEND).
 - **EXPUNGE and MOVE:** atomic in the index (one transaction), file removal after commit; a crash leaves a file without an index row, which the startup scan removes.
+- **Command syntax (our own parser, D-167):** strict. A command is one command ending in CR LF (a bare LF is refused); literals cannot hold NUL; search keys nest at most 9 deep; `AUTHENTICATE` data is canonical base64. Commands of extensions not offered (`STARTTLS`, `COMPRESS`, `QUOTA`, `SORT`, `THREAD`, `BINARY` items and `~{n}`) are answered `BAD command not understood`. A `{n}` literal is asked for with `+ ready`; an `APPEND` over the size limit that waits is answered `BAD message too large`. Replies write names in canonical form (atom where possible) whatever form the client used.
 
 ### 5.4 Cut or deferred, with the trigger to add
 | Feature | Trigger |

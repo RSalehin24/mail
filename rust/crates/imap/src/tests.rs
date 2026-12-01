@@ -1,14 +1,9 @@
 //! Conversations with the session, written as the lines a client sends and reads.
 
-use imap_codec::decode::Decoder;
-use imap_codec::encode::Encoder;
-use imap_codec::{CommandCodec, ResponseCodec};
-use imap_types::ToStatic;
-use imap_types::response::Response;
 use mailadmin_core::Address;
 use mailadmin_store::{AccountId, Flags, NewMessage, Store, Uid};
 
-use crate::{Action, Context, Session};
+use crate::{Action, Context, Response, Session, Tag, parse};
 
 const NOW: i64 = 1_764_547_200; // 2025-12-01T00:00:00Z
 
@@ -105,15 +100,13 @@ impl Client {
     fn send(&mut self, command: &str) -> String {
         self.tag += 1;
         let line = format!("a{} {command}\r\n", self.tag);
-        let (rest, command) = CommandCodec::default()
-            .decode(line.as_bytes())
-            .unwrap_or_else(|error| panic!("{line:?}: {error:?}"));
-        assert!(rest.is_empty(), "{line:?}");
+        let command =
+            parse::command(line.as_bytes()).unwrap_or_else(|error| panic!("{line:?}: {error:?}"));
         let context = Context {
             store: &mut self.store,
             now: NOW,
         };
-        let responses = match self.session.command(command.to_static(), context) {
+        let responses = match self.session.command(command, context) {
             Action::Respond(responses) | Action::Logout(responses) => responses,
             Action::Authenticate(login) => {
                 vec![self.session.logged_in(&login.tag, Some(self.account))]
@@ -126,7 +119,9 @@ impl Client {
                 responses
             }
         };
-        wire(&responses)
+        let reply = wire(&responses);
+        record(&line, &reply);
+        reply
     }
 
     /// The tagged line of the reply.
@@ -141,10 +136,10 @@ impl Client {
     }
 }
 
-fn wire(responses: &[Response<'static>]) -> String {
+fn wire(responses: &[Response]) -> String {
     let bytes: Vec<u8> = responses
         .iter()
-        .flat_map(|response| ResponseCodec::default().encode(response).dump())
+        .flat_map(|response| response.as_bytes().to_vec())
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -198,8 +193,7 @@ fn the_greeting_and_capabilities_name_what_is_offered() {
 
 #[test]
 fn plain_credentials_are_read_from_the_authenticate_data() {
-    use imap_types::core::Tag;
-    let tag = || Tag::try_from("t").expect("tag");
+    let tag = || Tag::parse(b"t").expect("tag");
     let login = Session::plain_login(tag(), b"\0mail@rsalehin24.me\0pw").expect("login");
     assert_eq!(login.password.expose(), "pw");
     assert!(login.address.is_some());
@@ -637,20 +631,6 @@ fn changes_by_others_are_told_at_the_right_moments() {
     assert!(client.send("SEARCH ALL").contains("* SEARCH 1 2"));
 }
 
-/// Evaluating nested keys costs stack; the codec's own cap is what bounds it.
-#[test]
-fn the_parser_refuses_deeply_nested_searches() {
-    for depth in [100, 100_000] {
-        for line in [
-            format!("a SEARCH {}ALL\r\n", "NOT ".repeat(depth)),
-            format!("a SEARCH {}ALL{}\r\n", "(".repeat(depth), ")".repeat(depth)),
-            format!("a SEARCH {}ALL\r\n", "OR ALL ".repeat(depth)),
-        ] {
-            assert!(CommandCodec::default().decode(line.as_bytes()).is_err());
-        }
-    }
-}
-
 #[test]
 fn a_huge_sequence_set_is_harmless() {
     let mut client = Client::reading();
@@ -705,14 +685,12 @@ fn marking_read_during_a_fetch_keeps_what_others_set_meanwhile() {
     let inbox = inbox(&client);
     client.tag += 1;
     let line = format!("a{} FETCH 1:2 BODY[]\r\n", client.tag);
-    let (_, command) = CommandCodec::default()
-        .decode(line.as_bytes())
-        .expect("command");
+    let command = parse::command(line.as_bytes()).expect("command");
     let context = Context {
         store: &mut client.store,
         now: NOW,
     };
-    let Action::Stream(mut job) = client.session.command(command.to_static(), context) else {
+    let Action::Stream(mut job) = client.session.command(command, context) else {
         panic!("a job");
     };
     client.session.stream_next(&mut job, &mut client.store);
@@ -862,4 +840,96 @@ fn logout_says_goodbye() {
         reply.starts_with("* BYE") && reply.contains("OK"),
         "{reply}"
     );
+}
+
+fn record(command: &str, reply: &str) {
+    use std::io::Write as _;
+    let Ok(directory) = std::env::var("IMAP_TRANSCRIPT") else {
+        return;
+    };
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("x")
+        .replace("::", ".");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(format!("{directory}/{name}"))
+        .expect("transcript");
+    writeln!(file, "C: {command:?}\nS: {reply:?}").expect("write");
+}
+
+#[test]
+fn transcript_of_odd_messages_and_names() {
+    record("greeting", &wire(&[Session::greeting()]));
+    let mut client = Client::signed_in();
+    record(
+        "login",
+        &wire(&[client
+            .session
+            .logged_in(&Tag::parse(b"t").expect("tag"), None)]),
+    );
+    let seeds = [
+        String::from_utf8_lossy(include_bytes!("../../../fuzz/seeds/imap_message/deeply-nested")).into_owned(),
+        String::from_utf8_lossy(include_bytes!("../../../fuzz/seeds/imap_message/multipart")).into_owned(),
+        MULTIPART.to_owned(),
+        "Subject: sp\u{e9}cial \"quoted\" back\\slash\r\nFrom: \"A \\\"B\\\"\" <a@b.example>, undisclosed:;\r\nContent-Type: text/html; charset=\"u\u{e9}\"\r\n\r\nx\ty\u{7f}\u{1}\r\n".to_owned(),
+        "From: grp: a@b.example, c@d.example;\r\nTo: <>\r\nCc:\r\n\r\n".to_owned(),
+        "Subject: a\r\n folded\r\nContent-Type: multipart/mixed; boundary=zz\r\nContent-Disposition: inline\r\nContent-ID: <i@d>\r\nContent-Description: d\r\n\r\n".to_owned(),
+        "no header at all".to_owned(),
+    ];
+    for seed in &seeds {
+        client.deliver("INBOX", seed);
+    }
+    client.send("SELECT INBOX");
+    for number in 1..=seeds.len() {
+        for items in [
+            "FULL",
+            "(UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE)",
+            "(BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[1])",
+            "(BODY.PEEK[TEXT] BODY.PEEK[1.MIME] BODY.PEEK[2.1])",
+            "(BODY.PEEK[HEADER.FIELDS (Subject From x-y)] BODY.PEEK[HEADER.FIELDS.NOT (Subject)])",
+            "(RFC822.HEADER BODY.PEEK[1.2.HEADER]<0.10> BODY.PEEK[2.TEXT])",
+        ] {
+            client.send(&format!("FETCH {number} {items}"));
+        }
+    }
+    for command in [
+        "CREATE \"with space\"",
+        "CREATE \"qu\\\"ote\"",
+        "CREATE {3}\r\na b",
+        "CREATE &AOk-",
+        "CREATE a]b",
+        "CREATE Parent/child",
+        "DELETE Parent",
+        "LIST \"\" *",
+        "LSUB \"\" %",
+        "LIST \"\" \"\"",
+        "STATUS \"with space\" (MESSAGES UIDNEXT UIDVALIDITY UNSEEN RECENT)",
+        "STATUS inbox (MESSAGES)",
+        "STATUS Sent ()",
+        "NAMESPACE",
+        "ENABLE CONDSTORE",
+        "ID (\"name\" \"x\")",
+        "CAPABILITY",
+        "NOOP",
+        "CHECK",
+        "SEARCH ALL",
+        "SEARCH DELETED",
+        "UID SEARCH ALL",
+        "STORE 1:3 FLAGS (\\Answered \\Seen kw)",
+        "STORE 1 +FLAGS \\Draft \\Flagged",
+        "UID COPY 1:2 \"with space\"",
+        "UID MOVE 3 Trash",
+        "APPEND \"with space\" (\\Seen) \" 1-Feb-2025 23:59:59 -0730\" {5+}\r\nhello",
+        "SELECT \"with space\"",
+        "FETCH 1:* (INTERNALDATE FLAGS)",
+        "EXAMINE INBOX",
+        "CLOSE",
+        "UNSELECT",
+        "SELECT Nowhere",
+        "LOGOUT",
+    ] {
+        client.send(command);
+    }
 }

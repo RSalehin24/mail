@@ -2,33 +2,25 @@
 //! `CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE` and `NAMESPACE`.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
 
-use imap_types::core::{Atom, QuotedChar, Tag};
-use imap_types::extensions::namespace::Namespace;
-use imap_types::flag::{FlagNameAttribute, FlagPerm};
-use imap_types::mailbox::{ListMailbox, Mailbox};
-use imap_types::response::{Code, Data, Response};
-use imap_types::status::{StatusDataItem, StatusDataItemName};
 use mailadmin_store::{AccountId, Flags, Folder, StoreError};
 
-use crate::names::{DELIMITER, mailbox, matches, name_of, pattern};
-use crate::respond::{data, no, no_with, note, ok, ok_with};
-use crate::session::{Account, Context, Outcome, Session, State, code};
+use crate::command::{StatusItem, Tag};
+use crate::flags::is_keyword;
+use crate::names::{DELIMITER, matches, name_of, pattern};
+use crate::respond::{no, no_with, note, ok, ok_with};
+use crate::response::{self, Response};
+use crate::session::{Account, Context, Outcome, Session, State};
 use crate::view::View;
 
 /// A client cannot make more folders than this.
 const MOST_FOLDERS: usize = 500;
 
-fn delimiter() -> Option<QuotedChar> {
-    QuotedChar::try_from(DELIMITER).ok()
-}
-
 /// A folder of the account by the name the client gave.
 pub(crate) fn find(
     context: &Context<'_>,
     account: AccountId,
-    target: &Mailbox<'_>,
+    target: &[u8],
 ) -> Result<Folder, StoreError> {
     let name = name_of(target).ok_or(StoreError::NotFound)?;
     context
@@ -61,29 +53,28 @@ fn hierarchy(folders: Vec<Folder>) -> BTreeMap<String, Entry> {
     entries
 }
 
-fn attributes(entry: &Entry) -> Vec<FlagNameAttribute<'static>> {
-    let extension = |name: &'static str| FlagNameAttribute::from(Atom::unvalidated(name));
-    let mut found = vec![extension(if entry.has_children {
-        "HasChildren"
+fn attributes(entry: &Entry) -> Vec<String> {
+    let mut found = vec![if entry.has_children {
+        "\\HasChildren".to_owned()
     } else {
-        "HasNoChildren"
-    })];
+        "\\HasNoChildren".to_owned()
+    }];
     match &entry.folder {
-        None => found.push(FlagNameAttribute::Noselect),
+        None => found.push("\\Noselect".to_owned()),
         Some(folder) => {
-            // Stored as `\Sent` and so on; the backslash is added again on the wire.
+            // Stored as `\Sent` and so on; only a well-formed name is written.
             let special = folder
                 .special_use
                 .as_deref()
-                .map(|name| name.trim_start_matches('\\').to_owned());
-            if let Some(atom) = special.and_then(|name| Atom::try_from(name).ok()) {
-                found.push(FlagNameAttribute::from(atom));
-            }
+                .map(|name| name.trim_start_matches('\\'))
+                .filter(|name| is_keyword(name));
+            found.extend(special.map(|name| format!("\\{name}")));
         }
     }
     found
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Listing {
     All,
     Subscribed,
@@ -92,42 +83,32 @@ pub(crate) enum Listing {
 impl Session {
     pub(crate) fn list(
         &mut self,
-        tag: &Tag<'static>,
-        (reference, wildcard, listing): (&Mailbox<'_>, &ListMailbox<'_>, Listing),
+        tag: &Tag,
+        (reference, wildcard, listing): (&[u8], &[u8], Listing),
         context: &Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
-        let respond = |items, name: Mailbox<'static>| {
-            data(match listing {
-                Listing::All => Data::List {
-                    items,
-                    delimiter: delimiter(),
-                    mailbox: name,
-                },
-                Listing::Subscribed => Data::Lsub {
-                    items,
-                    delimiter: delimiter(),
-                    mailbox: name,
-                },
-            })
+        let command = match listing {
+            Listing::All => "LIST",
+            Listing::Subscribed => "LSUB",
         };
         let mut responses = Vec::new();
         let wanted = pattern(reference, wildcard).ok_or(StoreError::InvalidFolderName)?;
         if wanted.is_empty() {
             // RFC 3501 6.3.8: an empty pattern asks for the delimiter.
-            if let Some(root) = mailbox("") {
-                responses.push(respond(vec![FlagNameAttribute::Noselect], root));
-            }
+            let root = ["\\Noselect".to_owned()];
+            responses.push(response::listing(command, &root, b""));
         } else {
             let mut folders = context.store.folders(account.id)?;
             if matches!(listing, Listing::Subscribed) {
                 folders.retain(|folder| folder.subscribed);
             }
-            for (name, entry) in hierarchy(folders) {
-                if let Some(wire) = matches(&wanted, &name).then(|| mailbox(&name)).flatten() {
-                    responses.push(respond(attributes(&entry), wire));
-                }
-            }
+            let found = hierarchy(folders)
+                .into_iter()
+                .filter(|(name, _)| matches(&wanted, name));
+            responses.extend(found.map(|(name, entry)| {
+                response::listing(command, &attributes(&entry), name.as_bytes())
+            }));
         }
         responses.push(ok(tag, "listed"));
         Ok(responses)
@@ -135,41 +116,37 @@ impl Session {
 
     pub(crate) fn status(
         &mut self,
-        tag: &Tag<'static>,
-        (target, wanted): (Mailbox<'static>, &[StatusDataItemName]),
+        tag: &Tag,
+        (target, wanted): (&[u8], &[StatusItem]),
         context: &Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
-        let folder = find(context, account.id, &target)?;
+        let folder = find(context, account.id, target)?;
         let messages = context.store.messages(folder.id)?;
         let count = |size: usize| u32::try_from(size).unwrap_or(u32::MAX);
-        let items: Vec<StatusDataItem> = wanted
+        let items: Vec<(&str, u32)> = wanted
             .iter()
-            .filter_map(|name| {
-                Some(match name {
-                    StatusDataItemName::Messages => StatusDataItem::Messages(count(messages.len())),
-                    StatusDataItemName::Recent => StatusDataItem::Recent(0),
-                    StatusDataItemName::UidNext => {
-                        StatusDataItem::UidNext(NonZeroU32::new(folder.uidnext)?)
-                    }
-                    StatusDataItemName::UidValidity => {
-                        StatusDataItem::UidValidity(NonZeroU32::new(folder.uidvalidity)?)
-                    }
-                    StatusDataItemName::Unseen => StatusDataItem::Unseen(count(
-                        messages
-                            .iter()
-                            .filter(|message| !message.flags.contains(Flags::SEEN))
-                            .count(),
-                    )),
-                    _ => return None,
+            .filter_map(|item| {
+                Some(match item {
+                    StatusItem::Messages => ("MESSAGES", count(messages.len())),
+                    StatusItem::Recent => ("RECENT", 0),
+                    StatusItem::UidNext => ("UIDNEXT", folder.uidnext),
+                    StatusItem::UidValidity => ("UIDVALIDITY", folder.uidvalidity),
+                    StatusItem::Unseen => (
+                        "UNSEEN",
+                        count(
+                            messages
+                                .iter()
+                                .filter(|message| !message.flags.contains(Flags::SEEN))
+                                .count(),
+                        ),
+                    ),
+                    StatusItem::Deleted => return None,
                 })
             })
             .collect();
         Ok(vec![
-            data(Data::Status {
-                mailbox: target,
-                items: items.into(),
-            }),
+            response::mailbox_status(target, &items),
             ok(tag, "status"),
         ])
     }
@@ -177,8 +154,8 @@ impl Session {
     /// `SELECT`, or `EXAMINE` when `read_only`. A failure leaves no mailbox selected.
     pub(crate) fn select(
         &mut self,
-        tag: &Tag<'static>,
-        (target, read_only): (&Mailbox<'_>, bool),
+        tag: &Tag,
+        (target, read_only): (&[u8], bool),
         context: &Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
@@ -187,11 +164,7 @@ impl Session {
         let mut view = View::open(context.store, folder.id, folder.uidvalidity)?;
         view.read_only = read_only;
         let mut responses = selection(&view, &folder);
-        let access = if read_only {
-            Code::ReadOnly
-        } else {
-            Code::ReadWrite
-        };
+        let access = if read_only { "READ-ONLY" } else { "READ-WRITE" };
         responses.push(ok_with(tag, access, "selected"));
         self.state = State::Selected(account, view);
         Ok(responses)
@@ -199,8 +172,8 @@ impl Session {
 
     pub(crate) fn create(
         &mut self,
-        tag: &Tag<'static>,
-        target: &Mailbox<'_>,
+        tag: &Tag,
+        target: &[u8],
         context: &mut Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
@@ -219,7 +192,7 @@ impl Session {
             .chain(std::iter::once(name))
             .collect();
         if existing.len() + levels.len() > MOST_FOLDERS {
-            return Ok(vec![no_with(tag, code("LIMIT"), "too many mailboxes")]);
+            return Ok(vec![no_with(tag, "LIMIT", "too many mailboxes")]);
         }
         for level in levels {
             context
@@ -231,8 +204,8 @@ impl Session {
 
     pub(crate) fn delete(
         &mut self,
-        tag: &Tag<'static>,
-        target: &Mailbox<'_>,
+        tag: &Tag,
+        target: &[u8],
         context: &mut Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
@@ -250,8 +223,8 @@ impl Session {
 
     pub(crate) fn rename(
         &mut self,
-        tag: &Tag<'static>,
-        (from, to): (&Mailbox<'_>, &Mailbox<'_>),
+        tag: &Tag,
+        (from, to): (&[u8], &[u8]),
         context: &mut Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
@@ -264,8 +237,8 @@ impl Session {
 
     pub(crate) fn subscribe(
         &mut self,
-        tag: &Tag<'static>,
-        (target, subscribed): (&Mailbox<'_>, bool),
+        tag: &Tag,
+        (target, subscribed): (&[u8], bool),
         context: &mut Context<'_>,
     ) -> Outcome {
         let account = self.account(tag)?;
@@ -275,19 +248,12 @@ impl Session {
     }
 
     /// The one namespace: the user's own, with no prefix.
-    pub(crate) fn namespace(tag: &Tag<'static>) -> Vec<Response<'static>> {
-        vec![
-            data(Data::Namespace {
-                personal: vec![Namespace::new(crate::strings::text(""), delimiter())],
-                other: Vec::new(),
-                shared: Vec::new(),
-            }),
-            ok(tag, "namespace"),
-        ]
+    pub(crate) fn namespace(tag: &Tag) -> Vec<Response> {
+        vec![response::namespace(), ok(tag, "namespace")]
     }
 
     /// The signed-in account. Callers have already refused unauthenticated connections.
-    pub(crate) fn account(&self, tag: &Tag<'static>) -> Result<Account, StoreError> {
+    pub(crate) fn account(&self, tag: &Tag) -> Result<Account, StoreError> {
         match &self.state {
             State::Authenticated(account) | State::Selected(account, _) => Ok(account.clone()),
             State::NotAuthenticated => {
@@ -297,37 +263,39 @@ impl Session {
         }
     }
 
-    pub(crate) fn not_selected(tag: &Tag<'static>) -> Outcome {
+    pub(crate) fn not_selected(tag: &Tag) -> Outcome {
         Ok(vec![no(tag, "select a mailbox first")])
     }
 }
 
 /// The untagged responses of a successful `SELECT`.
-fn selection(view: &View, folder: &Folder) -> Vec<Response<'static>> {
+fn selection(view: &View, folder: &Folder) -> Vec<Response> {
     let flags = view.flags();
-    let mut permanent: Vec<FlagPerm<'static>> = flags.iter().cloned().map(FlagPerm::Flag).collect();
-    permanent.push(FlagPerm::Asterisk);
+    let mut permanent = flags.clone();
+    permanent.push("\\*".to_owned());
     if view.read_only {
         permanent.clear();
     }
+    let permanent = format!("PERMANENTFLAGS ({})", permanent.join(" "));
     let mut responses = vec![
-        data(Data::Flags(flags)),
-        data(Data::Exists(view.count())),
-        data(Data::Recent(0)),
-        note(Code::PermanentFlags(permanent), "permanent flags"),
+        response::flags(&flags),
+        response::exists(view.count()),
+        response::recent(0),
+        note(&permanent, "permanent flags"),
     ];
     let unseen = view
         .numbered()
         .find(|(_, known)| !known.marks.flags.contains(Flags::SEEN))
         .map(|(picked, _)| picked.sequence);
     if let Some(unseen) = unseen {
-        responses.push(note(Code::Unseen(unseen), "first unread"));
+        responses.push(note(&format!("UNSEEN {unseen}"), "first unread"));
     }
-    if let Some(next) = NonZeroU32::new(folder.uidnext) {
-        responses.push(note(Code::UidNext(next), "next UID"));
+    if folder.uidnext > 0 {
+        responses.push(note(&format!("UIDNEXT {}", folder.uidnext), "next UID"));
     }
-    if let Some(validity) = NonZeroU32::new(view.uidvalidity) {
-        responses.push(note(Code::UidValidity(validity), "UID validity"));
+    if view.uidvalidity > 0 {
+        let validity = format!("UIDVALIDITY {}", view.uidvalidity);
+        responses.push(note(&validity, "UID validity"));
     }
     responses
 }

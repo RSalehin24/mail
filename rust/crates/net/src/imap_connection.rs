@@ -1,4 +1,4 @@
-//! One IMAP connection: framing by `imap-next`, commands run by the session off the async
+//! One IMAP connection: commands framed by the scanner, run by the session off the async
 //! workers, and the limits on how long and how much a client may take.
 
 use std::io;
@@ -7,17 +7,11 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use imap_next::imap_types::auth::{AuthMechanism, AuthenticateData};
-use imap_next::imap_types::command::Command;
-use imap_next::imap_types::core::{Tag, Text};
-use imap_next::imap_types::response::{
-    Bye, CommandContinuationRequest, Response, Status, StatusBody, StatusKind, Tagged,
-};
-use imap_next::server::{Error, Event, Options, ResponseHandle, Server};
-use imap_next::types::CommandAuthenticate;
-use imap_next::{Interrupt, Io, State};
+use mailadmin_core::{Secret, decode_base64};
+use mailadmin_imap::response::{Condition, bye, continuation, note, tagged};
 use mailadmin_imap::{
-    Action, Context, Expecting, Job, LARGEST_MESSAGE, Login, Scanned, Scanner, Session,
+    Action, Command, CommandBody, Context, Expecting, Job, LARGEST_MESSAGE, Login, Response,
+    Scanned, Scanner, Session, Tag, parse,
 };
 use mailadmin_store::Store;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -39,8 +33,6 @@ const MIB: u64 = 1024 * 1024;
 pub(crate) const BUDGET_MIB: u32 = 32;
 /// Smaller amounts are not counted.
 const UNCOUNTED: u64 = 256 * 1024;
-/// A command or reply above this leaves large buffers behind in the framing library.
-const LEAVES_BUFFERS: u64 = MIB;
 /// The slowest transfer allowed once a size is known.
 const SLOWEST_BYTES_PER_SECOND: u64 = 16 * 1024;
 /// RFC 2177: say something now and then so that nothing in between gives the connection up.
@@ -85,6 +77,9 @@ type Flow = io::Result<ControlFlow<()>>;
 const CONTINUE: Flow = Ok(ControlFlow::Continue(()));
 const STOP: Flow = Ok(ControlFlow::Break(()));
 
+/// A command that has ended, if one has.
+type Received = Option<Vec<u8>>;
+
 /// A large command being received: its share of the budget and the time it has left.
 struct Upload {
     _share: OwnedSemaphorePermit,
@@ -94,27 +89,21 @@ struct Upload {
 /// What has been read and not yet understood.
 struct Inbound {
     scanner: Scanner,
-    /// Read from the socket and not yet given to the framing.
+    /// Read from the socket and not yet given to the scanner.
     held: Vec<u8>,
     upload: Option<Upload>,
-    /// Size of the last complete command.
-    command_size: u64,
 }
 
 pub(crate) struct Connection<S> {
     stream: S,
-    server: Server,
     session: Session,
     shared: Arc<Shared>,
     peer: IpAddr,
     stopping: watch::Receiver<bool>,
     signed_in: Option<SignedIn>,
     /// The tag of an `AUTHENTICATE` waiting for its data.
-    authenticating: Option<Tag<'static>>,
-    idling: bool,
+    authenticating: Option<Tag>,
     inbound: Inbound,
-    /// Bytes sent for the current command.
-    sent: u64,
     connected: Instant,
     errors: usize,
 }
@@ -135,53 +124,10 @@ fn transfer_time(bytes: u64) -> Duration {
     Duration::from_secs(bytes / SLOWEST_BYTES_PER_SECOND)
 }
 
-/// A tagged status with a fixed text.
-fn status(tag: Tag<'static>, kind: StatusKind, text: &'static str) -> Status<'static> {
-    Status::Tagged(Tagged {
-        tag,
-        body: StatusBody {
-            kind,
-            code: None,
-            text: Text::unvalidated(text),
-        },
-    })
-}
-
 /// The tag a rejected command began with, if it began with one.
-fn tag_of(command: &[u8]) -> Option<Tag<'static>> {
+fn tag_of(command: &[u8]) -> Option<Tag> {
     let end = command.iter().position(|&byte| byte == b' ')?;
-    let word = std::str::from_utf8(command.get(..end)?).ok()?;
-    Tag::try_from(word.to_owned()).ok()
-}
-
-fn bye(text: &'static str) -> Response<'static> {
-    Response::Status(Status::Bye(Bye {
-        code: None,
-        text: Text::unvalidated(text),
-    }))
-}
-
-fn largest_literal() -> u32 {
-    u32::try_from(LARGEST_MESSAGE).unwrap_or(u32::MAX)
-}
-
-fn server() -> Server {
-    let mut options = Options::default();
-    options.max_literal_size = largest_literal();
-    options.max_command_size = largest_literal().saturating_add(128 * 1024);
-    Server::new(options, Session::greeting())
-}
-
-/// A framing with empty buffers for a connection already greeted.
-fn renewed_server() -> Server {
-    let mut renewed = server();
-    // Its greeting is produced and thrown away; after that it waits for input.
-    for _ in 0..4 {
-        if matches!(renewed.next(), Err(Interrupt::Io(Io::NeedMoreInput))) {
-            break;
-        }
-    }
-    renewed
+    Tag::parse(command.get(..end)?)
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
@@ -190,23 +136,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         shared: Arc<Shared>,
         (peer, stopping): (IpAddr, watch::Receiver<bool>),
     ) -> Self {
+        let largest = u64::try_from(LARGEST_MESSAGE).unwrap_or(u64::MAX);
         Self {
             stream,
-            server: server(),
             session: Session::new(),
             shared,
             peer,
             stopping,
             signed_in: None,
             authenticating: None,
-            idling: false,
             inbound: Inbound {
-                scanner: Scanner::new(u64::from(largest_literal())),
+                scanner: Scanner::new(largest),
                 held: Vec::new(),
                 upload: None,
-                command_size: 0,
             },
-            sent: 0,
             connected: Instant::now(),
             errors: 0,
         }
@@ -214,15 +157,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
 
     /// Serves the client until it leaves or must be sent away.
     pub(crate) async fn run(mut self) -> io::Result<()> {
+        self.send(vec![Session::greeting()]).await?;
         loop {
-            let flow = match self.server.next() {
-                Ok(event) => self.handle(event).await?,
-                Err(Interrupt::Io(Io::Output(bytes))) => {
-                    self.write(&bytes).await?;
-                    ControlFlow::Continue(())
-                }
-                Err(Interrupt::Io(Io::NeedMoreInput)) => self.receive().await?,
-                Err(Interrupt::Error(error)) => self.protocol_error(&error).await?,
+            let expecting = self.expecting();
+            let flow = match self.receive(expecting).await? {
+                ControlFlow::Break(()) => ControlFlow::Break(()),
+                ControlFlow::Continue(None) => ControlFlow::Continue(()),
+                ControlFlow::Continue(Some(command)) => self.take(command).await?,
             };
             if flow.is_break() {
                 break;
@@ -235,7 +176,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let step = self.shared.timeouts.write;
         let length = bytes.len() as u64;
-        self.sent = self.sent.saturating_add(length);
         let all = async {
             for piece in bytes.chunks(WRITE_PIECE) {
                 timeout(step, self.stream.write_all(piece)).await??;
@@ -257,7 +197,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
     }
 
     fn expecting(&self) -> Expecting {
-        if self.authenticating.is_some() || self.idling {
+        if self.authenticating.is_some() {
             Expecting::Reply
         } else if self.signed_in.is_some() {
             Expecting::Command
@@ -277,29 +217,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         }
     }
 
-    /// Gives the framing the next bytes, up to the end of one command, reading if needed.
-    async fn receive(&mut self) -> Flow {
+    /// Gives the scanner the next bytes, reading if needed; returns a command once one has
+    /// ended.
+    async fn receive(&mut self, expecting: Expecting) -> io::Result<ControlFlow<(), Received>> {
         if self.inbound.held.is_empty() && self.read().await?.is_break() {
-            return STOP;
+            return Ok(ControlFlow::Break(()));
         }
-        let expecting = self.expecting();
         let (used, scanned) = self.inbound.scanner.take(&self.inbound.held, expecting);
-        self.server
-            .enqueue_input(self.inbound.held.get(..used).unwrap_or_default());
         self.inbound.held.drain(..used);
-        match scanned {
-            Scanned::Refused => {
-                self.farewell("command too long").await?;
-                return STOP;
-            }
-            Scanned::Complete(size) => self.inbound.command_size = size,
-            Scanned::More => {}
-        }
         if self.signed_in.is_none() && self.inbound.scanner.pending() > BEFORE_SIGN_IN {
             self.farewell("command too long before signing in").await?;
-            return STOP;
+            return Ok(ControlFlow::Break(()));
         }
-        CONTINUE
+        Ok(match scanned {
+            Scanned::More => ControlFlow::Continue(None),
+            Scanned::Continue => {
+                self.send(vec![continuation("ready")]).await?;
+                ControlFlow::Continue(None)
+            }
+            Scanned::Complete(command) => ControlFlow::Continue(Some(command)),
+            Scanned::TooLarge(tag) => {
+                let refused = tagged(&tag, Condition::Bad, None, "message too large");
+                self.refuse(refused).await?.map_continue(|()| None)
+            }
+            Scanned::Refused => {
+                self.farewell("command too long").await?;
+                ControlFlow::Break(())
+            }
+        })
     }
 
     /// Reads once into `held`.
@@ -343,106 +288,51 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         CONTINUE
     }
 
-    async fn protocol_error(&mut self, error: &Error) -> Flow {
+    /// Answers input that could not be used; a client that keeps sending it is sent away.
+    async fn refuse(&mut self, answer: Response) -> Flow {
         self.errors += 1;
         self.inbound.upload = None;
-        if self.errors > MOST_ERRORS || matches!(error, Error::CommandTooLong { .. }) {
+        if self.errors > MOST_ERRORS {
             self.farewell("too many errors").await?;
             return STOP;
         }
-        // Data an AUTHENTICATE could not use ends that command.
-        if let Some(tag) = self.authenticating.take() {
-            let refused = status(tag, StatusKind::Bad, "authentication data not understood");
-            return self.finish_authentication(refused).await;
-        }
-        let discarded = match error {
-            Error::MalformedMessage { discarded_bytes }
-            | Error::ExpectedCrlfGotLf { discarded_bytes } => discarded_bytes.declassify(),
-            // A rejected literal has had its tagged answer from the framing already.
-            Error::LiteralTooLong { .. } | Error::CommandTooLong { .. } => return CONTINUE,
-        };
-        let body = StatusBody {
-            kind: StatusKind::Bad,
-            code: None,
-            text: Text::unvalidated("command not understood"),
-        };
-        // A client waits for the reply to its tag, so use it whenever it can be read.
-        let refusal = match tag_of(discarded) {
-            Some(tag) => Status::Tagged(Tagged { tag, body }),
-            None => Status::Untagged(body),
-        };
-        self.send(vec![Response::Status(refusal)]).await?;
-        // A refused command may have been large too.
-        self.forget_large_buffers();
+        self.send(vec![answer]).await?;
         CONTINUE
     }
 
-    async fn handle(&mut self, event: Event) -> Flow {
-        match event {
-            Event::CommandReceived { command } => {
-                self.sent = 0;
-                let flow = self.command(command).await?;
-                self.forget_large_buffers();
-                Ok(flow)
-            }
-            Event::CommandAuthenticateReceived {
-                command_authenticate,
-            } => self.authenticate(command_authenticate).await,
-            Event::AuthenticateDataReceived { authenticate_data } => {
-                self.authentication_data(authenticate_data).await
-            }
-            Event::IdleCommandReceived { tag } => self.idle(tag).await,
-            Event::GreetingSent { .. } | Event::ResponseSent { .. } | Event::IdleDoneReceived => {
-                CONTINUE
-            }
+    /// Acts on one complete command, or on the line an `AUTHENTICATE` is waiting for.
+    async fn take(&mut self, line: Vec<u8>) -> Flow {
+        if let Some(tag) = self.authenticating.take() {
+            return self.authentication_data(tag, &line).await;
         }
-    }
-
-    /// The framing keeps the capacity of its largest message; after a large one it is
-    /// replaced. It holds nothing else, because it is fed one command at a time.
-    fn forget_large_buffers(&mut self) {
+        let Ok(Command { tag, body }) = parse::command(&line) else {
+            // A client waits for the reply to its tag, so use it whenever it can be read.
+            let text = "command not understood";
+            let refusal = match tag_of(&line) {
+                Some(tag) => tagged(&tag, Condition::Bad, None, text),
+                None => note(Condition::Bad, None, text),
+            };
+            return self.refuse(refusal).await;
+        };
+        // The bytes are not needed while the command runs.
+        drop(line);
+        let flow = match body {
+            CommandBody::Authenticate { plain, initial } => {
+                self.authenticate(tag, (plain, initial)).await
+            }
+            CommandBody::Idle => self.idle(tag).await,
+            body => self.command(Command { tag, body }).await,
+        };
         self.inbound.upload = None;
-        if self.inbound.command_size.max(self.sent) > LEAVES_BUFFERS {
-            self.server = renewed_server();
-            self.inbound.command_size = 0;
-        }
+        flow
     }
 
-    fn enqueue(&mut self, response: Response<'static>) -> ResponseHandle {
-        match response {
-            Response::Data(data) => self.server.enqueue_data(data),
-            Response::Status(status) => self.server.enqueue_status(status),
-            Response::CommandContinuationRequest(request) => {
-                self.server.enqueue_continuation_request(request)
-            }
-        }
-    }
-
-    /// Sends the responses before anything more is produced, so replies never pile up.
-    async fn send(&mut self, responses: Vec<Response<'static>>) -> io::Result<()> {
-        let mut last = None;
+    async fn send(&mut self, responses: Vec<Response>) -> io::Result<()> {
+        // One at a time, so replies never pile up in a second buffer.
         for response in responses {
-            last = Some(self.enqueue(response));
+            self.write(response.as_bytes()).await?;
         }
-        match last {
-            Some(last) => self.flush(last).await,
-            None => Ok(()),
-        }
-    }
-
-    async fn flush(&mut self, last: ResponseHandle) -> io::Result<()> {
-        loop {
-            match self.server.next() {
-                Err(Interrupt::Io(Io::Output(bytes))) => self.write(&bytes).await?,
-                Ok(Event::ResponseSent { handle, .. }) if handle == last => return Ok(()),
-                Ok(Event::ResponseSent { .. } | Event::GreetingSent { .. }) => {}
-                Err(Interrupt::Io(Io::NeedMoreInput)) => return Ok(()),
-                // The framing holds one command at a time, so nothing else can arrive here.
-                Ok(_) | Err(Interrupt::Error(_)) => {
-                    return Err(io::Error::other("unexpected input while replying"));
-                }
-            }
-        }
+        Ok(())
     }
 
     async fn farewell(&mut self, text: &'static str) -> io::Result<()> {
@@ -474,7 +364,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         }
     }
 
-    async fn command(&mut self, command: Command<'static>) -> Flow {
+    async fn command(&mut self, command: Command) -> Flow {
         let action = match self.session.command_offline(command) {
             Ok(action) => action,
             Err(command) => {
@@ -534,10 +424,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         CONTINUE
     }
 
-    async fn sign_in(&mut self, login: Login) -> Response<'static> {
+    async fn sign_in(&mut self, login: Login) -> Response {
         let tag = login.tag.clone();
         if self.session.is_authenticated() {
-            return Response::Status(status(tag, StatusKind::Bad, "already logged in"));
+            return tagged(&tag, Condition::Bad, None, "already logged in");
         }
         let checked = self
             .shared
@@ -557,100 +447,72 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
                     Refusal::Busy => "too many connections for this account",
                     _ => "temporarily unavailable",
                 };
-                Response::Status(status(tag, StatusKind::No, text))
+                tagged(&tag, Condition::No, None, text)
             }
         }
     }
 
-    async fn authenticate(&mut self, command: CommandAuthenticate) -> Flow {
-        let CommandAuthenticate {
-            tag,
-            mechanism,
-            initial_response,
-        } = command;
-        if mechanism != AuthMechanism::Plain {
-            let refused = status(tag, StatusKind::No, "mechanism not supported");
-            return self.finish_authentication(refused).await;
+    async fn authenticate(
+        &mut self,
+        tag: Tag,
+        (plain, initial): (bool, Option<Secret<Vec<u8>>>),
+    ) -> Flow {
+        if !plain {
+            let refused = tagged(&tag, Condition::No, None, "mechanism not supported");
+            self.send(vec![refused]).await?;
+            return CONTINUE;
         }
-        self.authenticating = Some(tag);
-        match initial_response {
-            Some(data) => self.plain(data.declassify()).await,
+        match initial {
+            Some(data) => self.plain(tag, data.expose()).await,
             None => {
-                let request = CommandContinuationRequest::base64(Vec::new());
-                if self.server.authenticate_continue(request).is_err() {
-                    return STOP;
-                }
+                self.authenticating = Some(tag);
+                // An empty challenge.
+                self.send(vec![continuation("")]).await?;
                 CONTINUE
             }
         }
     }
 
-    async fn authentication_data(&mut self, data: AuthenticateData<'static>) -> Flow {
-        match data {
-            AuthenticateData::Continue(data) => self.plain(data.declassify()).await,
-            AuthenticateData::Cancel => {
-                let Some(tag) = self.authenticating.take() else {
-                    return STOP;
-                };
-                let cancelled = status(tag, StatusKind::Bad, "authentication cancelled");
-                self.finish_authentication(cancelled).await
-            }
+    /// The line after the challenge: base64 data, or `*` to give up (RFC 3501 6.2.2).
+    async fn authentication_data(&mut self, tag: Tag, line: &[u8]) -> Flow {
+        let text = line.strip_suffix(b"\r\n");
+        if text == Some(b"*") {
+            let cancelled = tagged(&tag, Condition::Bad, None, "authentication cancelled");
+            self.send(vec![cancelled]).await?;
+            return CONTINUE;
         }
+        let Some(data) = text.and_then(decode_base64).map(Secret::new) else {
+            let text = "authentication data not understood";
+            return self.refuse(tagged(&tag, Condition::Bad, None, text)).await;
+        };
+        self.plain(tag, data.expose()).await
     }
 
-    async fn plain(&mut self, data: &[u8]) -> Flow {
-        let Some(tag) = self.authenticating.take() else {
-            return STOP;
+    async fn plain(&mut self, tag: Tag, data: &[u8]) -> Flow {
+        let response = match Session::plain_login(tag.clone(), data) {
+            Some(login) => self.sign_in(login).await,
+            None => tagged(&tag, Condition::No, None, "authentication failed"),
         };
-        let Some(login) = Session::plain_login(tag.clone(), data) else {
-            let refused = status(tag, StatusKind::No, "authentication failed");
-            return self.finish_authentication(refused).await;
-        };
-        match self.sign_in(login).await {
-            Response::Status(status) => self.finish_authentication(status).await,
-            _ => STOP,
-        }
-    }
-
-    async fn finish_authentication(&mut self, status: Status<'static>) -> Flow {
-        match self.server.authenticate_finish(status) {
-            Ok(handle) => {
-                self.flush(handle).await?;
-                CONTINUE
-            }
-            Err(_) => STOP,
-        }
+        self.send(vec![response]).await?;
+        CONTINUE
     }
 
     /// `IDLE`: tell the client about changes as they happen, until it says `DONE`.
-    async fn idle(&mut self, tag: Tag<'static>) -> Flow {
+    async fn idle(&mut self, tag: Tag) -> Flow {
         if !self.session.may_idle() {
-            let refused = status(tag, StatusKind::Bad, "log in first");
-            return match self.server.idle_reject(refused) {
-                Ok(handle) => {
-                    self.flush(handle).await?;
-                    CONTINUE
-                }
-                Err(_) => STOP,
-            };
+            let refused = tagged(&tag, Condition::Bad, None, "log in first");
+            self.send(vec![refused]).await?;
+            return CONTINUE;
         }
         // Listen before looking, so a change between the two is not missed.
         let mut changed = self.shared.changes.listen();
-        let continuation = CommandContinuationRequest::basic(None, Text::unvalidated("idling"))
-            .map_err(|_| io::Error::other("continuation"))?;
-        let Ok(handle) = self.server.idle_accept(continuation) else {
-            return STOP;
-        };
-        self.flush(handle).await?;
-        self.idling = true;
+        self.send(vec![continuation("idling")]).await?;
         self.report_changes().await?;
-        let waited = self.wait_for_done(&mut changed).await?;
-        self.idling = false;
-        if waited.is_break() {
+        if self.wait_for_done(&mut changed).await?.is_break() {
             return STOP;
         }
-        let finished = status(tag, StatusKind::Ok, "idle done");
-        self.send(vec![Response::Status(finished)]).await?;
+        let finished = tagged(&tag, Condition::Ok, None, "idle done");
+        self.send(vec![finished]).await?;
         CONTINUE
     }
 
@@ -658,22 +520,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         let until = Instant::now() + self.shared.timeouts.idle;
         let mut still_here = interval_at(Instant::now() + STILL_HERE, STILL_HERE);
         loop {
-            match self.server.next() {
-                Ok(Event::IdleDoneReceived) => return CONTINUE,
-                Ok(_) => continue,
-                Err(Interrupt::Io(Io::Output(bytes))) => {
-                    self.write(&bytes).await?;
-                    continue;
-                }
-                Err(Interrupt::Io(Io::NeedMoreInput)) => {}
-                // Anything but DONE ends the connection: the framing cannot recover.
-                Err(Interrupt::Error(_)) => return STOP,
-            }
             if !self.inbound.held.is_empty() {
-                if self.receive().await?.is_break() {
-                    return STOP;
+                match self.receive(Expecting::Reply).await? {
+                    ControlFlow::Continue(None) => continue,
+                    ControlFlow::Continue(Some(line)) if line.eq_ignore_ascii_case(b"DONE\r\n") => {
+                        return CONTINUE;
+                    }
+                    // Anything but DONE ends the connection.
+                    ControlFlow::Continue(Some(_)) | ControlFlow::Break(()) => return STOP,
                 }
-                continue;
             }
             let mut buffer = vec![0_u8; READ_BUFFER];
             tokio::select! {
@@ -695,12 +550,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
                     self.report_changes().await?;
                 }
                 _ = still_here.tick() => {
-                    let note = StatusBody {
-                        kind: StatusKind::Ok,
-                        code: None,
-                        text: Text::unvalidated("still here"),
-                    };
-                    self.send(vec![Response::Status(Status::Untagged(note))]).await?;
+                    self.send(vec![note(Condition::Ok, None, "still here")]).await?;
                 }
                 () = stopped(&mut self.stopping) => {
                     self.farewell("server shutting down").await?;

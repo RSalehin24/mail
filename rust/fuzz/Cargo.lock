@@ -883,6 +883,7 @@ dependencies = [
  "imap-next",
  "libfuzzer-sys",
  "mail-auth",
+ "mailadmin-core",
  "mailadmin-imap",
  "mailadmin-smtp",
  "smtp-proto",
@@ -892,8 +893,6 @@ dependencies = [
 name = "mailadmin-imap"
 version = "0.0.1"
 dependencies = [
- "imap-codec",
- "imap-types",
  "mail-parser",
  "mailadmin-core",
  "mailadmin-store",

@@ -73,7 +73,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 ## 5. R3 IMAP (the hardest part)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 5.1 | IMAP tokenizer and command parser (literals, LITERAL+, sequence sets), RFC 3501 examples | done | 2.3 | 8 h 0 min | command syntax and literals from `imap-codec`/`imap-next` (D-160); sequence-set tests | |
+| 5.1 | IMAP tokenizer and command parser (literals, LITERAL+, sequence sets), RFC 3501 examples | done | 2.3 | 8 h 0 min | own parser, encoder and framing since D-167 (first built on `imap-codec`/`imap-next`, D-160); parser, scanner and sequence-set tests | |
 | 5.2 | Session state machine and responses; LOGIN, AUTHENTICATE PLAIN, CAPABILITY, NOOP, LOGOUT, ID | done | 5.1, 3.4 | 5 h 0 min | auth tests incl. throttle | |
 | 5.3 | LIST, LSUB, STATUS, SELECT, EXAMINE, CREATE, DELETE, RENAME, SUBSCRIBE, NAMESPACE | done | 5.2, 3.3 | 7 h 0 min | tests in `crates/imap`; imaptest | |
 | 5.4 | MIME structure: BODYSTRUCTURE, ENVELOPE, section addressing, partial fetch | done | 5.1 | 10 h 0 min | structure and section tests in `crates/imap` | |

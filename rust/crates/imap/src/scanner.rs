@@ -1,11 +1,10 @@
-//! Where each IMAP command ends, found before the framing library sees it.
+//! The framing: where each IMAP command ends, and which literals may be received at all.
 //!
-//! Feeding the library one command at a time means its buffers hold nothing else, so they can
-//! be thrown away after a large command. The same walk bounds a command. It must cut exactly
-//! where the library does; wherever the two could differ, the command is refused. The
-//! `imap_framing` fuzz target compares them.
+//! It holds at most one command and bounds it before the parser sees it. It decides where
+//! literals are by the end of each line alone; [`crate::parse`] then has to read exactly those
+//! bytes or refuse them, so nothing inside a literal is ever taken for a command.
 
-use imap_types::core::Tag;
+use crate::command::Tag;
 
 /// All bytes of one command outside its literals.
 const LONGEST_LINES: usize = 64 * 1024;
@@ -16,7 +15,7 @@ const SMALL_LITERALS: u64 = 256 * 1024;
 /// Before sign-in no literal may be larger than this.
 const STRANGER_LITERAL: u64 = 8 * 1024;
 
-/// What the connection is expecting, which decides what the library does with a literal.
+/// What the connection is expecting, which decides what may carry a literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expecting {
     /// A command from a client that has not signed in.
@@ -32,8 +31,13 @@ pub enum Expecting {
 pub enum Scanned {
     /// The command goes on.
     More,
-    /// A command ended; it was this many bytes long.
-    Complete(u64),
+    /// The command goes on with a literal the client will only send once told to.
+    Continue,
+    /// A command ended; these are all its bytes.
+    Complete(Vec<u8>),
+    /// An `APPEND` too large to take, from a client still waiting to send it: the command is
+    /// forgotten and the client is to be told under this tag.
+    TooLarge(Tag),
     /// The command cannot be received: the connection has to end.
     Refused,
 }
@@ -41,40 +45,28 @@ pub enum Scanned {
 /// The walk through one command.
 #[derive(Debug, Default)]
 pub struct Scanner {
-    /// The line being read, without the literals before it.
-    line: Vec<u8>,
-    /// Set once the command's first line, which names it, has been seen.
-    first: Option<FirstLine>,
+    /// The command so far.
+    command: Vec<u8>,
+    /// Where in `command` the line being read starts.
+    line_start: usize,
     literal_left: u64,
+    /// Bytes outside literals.
     lines: usize,
-    size: u64,
     small_literals: u64,
     large_literal: bool,
     largest: u64,
 }
 
-/// What the first line of a command says about it.
-#[derive(Debug, Clone, Copy)]
-struct FirstLine {
-    tagged: bool,
-    append: bool,
-}
-
-impl FirstLine {
-    fn read(line: &[u8]) -> Self {
-        let mut words = line.split(|&byte| byte == b' ');
-        let tag = words.next().unwrap_or_default();
-        Self {
-            tagged: std::str::from_utf8(tag).is_ok_and(|tag| Tag::try_from(tag).is_ok()),
-            append: words
-                .next()
-                .is_some_and(|word| word.eq_ignore_ascii_case(b"APPEND")),
-        }
-    }
+/// The tag of the command, if it is an `APPEND` with a usable one.
+fn append_tag(command: &[u8]) -> Option<Tag> {
+    let first_line = command.split(|&byte| byte == b'\n').next()?;
+    let mut words = first_line.split(|&byte| byte == b' ');
+    let tag = Tag::parse(words.next()?)?;
+    words.next()?.eq_ignore_ascii_case(b"APPEND").then_some(tag)
 }
 
 impl Scanner {
-    /// `largest` is the biggest literal the library accepts.
+    /// `largest` is the biggest literal an `APPEND` may carry.
     #[must_use]
     pub fn new(largest: u64) -> Self {
         Self {
@@ -86,7 +78,7 @@ impl Scanner {
     /// Bytes of the unfinished command so far.
     #[must_use]
     pub fn pending(&self) -> u64 {
-        self.size
+        self.command.len() as u64
     }
 
     /// Bytes still to come of the literal being received.
@@ -95,65 +87,67 @@ impl Scanner {
         self.literal_left
     }
 
-    /// Walks `bytes` up to the end of one command. Returns how many belong to it.
+    /// Walks `bytes` up to the next thing to act on. Returns how many were used.
     pub fn take(&mut self, bytes: &[u8], expecting: Expecting) -> (usize, Scanned) {
         let mut used = 0;
-        while used < bytes.len() {
+        while let Some(rest) = bytes.get(used..).filter(|rest| !rest.is_empty()) {
             if self.literal_left > 0 {
-                let rest = (bytes.len() - used) as u64;
-                let taken = rest.min(self.literal_left);
-                self.literal_left -= taken;
-                self.size = self.size.saturating_add(taken);
-                used += usize::try_from(taken).unwrap_or(0);
+                used += self.take_literal(rest);
                 continue;
             }
-            let Some(&byte) = bytes.get(used) else {
-                break;
-            };
-            used += 1;
-            self.size += 1;
-            self.lines += 1;
+            let end = rest.iter().position(|&byte| byte == b'\n');
+            let line = end.map_or(rest.len(), |end| end + 1);
+            self.lines = self.lines.saturating_add(line);
             if self.lines > LONGEST_LINES {
-                return (used, Scanned::Refused);
+                return (used + line, Scanned::Refused);
             }
-            self.line.push(byte);
-            if byte == b'\n' {
+            self.command
+                .extend_from_slice(rest.get(..line).unwrap_or_default());
+            used += line;
+            if end.is_some() {
                 match self.end_of_line(expecting) {
                     Scanned::More => {}
-                    done => return (used, done),
+                    found => return (used, found),
                 }
             }
         }
         (used, Scanned::More)
     }
 
+    fn take_literal(&mut self, bytes: &[u8]) -> usize {
+        let length = usize::try_from(self.literal_left)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        self.command
+            .extend_from_slice(bytes.get(..length).unwrap_or_default());
+        self.literal_left -= length as u64;
+        self.line_start = self.command.len();
+        length
+    }
+
     fn end_of_line(&mut self, expecting: Expecting) -> Scanned {
-        let first = *self
-            .first
-            .get_or_insert_with(|| FirstLine::read(&self.line));
-        let literal = announced_literal(&self.line);
-        self.line.clear();
-        let Some((length, waits)) = literal else {
-            return self.finish();
+        let line = self.command.get(self.line_start..).unwrap_or_default();
+        let Some((length, waits)) = announced_literal(line) else {
+            return Scanned::Complete(self.finish());
         };
-        let length = u64::from(length);
         match expecting {
-            // The library would wait for the bytes of a literal nobody should send here.
+            // Nothing but a command carries a literal.
             Expecting::Reply => return Scanned::Refused,
             Expecting::StrangersCommand if length > STRANGER_LITERAL => return Scanned::Refused,
             Expecting::StrangersCommand | Expecting::Command => {}
         }
         if length > self.largest {
-            // The library answers and forgets the command, but only if it can name it and the
-            // client is still waiting to send.
-            return if waits && first.tagged && first.append {
-                self.finish()
-            } else {
-                Scanned::Refused
+            // Only a client still waiting can be turned away without reading the data.
+            return match append_tag(&self.command) {
+                Some(tag) if waits => {
+                    self.finish();
+                    Scanned::TooLarge(tag)
+                }
+                _ => Scanned::Refused,
             };
         }
         if length > ANY_LITERAL {
-            if !first.append || self.large_literal {
+            if append_tag(&self.command).is_none() || self.large_literal {
                 return Scanned::Refused;
             }
             self.large_literal = true;
@@ -164,19 +158,23 @@ impl Scanner {
             }
         }
         self.literal_left = length;
-        Scanned::More
+        self.line_start = self.command.len();
+        if waits {
+            Scanned::Continue
+        } else {
+            Scanned::More
+        }
     }
 
-    fn finish(&mut self) -> Scanned {
-        let size = self.size;
-        *self = Self::new(self.largest);
-        Scanned::Complete(size)
+    /// Hands over the command and starts the next one with empty buffers.
+    fn finish(&mut self) -> Vec<u8> {
+        std::mem::replace(self, Self::new(self.largest)).command
     }
 }
 
 /// The `{n}` or `{n+}` a line ends with, and whether the client waits before sending (`{n}`).
-/// Read as the library reads it: a number too large for 32 bits announces nothing.
-fn announced_literal(line: &[u8]) -> Option<(u32, bool)> {
+/// A number too large for 32 bits announces nothing; the parser refuses such a line.
+fn announced_literal(line: &[u8]) -> Option<(u64, bool)> {
     let line = line.strip_suffix(b"\n")?;
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let inside = line.strip_suffix(b"}")?;
@@ -189,8 +187,8 @@ fn announced_literal(line: &[u8]) -> Option<(u32, bool)> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let length = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    Some((length, waits))
+    let length: u32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    Some((u64::from(length), waits))
 }
 
 #[cfg(test)]
@@ -224,14 +222,19 @@ mod tests {
         scan_as(input, step, Expecting::Command)
     }
 
+    fn complete(command: &[u8]) -> Scanned {
+        Scanned::Complete(command.to_vec())
+    }
+
     #[test]
     fn commands_are_cut_where_they_end_however_they_arrive() {
         let input = b"a NOOP\r\nb LOGIN {3}\r\nu\r\n {2+}\r\npw\r\nc IDLE\r\nDONE\r\n";
         let expected = vec![
-            Scanned::Complete(8),
-            Scanned::Complete(27),
-            Scanned::Complete(8),
-            Scanned::Complete(6),
+            complete(b"a NOOP\r\n"),
+            Scanned::Continue,
+            complete(b"b LOGIN {3}\r\nu\r\n {2+}\r\npw\r\n"),
+            complete(b"c IDLE\r\n"),
+            complete(b"DONE\r\n"),
         ];
         for step in [1, 2, 7, input.len()] {
             assert_eq!(scan(input, step), expected, "{step}");
@@ -239,9 +242,26 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_literal_is_asked_for_and_the_command_goes_on() {
+        assert_eq!(
+            scan(b"a LOGIN {0}\r\n x\r\n", 1),
+            [Scanned::Continue, complete(b"a LOGIN {0}\r\n x\r\n")]
+        );
+    }
+
+    #[test]
+    fn what_looks_like_a_literal_inside_a_literal_announces_nothing() {
+        let input = b"a LOGIN {5+}\r\n{99}\n x\r\n";
+        assert_eq!(scan(input, 3), [complete(input)]);
+    }
+
+    #[test]
     fn only_append_may_carry_a_large_literal_and_only_one() {
         assert_eq!(scan(b"a APPEND INBOX {100000+}\r\n", 5), vec![]);
-        assert_eq!(scan(b"a append INBOX {100000}\r\n", 5), vec![]);
+        assert_eq!(
+            scan(b"a append INBOX {100000}\r\n", 5),
+            vec![Scanned::Continue]
+        );
         for line in [
             &b"a SEARCH TEXT {100000+}\r\n"[..],
             b"a LOGIN {100000}\r\n",
@@ -262,17 +282,17 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_append_the_library_turns_away_ends_the_command() {
-        let input = b"a APPEND INBOX {2000000}\r\nb NOOP\r\n";
+    fn an_oversized_append_still_waiting_is_turned_away() {
+        let tag = Tag::parse(b"a").expect("tag");
         assert_eq!(
-            scan(input, 100),
-            vec![Scanned::Complete(26), Scanned::Complete(8)]
+            scan(b"a APPEND INBOX {2000000}\r\nb NOOP\r\n", 100),
+            [Scanned::TooLarge(tag), complete(b"b NOOP\r\n")]
         );
     }
 
-    /// In each of these the library would go on waiting for the announced bytes.
+    /// In each of these bytes would be awaited that nobody should send.
     #[test]
-    fn what_the_library_would_wait_for_is_refused() {
+    fn what_must_not_be_waited_for_is_refused() {
         for line in [
             &b"+ APPEND x {30000000}\r\n"[..],
             b"a NOOP {30000000}\r\n",
@@ -296,12 +316,12 @@ mod tests {
         );
         assert_eq!(
             scan_as(b"a LOGIN {900}\r\n", 100, Expecting::StrangersCommand),
-            vec![]
+            vec![Scanned::Continue]
         );
     }
 
     #[test]
-    fn a_length_too_large_for_the_library_announces_nothing() {
+    fn a_length_too_large_for_the_parser_announces_nothing() {
         for line in [
             &b"a APPEND INBOX {4294967296+}\r\n"[..],
             b"a APPEND INBOX {99999999999999999999}\r\n",
@@ -311,10 +331,7 @@ mod tests {
             b"a X {5++}\r\n",
             b"a X {5}\r\r\n",
         ] {
-            assert!(
-                matches!(scan(line, 3).as_slice(), [Scanned::Complete(_)]),
-                "{line:?}"
-            );
+            assert_eq!(scan(line, 3), [complete(line)], "{line:?}");
         }
     }
 
