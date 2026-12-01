@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/auth", "crates/core", "crates/mailadmin", "crates/store", "crates/web"]
+members = [
+    "crates/auth",
+    "crates/core",
+    "crates/mailadmin",
+    "crates/smtp",
+    "crates/store",
+    "crates/web",
+]
 
 [workspace.package]
 version = "0.0.1"
@@ -20,6 +27,7 @@ rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 thiserror = "=2.0.21"
 tempfile = "=3.27.0"
+smtp-proto = "=0.2.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
