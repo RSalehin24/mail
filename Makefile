@@ -44,6 +44,7 @@ rust-check:
 	cd rust && cargo clippy --workspace --all-targets --locked -- -D warnings
 	cd rust && cargo test --workspace --locked
 	cd rust && cargo deny check
+	cd rust && cargo audit --deny warnings
 	sh rust/deploy/test-deploy.sh
 	$(PYTHON) -m ruff check rust/harness
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s rust/harness

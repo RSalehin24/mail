@@ -1,4 +1,6 @@
-//! Message files: written to `tmp/`, synced, then renamed into the account's directory.
+//! Message files: written to `tmp/`, synced, then renamed into the mailbox's directory, which
+//! is named by the address so that a file's owner is known even without the database.
+//! Files the database does not know are moved to `quarantine/`, never deleted.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
@@ -6,17 +8,29 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use mailadmin_core::Address;
 
 use crate::StoreError;
 
 const NAME_BYTES: usize = 16;
+const TEMPORARY: &str = "tmp";
 const PRIVATE_DIRECTORY: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
 
-/// The directory tree holding message bodies.
+/// What is on disk below `mail/`.
+#[derive(Debug, Default)]
+pub(crate) struct Listing {
+    /// Relative names of message files, staged ones included (`tmp/...`).
+    pub(crate) files: Vec<String>,
+    /// Entries the store did not create: links, stray files and directories. Never touched.
+    pub(crate) unexpected: Vec<String>,
+}
+
+/// The directory tree holding message bodies, and the quarantine beside it.
 #[derive(Debug)]
 pub(crate) struct Files {
     root: PathBuf,
+    quarantine: PathBuf,
 }
 
 impl Files {
@@ -24,18 +38,16 @@ impl Files {
     pub(crate) fn open(data_directory: &Path) -> Result<Self, StoreError> {
         let files = Self {
             root: data_directory.join("mail"),
+            quarantine: data_directory.join("quarantine"),
         };
         create_private_directory(&files.temporary())?;
+        sync_directory(&files.root)?;
         sync_directory(data_directory)?;
         Ok(files)
     }
 
     fn temporary(&self) -> PathBuf {
-        self.root.join("tmp")
-    }
-
-    fn account(&self, account: i64) -> PathBuf {
-        self.root.join(account.to_string())
+        self.root.join(TEMPORARY)
     }
 
     /// The path of a recorded message; `file` is the stored relative name.
@@ -60,18 +72,28 @@ impl Files {
         Ok(name)
     }
 
-    /// Step 2: moves a staged file into the account directory and syncs both directories.
-    /// Returns the relative name to record.
-    pub(crate) fn publish(&self, name: &str, account: i64) -> Result<String, StoreError> {
-        let directory = self.account(account);
+    /// Step 2: moves a staged file into the mailbox directory and syncs both directories.
+    /// Returns the relative name to record. A failure leaves nothing behind.
+    pub(crate) fn publish(&self, name: &str, mailbox: &str) -> Result<String, StoreError> {
+        let file = format!("{mailbox}/{name}");
+        let moved = self.move_into_mailbox(name, mailbox);
+        if moved.is_err() {
+            // Not acknowledged; a leftover that cannot be removed now is quarantined by repair.
+            let _ = fs::remove_file(self.temporary().join(name));
+            let _ = fs::remove_file(self.path(&file));
+        }
+        moved.map(|()| file)
+    }
+
+    fn move_into_mailbox(&self, name: &str, mailbox: &str) -> Result<(), StoreError> {
+        let directory = self.root.join(mailbox);
         create_private_directory(&directory)?;
         fs::rename(self.temporary().join(name), directory.join(name))?;
         sync_directory(&directory)?;
-        sync_directory(&self.root)?;
-        Ok(format!("{account}/{name}"))
+        sync_directory(&self.root)
     }
 
-    /// Removes a file that is no longer, or was never, recorded.
+    /// Removes a message file the caller no longer records.
     pub(crate) fn remove(&self, file: &str) -> Result<(), StoreError> {
         match fs::remove_file(self.path(file)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
@@ -79,21 +101,80 @@ impl Files {
         }
     }
 
-    /// Relative names of every file on disk, staged ones included (`tmp/...`).
-    pub(crate) fn list(&self) -> Result<Vec<String>, StoreError> {
-        let mut found = Vec::new();
-        for directory in fs::read_dir(&self.root)? {
-            let directory = directory?;
-            let prefix = directory.file_name().to_string_lossy().into_owned();
-            for entry in fs::read_dir(directory.path())? {
-                found.push(format!("{prefix}/{}", entry?.file_name().to_string_lossy()));
-            }
+    /// Sets an unrecorded file aside, keeping its relative name. Nothing is deleted.
+    pub(crate) fn quarantine(&self, file: &str) -> Result<(), StoreError> {
+        let target = self.quarantine.join(file);
+        let directory = target.parent().unwrap_or(&self.quarantine);
+        create_private_directory(directory)?;
+        fs::rename(self.path(file), &target)?;
+        sync_directory(directory)?;
+        sync_directory(self.path(file).parent().unwrap_or(&self.root))
+    }
+
+    /// The path of a quarantined file; `id` must come from `list_quarantine`.
+    pub(crate) fn quarantined_path(&self, id: &str) -> PathBuf {
+        self.quarantine.join(id)
+    }
+
+    /// Relative names of the files in quarantine, found the same careful way as in `mail/`.
+    pub(crate) fn list_quarantine(&self) -> Result<Vec<String>, StoreError> {
+        if !self.quarantine.is_dir() {
+            return Ok(Vec::new());
         }
-        Ok(found)
+        Ok(list_tree(&self.quarantine)?.files)
+    }
+
+    /// Removes a quarantine copy once its mail is stored again.
+    pub(crate) fn discard_quarantined(&self, id: &str) -> Result<(), StoreError> {
+        let path = self.quarantined_path(id);
+        fs::remove_file(&path)?;
+        sync_directory(path.parent().unwrap_or(&self.quarantine))
+    }
+
+    /// Lists what the store created, without following links.
+    pub(crate) fn list(&self) -> Result<Listing, StoreError> {
+        list_tree(&self.root)
     }
 }
 
-fn create_private_directory(path: &Path) -> Result<(), StoreError> {
+fn list_tree(root: &Path) -> Result<Listing, StoreError> {
+    let mut listing = Listing::default();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type()?.is_dir() && is_store_directory(&name) {
+            list_directory(&entry.path(), &name, &mut listing)?;
+        } else {
+            listing.unexpected.push(name);
+        }
+    }
+    Ok(listing)
+}
+
+fn list_directory(path: &Path, prefix: &str, listing: &mut Listing) -> Result<(), StoreError> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = format!("{prefix}/{name}");
+        if entry.file_type()?.is_file() && is_message_name(&name) {
+            listing.files.push(relative);
+        } else {
+            listing.unexpected.push(relative);
+        }
+    }
+    Ok(())
+}
+
+/// `tmp`, or a mailbox address written in its normal lower-case form.
+fn is_store_directory(name: &str) -> bool {
+    name == TEMPORARY || Address::parse(name).is_ok_and(|address| address.as_str() == name)
+}
+
+fn is_message_name(name: &str) -> bool {
+    name.len() == NAME_BYTES * 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(crate) fn create_private_directory(path: &Path) -> Result<(), StoreError> {
     DirBuilder::new()
         .recursive(true)
         .mode(PRIVATE_DIRECTORY)
@@ -101,7 +182,7 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn sync_directory(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), StoreError> {
     File::open(path)?.sync_all()?;
     Ok(())
 }

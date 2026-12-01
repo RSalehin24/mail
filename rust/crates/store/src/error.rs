@@ -20,6 +20,21 @@ pub enum StoreError {
         /// Newest version this build knows.
         supported: i64,
     },
+    /// Another process or `Store` has this data directory open.
+    #[error("the mail store is already in use")]
+    InUse,
+    /// Message files exist but the database is missing or empty; starting would orphan them.
+    #[error("the database is missing or empty but mail files exist; restore the database")]
+    DatabaseMissing,
+    /// A stored message no longer matches its recorded checksum.
+    #[error("stored message is corrupt")]
+    Corrupt,
+    /// The text is not a domain name.
+    #[error("invalid domain name")]
+    InvalidDomain,
+    /// A quarantined file that was never moved to a mailbox needs a target address.
+    #[error("the file has no owner; name the mailbox to restore it to")]
+    NoOwner,
     /// The domain is not in the domain table.
     #[error("unknown domain")]
     UnknownDomain,

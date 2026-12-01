@@ -4,7 +4,9 @@ use mailadmin_core::Address;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-use crate::{Flags, FolderId, NewMessage, RepairReport, Store, StoreError, Uid};
+use crate::{
+    Flags, FolderId, NewMessage, Quarantined, RepairReport, Restored, Store, StoreError, Uid,
+};
 
 const NOW: i64 = 1_764_000_000;
 
@@ -168,7 +170,7 @@ fn a_crash_after_staging_leaves_nothing_behind() {
     fixture.store.files.stage(b"half").expect("stage");
     let mut fixture = fixture.reopen();
     let report = fixture.store.repair().expect("repair");
-    assert_eq!(report.removed_files, 1);
+    assert_eq!(report.quarantined_files, 1);
     assert!(
         fixture
             .store
@@ -179,17 +181,17 @@ fn a_crash_after_staging_leaves_nothing_behind() {
 }
 
 #[test]
-fn a_crash_after_publishing_is_removed_so_the_retry_is_not_a_duplicate() {
+fn a_crash_after_publishing_is_quarantined_so_the_retry_is_not_a_duplicate() {
     let fixture = fixture();
-    let account = fixture.store.account_of(fixture.inbox).expect("account");
+    let mailbox = fixture.store.mailbox_of(fixture.inbox).expect("mailbox");
     let staged = fixture.store.files.stage(b"unacknowledged").expect("stage");
     fixture
         .store
         .files
-        .publish(&staged, account)
+        .publish(&staged, &mailbox)
         .expect("publish");
     let mut fixture = fixture.reopen();
-    assert_eq!(fixture.store.repair().expect("repair").removed_files, 1);
+    assert_eq!(fixture.store.repair().expect("repair").quarantined_files, 1);
     fixture
         .store
         .deliver(fixture.inbox, message(b"unacknowledged"))
@@ -223,8 +225,8 @@ fn repair_keeps_recorded_mail_and_reports_missing_files_without_dropping_rows() 
     assert_eq!(
         report,
         RepairReport {
-            removed_files: 0,
-            missing_files: vec![file]
+            missing_files: vec![file],
+            ..RepairReport::default()
         }
     );
     assert_eq!(
@@ -282,6 +284,328 @@ fn a_database_from_a_newer_version_is_refused() {
         reopened,
         Err(StoreError::NewerSchema { found: 99, .. })
     ));
+}
+
+fn files_below(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() => files_below(&entry.path()),
+                _ => 1,
+            })
+            .sum()
+    })
+}
+
+#[test]
+fn a_second_store_on_the_same_directory_is_refused() {
+    let fixture = fixture();
+    assert!(matches!(
+        Store::open(fixture.directory.path()),
+        Err(StoreError::InUse)
+    ));
+}
+
+#[test]
+fn simultaneous_first_opens_never_fail_for_any_other_reason() {
+    for _ in 0..20 {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path();
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..4).map(|_| scope.spawn(|| Store::open(path))).collect();
+            for opener in openers {
+                let result = opener.join().expect("thread");
+                assert!(
+                    matches!(result, Ok(_) | Err(StoreError::InUse)),
+                    "{result:?}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_lost_or_empty_database_beside_mail_stops_the_start_and_keeps_the_mail() {
+    for truncate in [false, true] {
+        let mut fixture = fixture();
+        fixture
+            .store
+            .deliver(fixture.inbox, message(b"precious"))
+            .expect("deliver");
+        let Fixture {
+            directory, store, ..
+        } = fixture;
+        drop(store);
+        for name in ["mailadmin.db", "mailadmin.db-wal", "mailadmin.db-shm"] {
+            let _ = std::fs::remove_file(directory.path().join(name));
+        }
+        if truncate {
+            std::fs::write(directory.path().join("mailadmin.db"), b"").expect("truncate");
+        }
+        let reopened = Store::open(directory.path());
+        assert!(
+            matches!(reopened, Err(StoreError::DatabaseMissing)),
+            "{reopened:?}"
+        );
+        assert_eq!(files_below(&directory.path().join("mail")), 1);
+    }
+}
+
+#[test]
+fn an_older_database_never_destroys_newer_mail() {
+    let mut fixture = fixture();
+    fixture
+        .store
+        .deliver(fixture.inbox, message(b"old"))
+        .expect("deliver");
+    let saved = fixture.directory.path().join("saved.db");
+    let target = saved.to_str().expect("utf8").to_owned();
+    fixture
+        .store
+        .connection
+        .execute("VACUUM INTO ?1", [target])
+        .expect("copy");
+    fixture
+        .store
+        .deliver(fixture.inbox, message(b"newer"))
+        .expect("deliver");
+    let Fixture {
+        directory,
+        store,
+        inbox,
+    } = fixture;
+    drop(store);
+    for name in ["mailadmin.db-wal", "mailadmin.db-shm"] {
+        let _ = std::fs::remove_file(directory.path().join(name));
+    }
+    std::fs::rename(saved, directory.path().join("mailadmin.db")).expect("restore");
+    let mut store = Store::open(directory.path()).expect("open");
+    assert_eq!(store.repair().expect("repair").quarantined_files, 1);
+    assert_eq!(files_below(&directory.path().join("quarantine")), 1);
+    assert_eq!(store.read(inbox, Uid(1)).expect("read"), b"old");
+}
+
+#[test]
+fn repair_never_follows_links_or_touches_what_it_did_not_create() {
+    let mut fixture = fixture();
+    let outside = tempfile::tempdir().expect("outside");
+    let important = outside.path().join("0".repeat(32));
+    std::fs::write(&important, b"keep").expect("write");
+    let mail = fixture.directory.path().join("mail");
+    std::os::unix::fs::symlink(outside.path(), mail.join("link@rsalehin24.me"))
+        .expect("directory link");
+    std::os::unix::fs::symlink("..", mail.join("up@rsalehin24.me")).expect("parent link");
+    std::fs::write(mail.join(".keep"), b"").expect("stray file");
+    std::fs::create_dir_all(mail.join("mail@rsalehin24.me.bak copy")).expect("stray directory");
+    std::fs::create_dir_all(mail.join("mail@rsalehin24.me/sub")).expect("nested directory");
+    std::os::unix::fs::symlink(
+        &important,
+        mail.join("mail@rsalehin24.me").join("a".repeat(32)),
+    )
+    .expect("file link");
+    let non_utf8 = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff");
+    std::fs::write(mail.join("mail@rsalehin24.me").join(non_utf8), b"x").expect("non-utf8");
+    fixture.store.files.stage(b"leftover").expect("stage");
+
+    let report = fixture.store.repair().expect("repair");
+    assert_eq!(report.quarantined_files, 1);
+    assert_eq!(
+        report.unexpected_entries.len(),
+        7,
+        "{:?}",
+        report.unexpected_entries
+    );
+    assert_eq!(std::fs::read(&important).expect("untouched"), b"keep");
+    assert!(fixture.directory.path().join("mailadmin.db").is_file());
+}
+
+#[test]
+fn a_failed_publish_leaves_no_partial_files() {
+    let mut fixture = fixture();
+    let mailbox = fixture.store.mailbox_of(fixture.inbox).expect("mailbox");
+    let blocker = fixture.directory.path().join("mail").join(mailbox);
+    std::fs::write(&blocker, b"not a directory").expect("block");
+    assert!(fixture.store.deliver(fixture.inbox, message(b"x")).is_err());
+    assert_eq!(files_below(&fixture.directory.path().join("mail/tmp")), 0);
+}
+
+#[test]
+fn a_failed_row_removes_the_published_file() {
+    let mut fixture = fixture();
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE folders SET uidnext = 4294967295 WHERE id = ?1",
+            [fixture.inbox.0],
+        )
+        .expect("exhaust");
+    let result = fixture.store.deliver(fixture.inbox, message(b"x"));
+    assert!(
+        matches!(result, Err(StoreError::UidExhausted)),
+        "{result:?}"
+    );
+    assert_eq!(files_below(&fixture.directory.path().join("mail")), 0);
+}
+
+#[test]
+fn the_database_is_private_and_corruption_is_detected() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = fixture();
+    let database = fixture.directory.path().join("mailadmin.db");
+    let mode = std::fs::metadata(database)
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let uid = fixture
+        .store
+        .deliver(fixture.inbox, message(b"intact"))
+        .expect("deliver");
+    let file = fixture
+        .store
+        .messages(fixture.inbox)
+        .expect("list")
+        .pop()
+        .expect("one")
+        .file;
+    std::fs::write(fixture.store.files.path(&file), b"int").expect("truncate");
+    assert!(matches!(
+        fixture.store.read(fixture.inbox, uid),
+        Err(StoreError::Corrupt)
+    ));
+}
+
+#[test]
+fn an_invalid_primary_domain_is_refused_and_case_is_folded() {
+    let mut fixture = fixture();
+    let invalid = fixture.store.ensure_primary_domain("not a domain", NOW);
+    assert!(matches!(invalid, Err(StoreError::InvalidDomain)));
+    fixture
+        .store
+        .ensure_primary_domain("RSalehin24.me", NOW)
+        .expect("same domain");
+}
+
+/// Delivers two messages, then puts back a copy of the database made between them.
+fn with_older_database() -> Fixture {
+    let mut fixture = fixture();
+    fixture
+        .store
+        .deliver(fixture.inbox, message(b"old"))
+        .expect("deliver");
+    let saved = fixture.directory.path().join("saved.db");
+    let target = saved.to_str().expect("utf8").to_owned();
+    fixture
+        .store
+        .connection
+        .execute("VACUUM INTO ?1", [target])
+        .expect("copy");
+    fixture
+        .store
+        .deliver(fixture.inbox, message(b"newer"))
+        .expect("deliver");
+    let Fixture {
+        directory,
+        store,
+        inbox,
+    } = fixture;
+    drop(store);
+    for name in ["mailadmin.db-wal", "mailadmin.db-shm"] {
+        let _ = std::fs::remove_file(directory.path().join(name));
+    }
+    std::fs::rename(saved, directory.path().join("mailadmin.db")).expect("restore");
+    let mut store = Store::open(directory.path()).expect("open");
+    store.repair().expect("repair");
+    Fixture {
+        directory,
+        store,
+        inbox,
+    }
+}
+
+fn only_entry(fixture: &Fixture) -> Quarantined {
+    let mut entries = fixture.store.quarantined().expect("list");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    entries.pop().expect("entry")
+}
+
+#[test]
+fn quarantined_mail_returns_to_its_owner_under_a_new_uid() {
+    let mut fixture = with_older_database();
+    let entry = only_entry(&fixture);
+    assert_eq!(entry.owner, Some(address("mail@rsalehin24.me")));
+    assert_eq!(entry.size, 5);
+    let restored = fixture
+        .store
+        .restore_quarantined(&entry.id, None)
+        .expect("restore");
+    assert_eq!(restored, Restored::Delivered(Uid(2)));
+    assert_eq!(
+        fixture.store.read(fixture.inbox, Uid(2)).expect("read"),
+        b"newer"
+    );
+    assert!(fixture.store.quarantined().expect("list").is_empty());
+}
+
+#[test]
+fn restoring_mail_the_mailbox_already_has_does_not_duplicate_it() {
+    let mut fixture = with_older_database();
+    fixture
+        .store
+        .deliver(fixture.inbox, message(b"newer"))
+        .expect("sender retried");
+    let id = only_entry(&fixture).id;
+    let restored = fixture
+        .store
+        .restore_quarantined(&id, None)
+        .expect("restore");
+    assert_eq!(restored, Restored::AlreadyPresent);
+    assert_eq!(
+        fixture.store.messages(fixture.inbox).expect("list").len(),
+        2
+    );
+    assert!(fixture.store.quarantined().expect("list").is_empty());
+}
+
+#[test]
+fn a_half_written_file_needs_a_named_mailbox() {
+    let mut fixture = fixture();
+    fixture.store.files.stage(b"partial").expect("stage");
+    fixture.store.repair().expect("repair");
+    let entry = only_entry(&fixture);
+    assert_eq!(entry.owner, None);
+    let refused = fixture.store.restore_quarantined(&entry.id, None);
+    assert!(matches!(refused, Err(StoreError::NoOwner)));
+    let target = address("mail@rsalehin24.me");
+    fixture
+        .store
+        .restore_quarantined(&entry.id, Some(&target))
+        .expect("restore");
+    assert_eq!(
+        fixture.store.read(fixture.inbox, Uid(1)).expect("read"),
+        b"partial"
+    );
+}
+
+#[test]
+fn a_failed_restore_keeps_the_quarantine_copy() {
+    let mut fixture = with_older_database();
+    let id = only_entry(&fixture).id;
+    let stranger = address("gone@rsalehin24.me");
+    let missing_account = fixture.store.restore_quarantined(&id, Some(&stranger));
+    assert!(matches!(missing_account, Err(StoreError::NotFound)));
+    for hostile in [
+        "../mailadmin.db",
+        "tmp/../../lock",
+        "",
+        "mail@rsalehin24.me/nothing",
+    ] {
+        let result = fixture.store.restore_quarantined(hostile, None);
+        assert!(matches!(result, Err(StoreError::NotFound)), "{hostile}");
+    }
+    assert_eq!(only_entry(&fixture).id, id);
 }
 
 proptest! {

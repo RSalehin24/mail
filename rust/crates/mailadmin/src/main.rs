@@ -4,12 +4,15 @@
 //! exercise every approved dependency (runtime, TLS provider, SQLite) and report resource use.
 
 mod health;
+mod quarantine;
 mod selftest;
 
 use std::io::Write as _;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: mailadmin --version | selftest | serve --test-mode [ADDRESS]";
+const USAGE: &str = "usage: mailadmin --version | selftest | serve --test-mode [ADDRESS]
+       \
+                     mailadmin quarantine list DATA_DIR | restore DATA_DIR ID [MAILBOX]";
 const DEFAULT_TEST_ADDRESS: &str = "127.0.0.1:0";
 
 fn main() -> ExitCode {
@@ -26,6 +29,7 @@ fn main() -> ExitCode {
     {
         ["--version"] => print_line(&format!("mailadmin {}", env!("CARGO_PKG_VERSION"))),
         ["selftest"] => run_selftest(),
+        ["quarantine", rest @ ..] => report(quarantine::run(rest)),
         ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
         ["serve", "--test-mode", address] => run_test_server(address),
         _ => {
@@ -40,6 +44,16 @@ fn run_selftest() -> ExitCode {
         Ok(report) => print_line(&report),
         Err(error) => {
             eprintln!("selftest failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn report(outcome: Result<String, Box<dyn std::error::Error>>) -> ExitCode {
+    match outcome {
+        Ok(text) => print_line(&text),
+        Err(error) => {
+            eprintln!("{error}");
             ExitCode::FAILURE
         }
     }

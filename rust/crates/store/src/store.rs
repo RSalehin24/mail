@@ -1,66 +1,83 @@
-//! Opening the store and repairing what an interrupted run left behind.
+//! Opening the store and setting aside what an interrupted run left behind.
 
 use std::collections::HashSet;
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{File, OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::Connection;
 
-use crate::files::Files;
+use crate::files::{Files, create_private_directory, sync_directory};
 use crate::{StoreError, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const PRIVATE_FILE: u32 = 0o600;
+const DATABASE: &str = "mailadmin.db";
 
-/// The mail store of one data directory. One writer at a time.
+/// The mail store of one data directory. Holds an exclusive lock for as long as it lives, so
+/// repair can never run beside another process's delivery.
 #[derive(Debug)]
 pub struct Store {
     pub(crate) connection: Connection,
     pub(crate) files: Files,
+    _lock: File,
 }
 
 /// What startup repair found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RepairReport {
-    /// Files that were never recorded (an interrupted delivery) and were deleted.
-    pub removed_files: usize,
+    /// Unrecorded files that were moved to `quarantine/`.
+    pub quarantined_files: usize,
     /// Recorded files that are missing on disk. Rows are kept for the operator to restore.
     pub missing_files: Vec<String>,
+    /// Entries below `mail/` the store did not create; left untouched.
+    pub unexpected_entries: Vec<String>,
 }
 
 impl Store {
     /// Opens (creating if needed) the store below `data_directory` and migrates its schema.
     pub fn open(data_directory: &Path) -> Result<Self, StoreError> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(data_directory)?;
+        create_data_directory(data_directory)?;
+        let lock = lock_directory(data_directory)?;
         let files = Files::open(data_directory)?;
-        let mut connection = Connection::open(data_directory.join("mailadmin.db"))?;
+        let database = data_directory.join(DATABASE);
+        refuse_lost_database(&database, &files)?;
+        ensure_private_file(&database)?;
+        let mut connection = Connection::open(&database)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         // Durability over speed: an acknowledged message must survive power loss.
         connection.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+             PRAGMA journal_size_limit=16777216;",
         )?;
         schema::migrate(&mut connection)?;
-        Ok(Self { connection, files })
+        Ok(Self {
+            connection,
+            files,
+            _lock: lock,
+        })
     }
 
-    /// Removes unrecorded files and reports recorded files that are gone.
+    /// Quarantines unrecorded files and reports recorded files that are gone.
     ///
     /// Call once at startup, before any delivery runs.
     pub fn repair(&mut self) -> Result<RepairReport, StoreError> {
         let mut recorded = self.recorded_files()?;
-        let mut report = RepairReport::default();
-        for file in self.files.list()? {
+        let listing = self.files.list()?;
+        let mut report = RepairReport {
+            unexpected_entries: listing.unexpected,
+            ..RepairReport::default()
+        };
+        for file in listing.files {
             if !recorded.remove(&file) {
-                self.files.remove(&file)?;
-                report.removed_files += 1;
+                self.files.quarantine(&file)?;
+                report.quarantined_files += 1;
             }
         }
         report.missing_files = recorded.into_iter().collect();
         report.missing_files.sort();
+        report.unexpected_entries.sort();
         Ok(report)
     }
 
@@ -69,4 +86,54 @@ impl Store {
         let rows = statement.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+fn create_data_directory(path: &Path) -> Result<(), StoreError> {
+    create_private_directory(path)?;
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => sync_directory(parent),
+        _ => Ok(()),
+    }
+}
+
+fn lock_directory(data_directory: &Path) -> Result<File, StoreError> {
+    let path = data_directory.join("lock");
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(PRIVATE_FILE)
+        .open(path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StoreError::InUse),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// A new database beside existing mail means the old one was lost: stop, do not start over.
+fn refuse_lost_database(database: &Path, files: &Files) -> Result<(), StoreError> {
+    let has_database = std::fs::metadata(database).is_ok_and(|metadata| metadata.len() > 0);
+    let has_mail = files
+        .list()?
+        .files
+        .iter()
+        .any(|file| !file.starts_with("tmp/"));
+    if has_mail && !has_database {
+        Err(StoreError::DatabaseMissing)
+    } else {
+        Ok(())
+    }
+}
+
+/// Creates the database owner-only before SQLite opens it; its WAL files inherit the mode.
+fn ensure_private_file(path: &Path) -> Result<(), StoreError> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(PRIVATE_FILE)
+        .open(path)?;
+    std::fs::set_permissions(path, Permissions::from_mode(PRIVATE_FILE))?;
+    Ok(())
 }

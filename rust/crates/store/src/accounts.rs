@@ -1,6 +1,6 @@
 //! Domains, accounts and folders.
 
-use mailadmin_core::Address;
+use mailadmin_core::{Address, is_domain};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{Store, StoreError};
@@ -41,6 +41,10 @@ pub struct Folder {
 impl Store {
     /// Adds the primary domain; a second call with the same name changes nothing.
     pub fn ensure_primary_domain(&mut self, name: &str, now: i64) -> Result<(), StoreError> {
+        let name = name.to_ascii_lowercase();
+        if !is_domain(&name) {
+            return Err(StoreError::InvalidDomain);
+        }
         self.connection.execute(
             "INSERT INTO domains (name, is_primary, state, inbound, created)
              VALUES (?1, 1, 'active', 'cloudflare', ?2) ON CONFLICT (name) DO NOTHING",

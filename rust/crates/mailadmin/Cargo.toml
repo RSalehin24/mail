@@ -8,11 +8,16 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+mailadmin-core = { path = "../core", version = "0.0.1" }
+mailadmin-store = { path = "../store", version = "0.0.1" }
 tokio = { workspace = true }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 aws-lc-rs = { workspace = true }
 rusqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

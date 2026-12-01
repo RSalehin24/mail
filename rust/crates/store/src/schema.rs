@@ -58,20 +58,24 @@ CREATE TABLE keywords (
 ";
 
 /// Applies every migration the database does not have yet, each in its own transaction.
+///
+/// The version is read inside the write transaction, so two openers cannot both apply one.
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
     let supported = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
-    let found: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if found > supported {
-        return Err(StoreError::NewerSchema { found, supported });
-    }
-    for (version, statements) in (1_i64..)
-        .zip(MIGRATIONS)
-        .filter(|(version, _)| *version > found)
-    {
+    loop {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found > supported {
+            return Err(StoreError::NewerSchema { found, supported });
+        }
+        let next = usize::try_from(found)
+            .ok()
+            .and_then(|index| MIGRATIONS.get(index));
+        let Some(statements) = next else {
+            return Ok(());
+        };
         transaction.execute_batch(statements)?;
-        transaction.pragma_update(None, "user_version", version)?;
+        transaction.pragma_update(None, "user_version", found + 1)?;
         transaction.commit()?;
     }
-    Ok(())
 }

@@ -70,15 +70,28 @@ impl Store {
         folder: FolderId,
         message: NewMessage<'_>,
     ) -> Result<Uid, StoreError> {
-        let account = self.account_of(folder)?;
+        let mailbox = self.mailbox_of(folder)?;
         let staged = self.files.stage(message.bytes)?;
-        let file = self.files.publish(&staged, account)?;
+        let file = self.files.publish(&staged, &mailbox)?;
         let recorded = self.record(folder, &file, message);
         if recorded.is_err() {
-            // Never acknowledged, so the file must not stay.
-            self.files.remove(&file)?;
+            self.discard(&file);
         }
         recorded
+    }
+
+    /// Cleans up after a delivery whose row could not be written. A failed commit can still be
+    /// replayed from the log, so the file goes only once the row is durably gone; if that
+    /// cannot be confirmed the file stays, and repair deals with it.
+    fn discard(&mut self, file: &str) {
+        if self
+            .connection
+            .execute("DELETE FROM messages WHERE file = ?1", [file])
+            .is_ok()
+        {
+            // The delivery already failed; a file left here is quarantined at the next start.
+            let _ = self.files.remove(file);
+        }
     }
 
     /// Step 3 of a delivery: the index row, which takes the folder's next UID.
@@ -137,9 +150,23 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The raw bytes of one message.
+    /// The raw bytes of one message, checked against the recorded checksum.
     pub fn read(&self, folder: FolderId, uid: Uid) -> Result<Vec<u8>, StoreError> {
-        Ok(std::fs::read(self.files.path(&self.file_of(folder, uid)?))?)
+        let (file, expected): (String, String) = self
+            .connection
+            .query_row(
+                "SELECT file, sha256 FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                params![folder.0, uid.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        let bytes = std::fs::read(self.files.path(&file))?;
+        if sha256_hex(&bytes) == expected {
+            Ok(bytes)
+        } else {
+            Err(StoreError::Corrupt)
+        }
     }
 
     /// Replaces the system flags of a message.
@@ -182,10 +209,12 @@ impl Store {
             .ok_or(StoreError::NotFound)
     }
 
-    pub(crate) fn account_of(&self, folder: FolderId) -> Result<i64, StoreError> {
+    /// The address of the account a folder belongs to.
+    pub(crate) fn mailbox_of(&self, folder: FolderId) -> Result<String, StoreError> {
         self.connection
             .query_row(
-                "SELECT account_id FROM folders WHERE id = ?1",
+                "SELECT accounts.address FROM folders
+                 JOIN accounts ON accounts.id = folders.account_id WHERE folders.id = ?1",
                 [folder.0],
                 |row| row.get(0),
             )
@@ -194,7 +223,7 @@ impl Store {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let hash = digest::digest(&digest::SHA256, bytes);
     hash.as_ref()
         .iter()
