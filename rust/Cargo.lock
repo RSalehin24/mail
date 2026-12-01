@@ -337,6 +337,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailadmin-net"
+version = "0.0.1"
+dependencies = [
+ "mailadmin-smtp",
+ "rustls",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "mailadmin-smtp"
 version = "0.0.1"
 dependencies = [

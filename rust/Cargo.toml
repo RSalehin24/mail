@@ -4,6 +4,7 @@ members = [
     "crates/auth",
     "crates/core",
     "crates/mailadmin",
+    "crates/net",
     "crates/smtp",
     "crates/store",
     "crates/web",
