@@ -11,6 +11,7 @@
 mod certificates;
 mod support;
 
+use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 
 use mailadmin_auth::PasswordHasher;
@@ -84,11 +85,25 @@ fn imaptest_reports_no_errors() {
     let seconds = std::env::var("IMAPTEST_SECONDS").unwrap_or_else(|_| "60".to_owned());
     // `IMAPTEST_RAWLOG=DIR` keeps what every connection sent and received there.
     let mbox = format!("{}:/mbox:ro", directory.path().join("mbox").display());
-    // The default mix with periodic consistency checkpoints and copies, then states chosen
-    // at random, which pipelines commands in unusual orders.
-    for variant in [&["checkpoint=10"][..], &["random", "no_tracking"]] {
-        let output = Command::new("docker")
-            .args(["run", "--rm", "--network", "host", "--volume", &mbox, IMAGE])
+    let rawlog = std::env::var("IMAPTEST_RAWLOG").ok();
+    // Consistency checkpoints, which only happen while every client stays signed in (so this
+    // one also waits out its own wind-down); the default mix with reconnects and copies; then
+    // states chosen at random, which pipelines commands in unusual orders.
+    for variant in [
+        &["checkpoint=5", "logout=0"][..],
+        &["checkpoint=10"],
+        &["random", "no_tracking"],
+    ] {
+        let mut docker = Command::new("docker");
+        docker.args(["run", "--rm", "--network", "host", "--volume", &mbox]);
+        if let Some(directory) = &rawlog {
+            let volume = format!("{directory}:/log");
+            let owner = std::fs::metadata(directory).expect("rawlog directory");
+            let user = format!("{}:{}", owner.uid(), owner.gid());
+            docker.args(["--volume", &volume, "--workdir", "/log", "--user", &user]);
+        }
+        let output = docker
+            .arg(IMAGE)
             .args([
                 format!("host={}", imap.ip()),
                 format!("port={}", imap.port()),
@@ -99,11 +114,19 @@ fn imaptest_reports_no_errors() {
             .args(["ssl=any-cert", "clients=10", "msgs=30", "mbox=/mbox"])
             .args(["copybox=Archive"])
             .args(variant)
+            .args(rawlog.as_ref().map(|_| "rawlog"))
             .output()
             .expect("run docker");
         check(&output, variant);
     }
 }
+
+/// `\Recent` is never set here (`RECENT 0`), which `imaptest` reports at a checkpoint.
+const NEVER_RECENT: [&str; 3] = [
+    "isn't \\Recent anywhere",
+    "Total RECENT count 0 !=",
+    "Warning: Disabling \\Recent flag tracking",
+];
 
 fn check(output: &std::process::Output, variant: &[&str]) {
     let report = format!(
@@ -119,6 +142,7 @@ fn check(output: &std::process::Output, variant: &[&str]) {
                 .iter()
                 .any(|mark| line.contains(mark))
         })
+        .filter(|line| !NEVER_RECENT.iter().any(|known| line.contains(known)))
         .take(40)
         .collect();
     assert!(

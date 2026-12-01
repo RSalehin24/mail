@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-01.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-157).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-162).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -22,14 +22,14 @@ Last updated: 2026-12-01.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Wait for the running break-test of the IMAP fixes and the fuzz runs; fix what they find.
+1. Break-tests and 30 min fuzz runs are done and their findings fixed (D-162).
 2. Ask the owner (batched, one AskUserQuestion call): (a) `cargo audit` fails because `chrono`, inside the approved `imap-codec`, is marked unmaintained (`RUSTSEC-2026-0543`): `make rust-check` is red until decided; (b) start R4 (submission, queue, relay) with `mail-builder` 2.0.1 and `webpki-roots` 1.0.12 (its licence CDLA-Permissive-2.0 goes into `deny.toml`); (c) the per-account sign-in throttle lets a stranger delay the owner; (d) whether to add a command to create mailboxes before the dashboard.
 3. Not approved yet: 4.8 live real-sender test, 5.9 client matrix, R4 onwards.
 
 ## How to check
 - `make rust-check` (fails only at `cargo audit` until 2a is decided), `make rust-musl`.
 - Opt-in, from `rust/`: `cargo test -p mailadmin --test harness -- --ignored` (corpus, needs public DNS) and `--test imaptest -- --ignored` (needs Docker).
-- Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`.
+- Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`, `imap_framing`.
 
 ## Known limits
 - Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start or to delete mail. Not exercised on a really full filesystem (needs root to mount one); it is not re-created until the next start. Backups (7.8) should leave it out.
@@ -40,6 +40,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - SPF void-lookup limit (2) is not enforced (03 4.1).
 - Large messages are checked one at a time; with slow DNS others wait, and a sender that gives up may send twice.
 - Open SMTP connections are cut without `421` on shutdown.
+- IMAP: a command longer than 64 KiB outside literals ends the connection, which a very long UID list (about 10,000 numbers) reaches. `\Recent` is never set.
 - IMAP: a stranger who fails 5 times against an account also delays the owner's next sign-in there (the approved per-account rule; owner decision pending). `STORE` and `COPY` commit message by message under the store lock, which may be slow for thousands at once on the VM disk (not measured there).
 - For later stages (from break-testing): restoring an older database reuses UIDs under the same UIDVALIDITY, so the restore (7.8) must raise UIDVALIDITY; IMAP CREATE must drop a trailing `/` and cap folders per account (5.3); sign-in must check `accounts.status` and `recovery_required` (7.3); password hashing must not run while the store is held (R2/R5 wiring).
 - `release-switch.sh` runs only `--version` before switching; `check-config` (02 section 9) arrives in R5.

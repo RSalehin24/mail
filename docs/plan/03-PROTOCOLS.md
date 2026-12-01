@@ -85,7 +85,7 @@ Responses: untagged `EXISTS`, `RECENT`, `EXPUNGE`, `FETCH` (flag changes), `FLAG
 ### 5.3 What each needs (exact subset)
 - **FETCH items:** `FLAGS UID INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY BODY[...] BODY.PEEK[...] RFC822 RFC822.HEADER RFC822.TEXT`; sections `HEADER`, `HEADER.FIELDS`, `HEADER.FIELDS.NOT`, `TEXT`, `MIME`, numeric part paths; partial `<offset.count>`. The macros `ALL`, `FAST`, `FULL`.
 - **SEARCH keys:** `ALL ANSWERED DELETED DRAFT FLAGGED SEEN UNSEEN UNANSWERED UNDELETED UNDRAFT UNFLAGGED NEW OLD RECENT KEYWORD UNKEYWORD BEFORE ON SINCE SENTBEFORE SENTON SENTSINCE LARGER SMALLER FROM TO CC BCC SUBJECT BODY TEXT HEADER UID` plus sequence sets, `NOT`, `OR`, parenthesised lists. Charset `UTF-8` and `US-ASCII` only.
-- **Flags:** `\Seen \Answered \Flagged \Deleted \Draft` and user keywords (PERMANENTFLAGS `\*`).
+- **Flags:** `\Seen \Answered \Flagged \Deleted \Draft` and user keywords (PERMANENTFLAGS `\*`). `\Recent` is never set: every mailbox reports `RECENT 0`, so `SEARCH NEW` and `RECENT` find nothing (IMAP4rev2 drops the flag; `imaptest`'s complaints about it are the only ones its run ignores).
 - **Special-use folders:** `\Inbox`, `\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` created on account creation so clients do not have to guess; names fixed (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`, `Archive`), hierarchy delimiter `/`.
 - **UIDs:** per-folder UIDVALIDITY (32-bit, creation time) and monotonic UIDs, never reused; a folder rename keeps UIDVALIDITY (rename of INBOX is not supported).
 - **IDLE:** a change broadcast per account in-process; clients get `EXISTS` and `EXPUNGE` within 1 s; the server sends a keepalive `* OK Still here` every 29 min and drops idle connections after 30 min of silence outside IDLE and 60 min inside.
@@ -136,8 +136,9 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 | Submission rate per account | 100 messages per hour, 500 per day (Brevo free tier is 300 per day: the lower of both applies) |
 | Literal size (IMAP APPEND) | message size limit |
 | Memory per connection | 1 MiB buffers; whole-message buffering only up to 1 MiB, larger spools to disk |
-| IMAP command, outside literals | 64 KiB; literals over 64 KiB only in `APPEND` (added after break-testing) |
-| IMAP large uploads and replies at once | 32 MiB of message data across all connections; a client must move at least 16 KiB/s |
+| IMAP command, outside literals | 64 KiB (added after break-testing) |
+| IMAP literals | at most one over 64 KiB per command, only in `APPEND`; 256 KiB of smaller ones together; 8 KiB before sign-in. A literal the server would wait for in vain (bad tag, authentication data, `IDLE`) ends the connection |
+| IMAP large uploads and replies at once | 32 MiB of message data across all connections; a client must move at least 16 KiB/s, and an upload that sends nothing for 60 s ends |
 | IMAP per command | 32 different `FETCH` items (data at most twice the message), 100 `SEARCH` keys, 500 folders per account |
 
 ## 9. Bounce and failure rules (summary)

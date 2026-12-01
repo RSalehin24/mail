@@ -775,6 +775,21 @@ fn only_real_changes_are_reported_to_others() {
     }
 }
 
+/// The message is marked read before the reply turns out to be too large, so others must
+/// still hear of it.
+#[test]
+fn a_refused_fetch_that_marked_a_message_is_reported() {
+    let mut client = Client::signed_in();
+    let body = "x".repeat(100_000);
+    client.deliver("INBOX", &format!("Subject: big\r\n\r\n{body}\r\n"));
+    client.send("SELECT INBOX");
+    client.session.take_changed();
+    let reply = client.status("FETCH 1 (BODY[] RFC822 BODY[TEXT] RFC822.TEXT)");
+    assert!(reply.contains("too much data"), "{reply}");
+    assert!(client.session.take_changed());
+    assert!(client.send("FETCH 1 FLAGS").contains("\\Seen"));
+}
+
 #[test]
 fn a_message_part_without_a_message_is_described_as_bytes() {
     let mut client = Client::signed_in();
