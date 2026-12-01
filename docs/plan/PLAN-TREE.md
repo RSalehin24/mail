@@ -63,7 +63,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 4.1 | SMTP command parser and state machine (pure), RFC example tests | todo | 2.3 | 5 h 0 min | table tests, fuzz target 30 min clean | |
 | 4.2 | Listener, STARTTLS, limits, timeouts, per-IP permits | done | 4.1 | 5 h 0 min | slow-loris and limit tests | |
 | 4.3 | TLS (rustls) with a static certificate; hot swap point | done | 4.2 | 2 h 30 min | TLS 1.2/1.3 test, injection test | |
-| 4.4 | Recipient resolution: domains, delivery alias rewrite, plus tags, postmaster | todo | 3.3 | 3 h 0 min | rewrite table tests, 04 section 3 | |
+| 4.4 | Recipient resolution: domains, delivery alias rewrite, plus tags, postmaster | done | 3.3 | 3 h 0 min | rewrite table tests, 04 section 3 | |
 | 4.5 | Message intake: size, headers, trace headers, fsync before 250 | todo | 3.2, 4.2 | 3 h 0 min | crash test passes | |
 | 4.6 | SPF, DKIM, DMARC, require-MX with quarantine to Junk | todo | 4.5 | 8 h 0 min | corpus behaves as 03 says | approved (D-153) |
 | 4.7 | Resolver with timeouts and negative cache; fake resolver for tests | todo | 4.6 | 2 h 0 min | tests with fake DNS | |

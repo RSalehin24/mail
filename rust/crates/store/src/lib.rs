@@ -12,6 +12,7 @@ mod files;
 mod folders;
 mod messages;
 mod quarantine;
+mod recipients;
 mod schema;
 mod store;
 
