@@ -61,7 +61,7 @@ fn brevo(credential: Option<&str>) -> Value {
         "username": "relay-user@example.com",
     });
     if let Some(credential) = credential {
-        body["credential"] = json!(credential);
+        support::set(&mut body, "credential", json!(credential));
     }
     body
 }
@@ -79,12 +79,12 @@ async fn settings_are_saved_sealed_masked_and_kept_when_left_out() {
         .await;
     reply.assert_error(400, "relay_credential_required");
     let mut other = brevo(Some("key"));
-    other["host"] = json!("smtp.example.org");
+    support::set(&mut other, "host", json!("smtp.example.org"));
     let reply = client.post_in(&session, "/api/settings/relay", other).await;
     reply.assert_error(400, "invalid_relay_endpoint");
     let mut implicit = brevo(Some("key"));
-    implicit["port"] = json!(465);
-    implicit["tls_mode"] = json!("tls");
+    support::set(&mut implicit, "port", json!(465));
+    support::set(&mut implicit, "tls_mode", json!("tls"));
     let reply = client
         .post_in(&session, "/api/settings/relay", implicit)
         .await;

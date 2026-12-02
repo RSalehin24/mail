@@ -24,6 +24,13 @@ use tokio::sync::watch;
 
 pub const OWNER: &str = "owner@example.org";
 
+/// Sets one field of a JSON object.
+pub fn set(body: &mut serde_json::Value, key: &str, value: serde_json::Value) {
+    body.as_object_mut()
+        .expect("an object")
+        .insert(key.to_owned(), value);
+}
+
 /// A dashboard with the store and keys behind it, for tests that reach past the routes.
 pub struct Parts {
     pub dashboard: Dashboard,

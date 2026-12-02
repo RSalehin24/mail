@@ -134,7 +134,7 @@ async fn bad_addresses_passwords_and_fields_are_refused_before_anything_is_store
     ];
     for password in passwords {
         let mut body = base.clone();
-        body["password"] = json!(password);
+        support::set(&mut body, "password", json!(password));
         bodies.push(body);
     }
     for (key, value) in [
@@ -143,11 +143,11 @@ async fn bad_addresses_passwords_and_fields_are_refused_before_anything_is_store
         ("path", "/etc/shadow"),
     ] {
         let mut body = base.clone();
-        body[key] = json!(value);
+        support::set(&mut body, key, json!(value));
         bodies.push(body);
     }
     let mut not_a_uuid = base.clone();
-    not_a_uuid["request_id"] = json!("not-a-uuid");
+    support::set(&mut not_a_uuid, "request_id", json!("not-a-uuid"));
     bodies.push(not_a_uuid);
     for (index, body) in bodies.into_iter().enumerate() {
         let reply = client.post_in(&session, "/api/accounts/create", body).await;
