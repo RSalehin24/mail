@@ -66,6 +66,15 @@ pub enum StoreError {
     /// No more UIDs can be assigned in this folder.
     #[error("folder has no free UID")]
     UidExhausted,
+    /// A domain of that name exists already.
+    #[error("domain already exists")]
+    DomainExists,
+    /// The primary domain cannot be removed.
+    #[error("primary domain")]
+    DomainPrimary,
+    /// A mailbox or rule still uses the domain.
+    #[error("domain in use")]
+    DomainInUse,
     /// The rules changed since the client read them.
     #[error("settings changed")]
     RevisionChanged,

@@ -19,7 +19,7 @@ impl Store {
         }
         self.connection.execute(
             "INSERT INTO domains (name, is_primary, state, inbound, created)
-             VALUES (?1, 1, 'active', 'cloudflare', ?2) ON CONFLICT (name) DO NOTHING",
+             VALUES (?1, 1, 'active', 'direct', ?2) ON CONFLICT (name) DO NOTHING",
             params![name, now],
         )?;
         Ok(())

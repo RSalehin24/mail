@@ -11,11 +11,13 @@ use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
     Changes, ConnectionLimits, DeliverySettings, HttpsClient, ImapBackend, ImapServer,
     ImapSettings, LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer,
-    SmtpSettings, Storage, Submission, SubmissionSettings, Timeouts, TlsSource, trusted_roots,
+    SmtpSettings, Storage, Submission, SubmissionSettings, SystemDns, Timeouts, TlsSource,
+    trusted_roots,
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
+use mailadmin_web::domains::{DomainsDesk, refresh_checks};
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{
     Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
@@ -151,8 +153,11 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         stop.send_replace(true);
     });
     let web = async {
-        if let Some((server, listener)) = web {
-            server.serve(listener, requested(stopped.clone())).await;
+        if let Some((server, listener, domains)) = web {
+            tokio::join!(
+                server.serve(listener, requested(stopped.clone())),
+                refresh_checks(domains, requested(stopped.clone()))
+            );
         }
     };
     let imap = match (listeners.imap, tls) {
@@ -209,7 +214,7 @@ fn web_server(
     config: &Config,
     listener: TcpListener,
     shared: Shared,
-) -> Result<(HttpsServer, TcpListener), Box<dyn Error>> {
+) -> Result<(HttpsServer, TcpListener, DomainsDesk), Box<dyn Error>> {
     let owner = config
         .web_owner
         .as_ref()
@@ -227,6 +232,11 @@ fn web_server(
         owner.as_str(),
     )
     .with_email_codes(config.postmaster.as_str());
+    let domains = DomainsDesk::new(
+        Arc::clone(&store),
+        Arc::new(SystemDns::new()?),
+        (&config.primary_domain, &config.hostname),
+    );
     let roots = trusted_roots()?;
     let source = SavedRelaySource::new(
         Arc::clone(&store),
@@ -248,6 +258,7 @@ fn web_server(
         mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
+        domains: domains.clone(),
         hostname: config.hostname.clone(),
     };
     let routes = router(
@@ -256,7 +267,7 @@ fn web_server(
     );
     let server = HttpsServer::new(HttpsSettings::default(), routes, tls);
     announce("web", &listener)?;
-    Ok((server, listener))
+    Ok((server, listener, domains))
 }
 
 fn announce(component: &str, listener: &TcpListener) -> std::io::Result<()> {

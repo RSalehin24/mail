@@ -4,14 +4,16 @@
 
 pub mod client;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
-use mailadmin_net::HttpsClient;
+use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
 use mailadmin_store::Store;
+use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
@@ -25,6 +27,56 @@ use tokio::sync::watch;
 
 pub const OWNER: &str = "owner@example.org";
 
+/// A fixed DNS table for the domain checks; unknown names are `Missing`.
+#[derive(Debug, Default)]
+pub struct FakeDns {
+    pub mx: Mutex<HashMap<String, Lookup<Vec<String>>>>,
+    pub txt: Mutex<HashMap<String, Lookup<Vec<String>>>>,
+    pub cname: Mutex<HashMap<String, Lookup<Vec<String>>>>,
+}
+
+impl FakeDns {
+    fn answer<'a>(table: &Mutex<HashMap<String, Lookup<Vec<String>>>>, name: &str) -> Answer<'a> {
+        let found = table
+            .lock()
+            .expect("table")
+            .get(name)
+            .cloned()
+            .unwrap_or(Lookup::Missing);
+        Box::pin(async move { found })
+    }
+
+    /// Everything a working subdomain has.
+    pub fn complete(&self, domain: &str) {
+        self.mx
+            .lock()
+            .expect("mx")
+            .insert(domain.to_owned(), Lookup::Found(vec![HOST.to_owned()]));
+        self.txt.lock().expect("txt").insert(
+            domain.to_owned(),
+            Lookup::Found(vec!["v=spf1 include:spf.brevo.com ~all".to_owned()]),
+        );
+        self.cname.lock().expect("cname").insert(
+            format!("brevo1._domainkey.{domain}"),
+            Lookup::Found(vec!["b1.example.dkim.brevo.com".to_owned()]),
+        );
+    }
+}
+
+impl DomainDns for FakeDns {
+    fn mx<'a>(&'a self, name: &'a str) -> Answer<'a> {
+        Self::answer(&self.mx, name)
+    }
+
+    fn txt<'a>(&'a self, name: &'a str) -> Answer<'a> {
+        Self::answer(&self.txt, name)
+    }
+
+    fn cname<'a>(&'a self, name: &'a str) -> Answer<'a> {
+        Self::answer(&self.cname, name)
+    }
+}
+
 /// Sets one field of a JSON object.
 pub fn set(body: &mut serde_json::Value, key: &str, value: serde_json::Value) {
     body.as_object_mut()
@@ -37,6 +89,7 @@ pub struct Parts {
     pub dashboard: Dashboard,
     pub store: Arc<Mutex<Store>>,
     pub keys: Arc<SecretKeys>,
+    pub dns: Arc<FakeDns>,
 }
 
 /// A dashboard over a new store in `directory`, with its sealing keys.
@@ -104,6 +157,7 @@ fn over(
     store.ensure_primary_domain(DOMAIN, 1).expect("domain");
     let store = Arc::new(Mutex::new(store));
     let keys = Arc::new(keys);
+    let dns = Arc::new(FakeDns::default());
     let hasher = Arc::new(PasswordHasher::new());
     let auth = Authenticator::new(
         Arc::clone(&store),
@@ -132,12 +186,18 @@ fn over(
         mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
+        domains: DomainsDesk::new(
+            Arc::clone(&store),
+            Arc::clone(&dns) as Arc<dyn DomainDns>,
+            (DOMAIN, HOST),
+        ),
         hostname: HOST.to_owned(),
     };
     Parts {
         dashboard,
         store,
         keys,
+        dns,
     }
 }
 

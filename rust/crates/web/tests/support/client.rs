@@ -19,6 +19,7 @@ pub struct Client {
     pub app: axum::Router,
     pub store: Arc<Mutex<Store>>,
     pub keys: Arc<SecretKeys>,
+    pub dns: Arc<super::FakeDns>,
 }
 
 impl Client {
@@ -40,6 +41,7 @@ impl Client {
             app,
             store: parts.store,
             keys: parts.keys,
+            dns: parts.dns,
         };
         (client, token.expose().clone())
     }

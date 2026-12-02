@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-03.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-202).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-203).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -28,7 +28,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 
 ## Next action
 1. R4 complete (2026-12-02): 6.6 sent through Brevo, SPF, DKIM and DMARC pass at Gmail (D-188).
-2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. 7.6 forwarding routes built and break-tested (D-200 direct MX at cutover, no Worker sync; D-201, D-202). Next 7.7 domains (the primary's inbound mode becomes `direct`).
+2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. 7.6 forwarding routes built and break-tested (D-200 direct MX at cutover, no Worker sync; D-201, D-202). 7.7 domains built (D-203). Next 7.9 monitors and alerts, 7.10 deleted-mailbox archive, 7.11 boot DNS update, 7.8 backup; 7.1 ACME code offline (live run blocked on a DNS token).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
 ## How to check

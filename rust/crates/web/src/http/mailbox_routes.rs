@@ -152,6 +152,9 @@ struct CreateRequest {
     display_name: String,
     #[serde(default)]
     notes: String,
+    /// Create on a `pending` domain (DNS not checked yet), 01-FRONTEND section 6.3.
+    #[serde(default)]
+    allow_pending_domain: bool,
 }
 
 impl CreateRequest {
@@ -184,7 +187,22 @@ async fn create(
     body: Body<CreateRequest>,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Session, true)).await?;
+    let allow_pending = body.0.allow_pending_domain;
     let creation = body.0.creation()?;
+    let (domains, name) = (
+        dashboard.domains.clone(),
+        creation.address.domain().to_owned(),
+    );
+    let domain = tokio::task::spawn_blocking(move || domains.get(&name))
+        .await
+        .map_err(|_| ApiError::INTERNAL_ERROR)?;
+    match domain {
+        Ok(domain) if domain.state == "pending" && !allow_pending => {
+            return Err(ApiError::new(StatusCode::CONFLICT, "domain_not_active"));
+        }
+        Ok(_) => {}
+        Err(_) => return Err(refusal(MailboxError::InvalidAddress)),
+    }
     let request_id = creation.request_id.clone();
     let mailboxes = dashboard.mailboxes.clone();
     blocking(move || mailboxes.create(&creation, now())).await?;
