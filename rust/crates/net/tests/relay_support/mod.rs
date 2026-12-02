@@ -48,12 +48,26 @@ pub struct Relay {
 
 /// A relay on loopback whose certificate names `certified`; the client trusts that certificate.
 pub async fn relay(script: Script, certified: &str) -> Relay {
+    relay_serving(script, certified, 1).await
+}
+
+/// A relay that serves `connections` connections one after another; the transcript holds
+/// them all, in order.
+pub async fn relay_serving(script: Script, certified: &str, connections: usize) -> Relay {
     let directory = tempfile::tempdir().expect("directory");
     let pair = certificate(directory.path(), certified);
     let tls = Arc::new(TlsSource::from_pem(&pair.chain, &pair.key).expect("tls"));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
-    let done = tokio::spawn(serve(listener, tls, script));
+    let done = tokio::spawn(async move {
+        let mut all = Transcript::default();
+        for _ in 0..connections {
+            let one = serve(&listener, Arc::clone(&tls), script).await;
+            all.commands.extend(one.commands);
+            all.data.extend(one.data);
+        }
+        all
+    });
     let settings = RelaySettings {
         host: "localhost".to_owned(),
         port,
@@ -84,7 +98,7 @@ fn trusting(chain: &[u8]) -> Arc<ClientConfig> {
     Arc::new(config)
 }
 
-async fn serve(listener: TcpListener, tls: Arc<TlsSource>, script: Script) -> Transcript {
+async fn serve(listener: &TcpListener, tls: Arc<TlsSource>, script: Script) -> Transcript {
     let mut transcript = Transcript::default();
     let (tcp, _) = listener.accept().await.expect("accept");
     if script.silent {

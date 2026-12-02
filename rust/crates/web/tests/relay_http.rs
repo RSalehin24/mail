@@ -340,3 +340,88 @@ async fn without_an_api_key_the_quota_is_not_configured() {
     let quota = client.get_in(&session, "/api/settings/relay/quota").await;
     assert_eq!(text(&quota.json(), "state"), "not_configured");
 }
+
+/// The code in a sign-in code message.
+fn code_in(message: &[u8]) -> String {
+    let text = String::from_utf8_lossy(message);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("Code: "))
+        .expect("code line");
+    line.trim_start_matches("Code: ").trim().to_owned()
+}
+
+#[tokio::test]
+async fn an_emailed_code_signs_in_once_and_resends_wait_a_minute() {
+    // Two connections: the confirmed delivery test and the code mail.
+    let fake = relay_support::relay_serving(Script::default(), "localhost", 2).await;
+    let (client, token) = Client::trusting(std::sync::Arc::clone(&fake.settings.tls));
+    let session = recent_session(&client, &token).await;
+    let cookie = format!(
+        "Cookie: {}\r\nX-CSRF-Token: {}\r\n",
+        session.cookie, session.csrf
+    );
+    let path = "/api/security/email-authentication";
+    let early = client
+        .send("PUT", path, &cookie, &json!({ "enabled": true }))
+        .await;
+    early.assert_error(409, "email_delivery_confirmation_required");
+    point_at(&client, &fake);
+    let tested = client
+        .post_in(
+            &session,
+            "/api/settings/relay/test",
+            json!({ "mode": "delivery" }),
+        )
+        .await;
+    let id = text(&tested.json(), "test_id");
+    let confirm = format!("/api/relay-tests/{id}/confirm");
+    assert_eq!(
+        client.post_in(&session, &confirm, json!({})).await.status,
+        200
+    );
+    let on = client
+        .send("PUT", path, &cookie, &json!({ "enabled": true }))
+        .await;
+    assert_eq!(on.status, 200, "{}", on.body);
+
+    let login = client
+        .post(
+            "/api/login",
+            json!({ "email": OWNER, "password": PASSWORD }),
+        )
+        .await;
+    assert_eq!(login.json().get("email_otp_available"), Some(&json!(true)));
+    let challenge = text(&login.json(), "challenge");
+    let sent = client
+        .post(
+            "/api/2fa/send-otp",
+            json!({ "challenge": challenge, "purpose": "login" }),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    assert_eq!(text(&sent.json(), "state"), "sent");
+    let again = client
+        .post(
+            "/api/2fa/send-otp",
+            json!({ "challenge": challenge, "purpose": "login" }),
+        )
+        .await;
+    again.assert_error(429, "otp_resend_limited");
+
+    let transcript = fake.done.await.expect("relay");
+    let mail = transcript.data.last().expect("code mail");
+    let code = code_in(mail);
+    let wrong = json!({ "challenge": challenge, "factor": "email", "code": "000000x" });
+    client
+        .post("/api/2fa/verify", wrong)
+        .await
+        .assert_error(401, "authentication_failed");
+    let right = json!({ "challenge": challenge, "factor": "email", "code": code });
+    let verified = client.post("/api/2fa/verify", right.clone()).await;
+    assert_eq!(verified.status, 200, "{}", verified.body);
+    client
+        .post("/api/2fa/verify", right)
+        .await
+        .assert_error(401, "authentication_failed");
+}

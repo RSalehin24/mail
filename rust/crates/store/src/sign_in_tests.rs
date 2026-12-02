@@ -364,3 +364,80 @@ fn extreme_times_do_not_overflow_the_budget() {
         store.reserve(&reservation).expect("no panic");
     }
 }
+
+#[test]
+fn an_emailed_code_works_once_within_five_attempts_and_five_minutes() {
+    let mut store = fixture().store;
+    let login = challenge("c1", ChallengePurpose::Login, None);
+    store.add_challenge(&login).expect("challenge");
+    assert_eq!(
+        store.issue_email_code("c1", "right", NOW).expect("issue"),
+        None
+    );
+    // A second code within a minute must wait.
+    assert_eq!(
+        store
+            .issue_email_code("c1", "other", NOW + 10)
+            .expect("issue"),
+        Some(50)
+    );
+    let new = session("s1");
+    let mut try_code = |verifier: &str, now: i64| {
+        let factor = Factor::Email(verifier.to_owned());
+        store
+            .answer_challenge(&Answer {
+                challenge: &login,
+                factor: &factor,
+                new_session: Some(&new),
+                now,
+            })
+            .expect("answer")
+    };
+    for _ in 0..4 {
+        assert!(!try_code("wrong", NOW + 1));
+    }
+    assert!(try_code("right", NOW + 1), "the fifth attempt still counts");
+    assert!(!try_code("right", NOW + 2), "used once");
+}
+
+#[test]
+fn an_emailed_code_expires_runs_out_of_attempts_and_can_be_voided() {
+    let mut store = fixture().store;
+    let new = session("s1");
+    for (digest, setup, at, expected) in [
+        ("late", 0, NOW + 300, false),
+        ("tried", 5, NOW, false),
+        ("void", -1, NOW, false),
+        ("fresh", 0, NOW, true),
+    ] {
+        let login = challenge(digest, ChallengePurpose::Login, None);
+        store.add_challenge(&login).expect("challenge");
+        store.issue_email_code(digest, "code", NOW).expect("issue");
+        let factor = Factor::Email("code".into());
+        let wrong = Factor::Email("wrong".into());
+        for _ in 0..setup.max(0) {
+            let answer = Answer {
+                challenge: &login,
+                factor: &wrong,
+                new_session: Some(&new),
+                now: NOW,
+            };
+            assert!(!store.answer_challenge(&answer).expect("answer"));
+        }
+        if setup < 0 {
+            store.void_email_code(digest).expect("void");
+        }
+        let fresh = session(&format!("s-{digest}"));
+        let answer = Answer {
+            challenge: &login,
+            factor: &factor,
+            new_session: Some(&fresh),
+            now: at,
+        };
+        assert_eq!(
+            store.answer_challenge(&answer).expect("answer"),
+            expected,
+            "{digest}"
+        );
+    }
+}

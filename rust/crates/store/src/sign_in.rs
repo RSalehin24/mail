@@ -76,7 +76,17 @@ pub enum Factor {
     TotpStep(i64),
     /// Digest of a recovery code; it must be unused.
     Recovery(String),
+    /// Digest of an emailed code; it must match the one sent for this challenge, unused,
+    /// unexpired, within five attempts.
+    Email(String),
 }
+
+/// Attempts an emailed code allows.
+const EMAIL_ATTEMPTS: i64 = 5;
+/// How long an emailed code is valid.
+const EMAIL_CODE_SECONDS: i64 = 300;
+/// How long before another code may be sent for the same challenge.
+const EMAIL_RESEND_SECONDS: i64 = 60;
 
 /// A challenge answered with a factor.
 #[derive(Debug, Clone, Copy)]
@@ -198,7 +208,7 @@ impl Store {
     /// and never after it expired or a security change voided it; then nothing is consumed.
     pub fn answer_challenge(&mut self, answer: &Answer<'_>) -> Result<bool, StoreError> {
         let transaction = self.immediate()?;
-        let valid = still_open(&transaction, answer)? && consume(&transaction, answer.factor)?;
+        let valid = still_open(&transaction, answer)? && consume(&transaction, answer)?;
         if valid {
             complete(&transaction, answer)?;
         }
@@ -210,6 +220,49 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(valid)
+    }
+
+    /// Records the code emailed for a challenge, replacing an earlier one. Returns the seconds
+    /// to wait instead when the last code went out less than a minute ago.
+    pub fn issue_email_code(
+        &mut self,
+        challenge: &str,
+        verifier: &str,
+        now: i64,
+    ) -> Result<Option<i64>, StoreError> {
+        let transaction = self.immediate()?;
+        let resend_after: Option<i64> = transaction
+            .query_row(
+                "SELECT resend_after FROM otp_codes WHERE challenge_hash = ?1",
+                [challenge],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(after) = resend_after.filter(|after| *after > now) {
+            return Ok(Some(after - now));
+        }
+        transaction.execute(
+            "INSERT OR REPLACE INTO otp_codes
+             (challenge_hash, verifier, expiry, attempts, resend_after, consumed)
+             VALUES (?1, ?2, ?3, 0, ?4, 0)",
+            params![
+                challenge,
+                verifier,
+                now.saturating_add(EMAIL_CODE_SECONDS),
+                now.saturating_add(EMAIL_RESEND_SECONDS)
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(None)
+    }
+
+    /// Voids the code of a challenge whose mail could not be sent.
+    pub fn void_email_code(&mut self, challenge: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE otp_codes SET consumed = 1 WHERE challenge_hash = ?1",
+            [challenge],
+        )?;
+        Ok(())
     }
 
     /// The session with this digest, if any.
@@ -432,8 +485,8 @@ fn session_from(row: &Row<'_>) -> rusqlite::Result<Session> {
 }
 
 /// Uses up a factor; `false` if it was already used or never valid.
-fn consume(connection: &Connection, factor: &Factor) -> Result<bool, StoreError> {
-    let changed = match factor {
+fn consume(connection: &Connection, answer: &Answer<'_>) -> Result<bool, StoreError> {
+    let changed = match answer.factor {
         Factor::TotpStep(step) => connection.execute(
             "UPDATE admin_auth SET last_step = ?1 WHERE id = 1 AND last_step < ?1",
             [step],
@@ -442,8 +495,30 @@ fn consume(connection: &Connection, factor: &Factor) -> Result<bool, StoreError>
             "UPDATE recovery_codes SET consumed = 1 WHERE verifier = ?1 AND consumed = 0",
             [verifier],
         )?,
+        Factor::Email(verifier) => email_code(connection, answer, verifier)?,
     };
     Ok(changed == 1)
+}
+
+/// Counts an attempt at the emailed code of the challenge, then uses it up if it matches.
+fn email_code(
+    connection: &Connection,
+    answer: &Answer<'_>,
+    verifier: &str,
+) -> Result<usize, StoreError> {
+    let challenge = &answer.challenge.digest;
+    let counted = connection.execute(
+        "UPDATE otp_codes SET attempts = attempts + 1 WHERE challenge_hash = ?1
+         AND consumed = 0 AND expiry > ?2 AND attempts < ?3",
+        params![challenge, answer.now, EMAIL_ATTEMPTS],
+    )?;
+    if counted == 0 {
+        return Ok(0);
+    }
+    Ok(connection.execute(
+        "UPDATE otp_codes SET consumed = 1 WHERE challenge_hash = ?1 AND verifier = ?2",
+        params![challenge, verifier],
+    )?)
 }
 
 /// Whether the challenge still exists unexpired under the current revision, with its session

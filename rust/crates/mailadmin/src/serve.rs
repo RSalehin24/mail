@@ -224,7 +224,8 @@ fn web_server(
         Arc::clone(&keys),
         Arc::clone(&hasher),
         owner.as_str(),
-    );
+    )
+    .with_email_codes(config.postmaster.as_str());
     let roots = trusted_roots()?;
     let source = SavedRelaySource::new(
         Arc::clone(&store),

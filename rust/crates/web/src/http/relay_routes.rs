@@ -54,6 +54,7 @@ pub(crate) fn refusal(error: DeskError) -> ApiError {
             return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited").retry_after(wait);
         }
         DeskError::QuotaUnavailable => (StatusCode::BAD_GATEWAY, "quota_unavailable"),
+        DeskError::DeliveryFailed => (StatusCode::SERVICE_UNAVAILABLE, "email_delivery_failed"),
         DeskError::Internal => return ApiError::INTERNAL_ERROR,
     };
     ApiError::new(status, code)

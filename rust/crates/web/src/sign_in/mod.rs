@@ -5,6 +5,7 @@
 //! Argon2id never runs while the store is held: the password is checked between two short
 //! store visits, and the second visit refuses if the sign-in record changed meanwhile.
 
+mod email;
 mod security;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,6 +20,7 @@ use mailadmin_store::{
 
 use crate::{KeyError, SecretKeys, TotpSecret};
 
+pub use email::EmailStatus;
 pub use security::Setup;
 
 /// How long a challenge waits for its second factor.
@@ -71,6 +73,12 @@ pub enum AuthError {
     /// Emailed codes are not available.
     #[error("email code unavailable")]
     EmailUnavailable,
+    /// A code was sent less than a minute ago; wait this many seconds.
+    #[error("email code resend limited")]
+    ResendLimited(i64),
+    /// Emailed codes cannot be turned on before a delivery is confirmed.
+    #[error("email delivery not confirmed")]
+    DeliveryUnconfirmed,
     /// The new password does not meet the rule.
     #[error("invalid master password")]
     InvalidPassword,
@@ -150,6 +158,8 @@ pub struct Authenticator {
     keys: Arc<SecretKeys>,
     hasher: Arc<PasswordHasher>,
     owner: String,
+    /// Where emailed codes come from; `None` offers no emailed codes.
+    code_sender: Option<String>,
 }
 
 impl Authenticator {
@@ -166,6 +176,7 @@ impl Authenticator {
             keys,
             hasher,
             owner: owner.to_owned(),
+            code_sender: None,
         }
     }
 
@@ -294,31 +305,6 @@ impl Authenticator {
         Ok(())
     }
 
-    /// Whether emailed codes can be used. They need the relay settings of 7.5; until then never.
-    #[must_use]
-    pub fn email_available(&self) -> bool {
-        false
-    }
-
-    /// Sends an emailed code for a challenge. Not available until 7.5 (see `email_available`);
-    /// the challenge is still checked first, as the old dashboard did.
-    pub fn send_email_code(
-        &self,
-        challenge: &Secret<String>,
-        session: Option<&Secret<String>>,
-        now: i64,
-    ) -> Result<(), AuthError> {
-        let (purpose, owner) = match session {
-            Some(token) => (
-                ChallengePurpose::Reauth,
-                Some(self.session(token, Need::Session, now)?),
-            ),
-            None => (ChallengePurpose::Login, None),
-        };
-        self.valid_challenge(challenge, (purpose, owner.as_deref()), now)?;
-        Err(AuthError::EmailUnavailable)
-    }
-
     /// Reserves one attempt from the sign-in budget of `peer`.
     fn reserve(&self, peer: &str, now: i64) -> Result<(), AuthError> {
         let reservation = Reservation {
@@ -437,7 +423,7 @@ impl Authenticator {
     fn factor(&self, attempt: &FactorAttempt, now: i64) -> Result<Factor, AuthError> {
         let code = attempt.code.expose();
         match attempt.kind {
-            FactorKind::Email => Err(AuthError::EmailUnavailable),
+            FactorKind::Email => self.email_factor(attempt),
             FactorKind::Recovery => Ok(Factor::Recovery(self.keys.digest(code, RECOVERY_PURPOSE))),
             FactorKind::Totp => {
                 let step = self.totp_secret()?.matching_step(code, now);

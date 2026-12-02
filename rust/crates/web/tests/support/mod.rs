@@ -109,7 +109,8 @@ fn over(
         Arc::clone(&keys),
         Arc::clone(&hasher),
         OWNER,
-    );
+    )
+    .with_email_codes(&format!("mail@{DOMAIN}"));
     let source = SavedRelaySource::new(
         Arc::clone(&store),
         Arc::clone(&keys),

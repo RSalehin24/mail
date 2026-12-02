@@ -14,7 +14,7 @@ use mailadmin_store::{
 };
 use serde_json::Value;
 
-use crate::notices::{Notice, delivery_test};
+use crate::notices::{Notice, delivery_test, sign_in_code};
 use crate::relay::{CREDENTIAL_PURPOSE, SavedRelaySource};
 use crate::{SecretKeys, http::RequestId};
 
@@ -67,6 +67,9 @@ pub enum DeskError {
     /// Brevo did not answer usefully.
     #[error("quota unavailable")]
     QuotaUnavailable,
+    /// The relay did not take the code mail.
+    #[error("email delivery failed")]
+    DeliveryFailed,
     /// A failure the client cannot fix.
     #[error("internal error")]
     Internal,
@@ -276,6 +279,33 @@ impl RelayDesk {
         })
     }
 
+    /// Mails an emailed sign-in code to the owner from the code sender. Spends the send budget
+    /// of `peer`, as the old dashboard did.
+    pub async fn send_code(
+        &self,
+        code: &mailadmin_core::Secret<String>,
+        peer: &str,
+        now: i64,
+    ) -> Result<(), DeskError> {
+        self.reserve(peer, now)?;
+        let saved = self.lock()?.relay()?.ok_or(DeskError::NotConfigured)?;
+        let settings = self.source.settings(&saved).ok_or(DeskError::Internal)?;
+        let sender = Address::parse(&self.code_sender).map_err(|_| DeskError::Internal)?;
+        let unique = format!("code.{}", random_hex()?);
+        let notice = Notice {
+            from: sender.as_str(),
+            to: &self.owner,
+            hostname: &self.hostname,
+            now,
+            unique: &unique,
+        };
+        let message = sign_in_code(&notice, code.expose()).map_err(|_| DeskError::Internal)?;
+        match attempt(&settings, (&sender, &self.owner), Some(message)).await {
+            (_, true) => Ok(()),
+            _ => Err(DeskError::DeliveryFailed),
+        }
+    }
+
     /// Records that the owner received a test message.
     pub fn confirm(&self, test_id: &str, now: i64) -> Result<(), DeskError> {
         let recipients = (self.owner.as_str(), self.code_sender.as_str());
@@ -394,11 +424,7 @@ impl RelayDesk {
     }
 
     fn test_message(&self, sender: &Address, id: &str, now: i64) -> Result<Vec<u8>, DeskError> {
-        let mut unique = [0_u8; 8];
-        SystemRandom::new()
-            .fill(&mut unique)
-            .map_err(|_| DeskError::Internal)?;
-        let unique = format!("test.{}", mailadmin_core::hex(&unique));
+        let unique = format!("test.{}", random_hex()?);
         let notice = Notice {
             from: sender.as_str(),
             to: &self.owner,
@@ -418,6 +444,15 @@ impl RelayDesk {
 enum Kept {
     Login,
     ApiKey,
+}
+
+/// Eight random bytes in hex, for `Message-ID`s.
+fn random_hex() -> Result<String, DeskError> {
+    let mut bytes = [0_u8; 8];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| DeskError::Internal)?;
+    Ok(mailadmin_core::hex(&bytes))
 }
 
 fn check_endpoint(input: &RelayInput) -> Result<(), DeskError> {

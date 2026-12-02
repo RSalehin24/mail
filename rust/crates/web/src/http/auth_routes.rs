@@ -11,16 +11,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::error::ApiError;
+use super::relay_routes::refusal as relay_refusal;
 use super::server::ClientAddress;
 use super::state::{
     Body, Dashboard, authorized, blocking, clearing_cookie, now, peer, require_session,
     with_cookie, within,
 };
 use crate::TotpOffer;
-use crate::sign_in::{Credentials, FactorAttempt, FactorKind, GRANT_SECONDS, Need, Setup};
-
-/// The sender of emailed sign-in codes, shown on the security page.
-const CODE_SENDER: &str = "mail@rsalehin24.me";
+use crate::sign_in::{
+    Credentials, EmailStatus, FactorAttempt, FactorKind, GRANT_SECONDS, Need, Setup,
+};
 
 /// The sign-in and security routes, below `/api`.
 pub(crate) fn routes(dashboard: &Dashboard) -> Router<Dashboard> {
@@ -131,8 +131,11 @@ async fn login(
 ) -> Reply {
     let credentials = body.0.credentials(&client)?;
     let auth = dashboard.auth;
-    let available = auth.email_available();
-    let challenge = blocking(move || auth.login(&credentials, now())).await?;
+    let (challenge, available) = blocking(move || {
+        let challenge = auth.login(&credentials, now())?;
+        Ok((challenge, auth.email_available()))
+    })
+    .await?;
     reply(json!({ "challenge": challenge.expose(), "email_otp_available": available }))
 }
 
@@ -202,16 +205,25 @@ enum CodePurpose {
 async fn send_code(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
+    client: Client,
     body: Body<CodeRequest>,
 ) -> Reply {
     let Body(request) = body;
     within(&request.challenge, 128)?;
+    let peer = client_peer(&client)?;
     let session = match request.purpose {
         CodePurpose::Login => None,
         CodePurpose::Reauth => Some(authorized(&dashboard, &headers, (Need::Session, true)).await?),
     };
-    let (auth, challenge) = (dashboard.auth, Secret::new(request.challenge));
-    blocking(move || auth.send_email_code(&challenge, session.as_ref(), now())).await?;
+    let challenge = Secret::new(request.challenge);
+    let (auth, issued_for) = (dashboard.auth.clone(), challenge.clone());
+    let code =
+        blocking(move || auth.issue_email_code(&issued_for, session.as_ref(), now())).await?;
+    if let Err(error) = dashboard.relay.send_code(&code, &peer, now()).await {
+        let auth = dashboard.auth.clone();
+        blocking(move || auth.void_email_code(&challenge)).await?;
+        return Err(relay_refusal(error));
+    }
     reply(json!({ "state": "sent", "expires_in": "300", "resend_after": "60" }))
 }
 
@@ -254,8 +266,11 @@ async fn reauth(
     let token = authorized(&dashboard, &headers, (Need::Session, true)).await?;
     let credentials = body.0.credentials(&client)?;
     let auth = dashboard.auth;
-    let available = auth.email_available();
-    let challenge = blocking(move || auth.reauth(&credentials, &token, now())).await?;
+    let (challenge, available) = blocking(move || {
+        let challenge = auth.reauth(&credentials, &token, now())?;
+        Ok((challenge, auth.email_available()))
+    })
+    .await?;
     reply(json!({ "challenge": challenge.expose(), "email_otp_available": available }))
 }
 
@@ -330,11 +345,10 @@ async fn replace_totp(
     ))
 }
 
-/// Emailed codes need confirmed relay delivery, which arrives with the relay settings (7.5);
-/// until then they are off and cannot be turned on.
-async fn email_status(State(dashboard): State<Dashboard>, headers: HeaderMap) -> Reply {
-    authorized(&dashboard, &headers, (Need::Session, false)).await?;
-    reply(email_json(&dashboard))
+async fn email_status(State(dashboard): State<Dashboard>) -> Reply {
+    let auth = dashboard.auth.clone();
+    let status = blocking(move || auth.email_status()).await?;
+    reply(email_json(&dashboard, status))
 }
 
 #[derive(Deserialize)]
@@ -348,22 +362,18 @@ async fn save_email(
     headers: HeaderMap,
     body: Body<EmailRequest>,
 ) -> Reply {
-    authorized(&dashboard, &headers, (Need::Recent, true)).await?;
-    if body.0.enabled {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "email_delivery_confirmation_required",
-        ));
-    }
-    reply(email_json(&dashboard))
+    let token = authorized(&dashboard, &headers, (Need::Recent, true)).await?;
+    let (auth, enabled) = (dashboard.auth.clone(), body.0.enabled);
+    let status = blocking(move || auth.set_email_codes(&token, enabled, now())).await?;
+    reply(email_json(&dashboard, status))
 }
 
-fn email_json(dashboard: &Dashboard) -> Value {
+fn email_json(dashboard: &Dashboard, status: EmailStatus) -> Value {
     json!({
-        "enabled": false,
-        "delivery_verified": false,
-        "available": dashboard.auth.email_available(),
-        "sender": CODE_SENDER,
+        "enabled": status.enabled,
+        "delivery_verified": status.delivery_verified,
+        "available": status.available(),
+        "sender": dashboard.relay.code_sender(),
         "recipient": dashboard.auth.owner(),
     })
 }

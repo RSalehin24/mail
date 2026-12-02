@@ -210,6 +210,14 @@ pub(crate) fn refusal(error: AuthError) -> ApiError {
         ),
         AuthError::ReplacementExpired => (StatusCode::FORBIDDEN, "replacement_expired"),
         AuthError::EmailUnavailable => (StatusCode::FORBIDDEN, "email_otp_unavailable"),
+        AuthError::ResendLimited(seconds) => {
+            let wait = u64::try_from(seconds).unwrap_or(1);
+            return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "otp_resend_limited")
+                .retry_after(wait);
+        }
+        AuthError::DeliveryUnconfirmed => {
+            (StatusCode::CONFLICT, "email_delivery_confirmation_required")
+        }
         AuthError::InvalidPassword => (StatusCode::BAD_REQUEST, "invalid_master_password"),
         AuthError::SetupClosed => (StatusCode::FORBIDDEN, "setup_closed"),
         AuthError::SetupDenied => (StatusCode::FORBIDDEN, "setup_denied"),
