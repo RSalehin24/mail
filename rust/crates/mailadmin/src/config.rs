@@ -17,6 +17,8 @@ struct File {
     data_directory: PathBuf,
     smtp: Listener,
     imap: Option<Listener>,
+    submission: Option<Listener>,
+    relay: Option<Relay>,
     tls: Option<Tls>,
 }
 
@@ -24,6 +26,16 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Listener {
     listen: SocketAddr,
+}
+
+/// Where outbound mail is handed over (Brevo). Its login and key are in the secrets file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relay {
+    /// Host name; its certificate must carry it.
+    pub host: String,
+    /// Usually 587.
+    pub port: u16,
 }
 
 /// PEM files of the certificate `STARTTLS` presents (ACME replaces this in R5).
@@ -46,6 +58,10 @@ pub struct Config {
     pub smtp_listen: SocketAddr,
     /// IMAP is served only when this is set; it needs `tls`.
     pub imap_listen: Option<SocketAddr>,
+    /// Submission is served only when this is set; it needs `tls`.
+    pub submission_listen: Option<SocketAddr>,
+    /// Queued mail is sent only when this is set.
+    pub relay: Option<Relay>,
     pub tls: Option<Tls>,
 }
 
@@ -71,8 +87,17 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
             "postmaster must be a mailbox of the primary domain, not a reserved name".into(),
         );
     }
-    if file.imap.is_some() && file.tls.is_none() {
-        return Err("[imap] needs [tls]: passwords are never taken in clear text".into());
+    if (file.imap.is_some() || file.submission.is_some()) && file.tls.is_none() {
+        return Err(
+            "[imap] and [submission] need [tls]: passwords are never taken in clear text".into(),
+        );
+    }
+    if file
+        .relay
+        .as_ref()
+        .is_some_and(|relay| !is_domain(&relay.host))
+    {
+        return Err("[relay] host must be a domain name (its certificate is checked)".into());
     }
     if !file.data_directory.is_absolute() {
         return Err("data_directory must be an absolute path".into());
@@ -84,6 +109,8 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         data_directory: file.data_directory,
         smtp_listen: file.smtp.listen,
         imap_listen: file.imap.map(|imap| imap.listen),
+        submission_listen: file.submission.map(|submission| submission.listen),
+        relay: file.relay,
         tls: file.tls,
     })
 }
@@ -113,6 +140,10 @@ mod tests {
         assert_eq!(both.imap_listen.map(|address| address.port()), Some(993));
         // Without a certificate there is nothing to protect the password with.
         assert!(parse(&format!("{GOOD}{imap}")).is_err());
+        let submission = "[submission]\nlisten = \"[::]:587\"\n";
+        assert!(parse(&format!("{GOOD}{submission}")).is_err());
+        let relay = "[relay]\nhost = \"relay host\"\nport = 587\n";
+        assert!(parse(&format!("{GOOD}{relay}")).is_err());
     }
 
     #[test]
@@ -132,6 +163,11 @@ mod tests {
             .collect();
         let config = parse(&all).expect("config");
         assert!(config.tls.is_some() && config.imap_listen.is_some());
+        assert_eq!(
+            config.submission_listen.map(|address| address.port()),
+            Some(587)
+        );
+        assert_eq!(config.relay.map(|relay| relay.port), Some(587));
     }
 
     #[test]

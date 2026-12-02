@@ -12,8 +12,10 @@ mod local_delivery;
 mod outbound;
 mod permits;
 mod relay;
+mod sending_rate;
 mod smtp_server;
 mod spool;
+mod submission;
 mod tls;
 
 pub use changes::Changes;
@@ -29,5 +31,7 @@ pub use permits::ConnectionLimits;
 pub use relay::{
     Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,
 };
+pub use sending_rate::RateLimits;
 pub use smtp_server::{SmtpServer, SmtpSettings};
+pub use submission::{Submission, SubmissionSettings, Submitting};
 pub use tls::{TlsError, TlsSource};

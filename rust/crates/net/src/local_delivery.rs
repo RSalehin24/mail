@@ -236,7 +236,7 @@ impl<J: Judge> Shared<J> {
     }
 }
 
-fn not_stored(error: &StoreError) -> Reply {
+pub(crate) fn not_stored(error: &StoreError) -> Reply {
     tracing::error!(component = "smtp", %error, "message was not stored");
     if error.is_out_of_space() {
         Reply::new(452, "4.3.1 mail system full")
@@ -278,18 +278,18 @@ impl Destination<'_> {
     }
 }
 
-fn refusal(problem: HeaderProblem) -> Reply {
+pub(crate) fn refusal(problem: HeaderProblem) -> Reply {
     match problem {
         HeaderProblem::TooLarge => Reply::new(552, "5.3.4 header section too large"),
         HeaderProblem::Loop => Reply::new(554, "5.4.6 mail loop detected"),
     }
 }
 
-fn try_later() -> Reply {
+pub(crate) fn try_later() -> Reply {
     Reply::new(451, "4.3.0 try again later")
 }
 
-fn unix_time() -> i64 {
+pub(crate) fn unix_time() -> i64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     let seconds = since_epoch.map_or(0, |elapsed| elapsed.as_secs());
     i64::try_from(seconds).unwrap_or(i64::MAX)

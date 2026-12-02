@@ -1,5 +1,5 @@
-//! `mailadmin serve`: the running server. It receives mail on port 25 and serves it over
-//! IMAP; submission and the dashboard join in later stages.
+//! `mailadmin serve`: the running server. It receives mail on port 25, serves it over IMAP,
+//! takes mail to send on 587 and hands it to the relay; the dashboard joins in a later stage.
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -10,7 +10,9 @@ use std::time::Duration;
 use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
     Changes, ConnectionLimits, DeliverySettings, ImapBackend, ImapServer, ImapSettings,
-    LocalDelivery, SignIn, SmtpServer, SmtpSettings, Storage, Timeouts, TlsSource,
+    LocalDelivery, QueueWorker, RateLimits, RelaySettings, RelayTimeouts, Sending, SignIn,
+    SmtpServer, SmtpSettings, Storage, Submission, SubmissionSettings, Timeouts, TlsSource,
+    trusted_roots,
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
@@ -19,6 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::config::{self, Config, Tls};
+use crate::secrets;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -45,6 +48,14 @@ pub fn run(config_path: &str) -> Result<(), Box<dyn Error>> {
 struct Listeners {
     smtp: TcpListener,
     imap: Option<TcpListener>,
+    submission: Option<TcpListener>,
+}
+
+async fn bind_optional(address: Option<SocketAddr>) -> Result<Option<TcpListener>, Box<dyn Error>> {
+    match address {
+        Some(address) => Ok(Some(bind(address).await?)),
+        None => Ok(None),
+    }
 }
 
 async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {
@@ -58,12 +69,11 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
     let listeners = Listeners {
         smtp: bind(config.smtp_listen).await?,
-        imap: match config.imap_listen {
-            Some(address) => Some(bind(address).await?),
-            None => None,
-        },
+        imap: bind_optional(config.imap_listen).await?,
+        submission: bind_optional(config.submission_listen).await?,
     };
     let changes = Changes::new();
+    let worker = queue_worker(&config, &store, &changes)?;
     let delivery = LocalDelivery::new(
         Storage {
             store: Arc::clone(&store),
@@ -76,7 +86,35 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         },
         SenderChecker::system(&config.hostname)?,
     )?;
-    let smtp = SmtpServer::new(smtp_settings(&config.hostname), delivery, tls.clone());
+    let smtp = SmtpServer::new(
+        smtp_settings(&config.hostname, Listener::Inbound),
+        delivery,
+        tls.clone(),
+    );
+    // One sign-in for every listener: one throttle, and one password hash at a time.
+    let sign_in = SignIn::new(Arc::clone(&store), Arc::new(PasswordHasher::new()));
+    let submission = match (listeners.submission, &tls) {
+        (Some(listener), Some(tls)) => {
+            let storage = Storage {
+                store: Arc::clone(&store),
+                spool_directory: &config.data_directory.join("spool"),
+                changes: changes.clone(),
+            };
+            let settings = SubmissionSettings {
+                hostname: config.hostname.clone(),
+                postmaster: config.postmaster.clone(),
+                rate: RateLimits::default(),
+            };
+            let submission = Submission::new(storage, sign_in.clone(), settings)?;
+            let settings = smtp_settings(&config.hostname, Listener::Submission);
+            announce("submission", &listener)?;
+            Some((
+                SmtpServer::new(settings, submission, Some(Arc::clone(tls))),
+                listener,
+            ))
+        }
+        _ => None,
+    };
     // One signal, heard by every listener.
     let (stop, stopped) = watch::channel(false);
     let shutdown = shutdown_signal()?;
@@ -87,7 +125,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     let imap = match (listeners.imap, tls) {
         (Some(listener), Some(tls)) => {
             let backend = ImapBackend {
-                sign_in: SignIn::new(Arc::clone(&store), Arc::new(PasswordHasher::new())),
+                sign_in,
                 store,
                 changes,
             };
@@ -103,7 +141,22 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             server.serve(listener, requested(stopped.clone())).await;
         }
     };
-    tokio::join!(smtp.serve(listeners.smtp, requested(stopped.clone())), imap);
+    let submission = async {
+        if let Some((server, listener)) = submission {
+            server.serve(listener, requested(stopped.clone())).await;
+        }
+    };
+    let queue = async {
+        if let Some(worker) = worker {
+            worker.run(requested(stopped.clone())).await;
+        }
+    };
+    tokio::join!(
+        smtp.serve(listeners.smtp, requested(stopped.clone())),
+        imap,
+        submission,
+        queue
+    );
     tracing::info!("stopped");
     Ok(())
 }
@@ -160,14 +213,46 @@ fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
     Ok(Arc::new(TlsSource::from_pem(&chain, &key)?))
 }
 
-fn smtp_settings(hostname: &str) -> SmtpSettings {
+/// The worker that sends the queue through `[relay]`, signed in with the secrets file's
+/// login; `None` when no relay is configured (mail then waits in the queue).
+fn queue_worker(
+    config: &Config,
+    store: &Arc<Mutex<Store>>,
+    changes: &Changes,
+) -> Result<Option<QueueWorker>, Box<dyn Error>> {
+    let Some(relay) = &config.relay else {
+        return Ok(None);
+    };
+    let path = secrets::path().ok_or("[relay] needs the secrets file (systemd credential)")?;
+    let login = secrets::load(&path)?
+        .relay
+        .ok_or("[relay] needs a [relay] login in the secrets file")?;
+    let settings = RelaySettings {
+        host: relay.host.clone(),
+        port: relay.port,
+        hello: config.hostname.clone(),
+        username: login.username,
+        password: login.key,
+        tls: trusted_roots()?,
+        timeouts: RelayTimeouts::default(),
+    };
+    tracing::info!(component = "queue", "sending through the relay");
+    Ok(Some(QueueWorker::new(Sending {
+        store: Arc::clone(store),
+        relay: settings,
+        hostname: config.hostname.clone(),
+        changes: changes.clone(),
+    })))
+}
+
+fn smtp_settings(hostname: &str, listener: Listener) -> SmtpSettings {
     SmtpSettings {
         hostname: hostname.to_owned(),
         limits: Limits::default(),
         connections: ConnectionLimits::default(),
         timeouts: Timeouts::default(),
         drain: DRAIN,
-        listener: Listener::Inbound,
+        listener,
     }
 }
 

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use mailadmin_core::Address;
 use mailadmin_queue::{Failure, Notice, bounce, next_attempt};
@@ -76,7 +76,7 @@ impl QueueWorker {
         loop {
             let pause = tokio::select! {
                 () = &mut shutdown => return,
-                handled = self.round(unix_now()) => match handled {
+                handled = self.round(crate::local_delivery::unix_time()) => match handled {
                     Ok(count) if count >= BATCH => Duration::ZERO,
                     Ok(_) => ROUND_EVERY,
                     Err(error) => {
@@ -358,11 +358,4 @@ fn local_inbox(
         Some(account) => store.folder_id(account, "INBOX"),
         None => Ok(None),
     }
-}
-
-fn unix_now() -> i64 {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }

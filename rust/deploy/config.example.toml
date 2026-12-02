@@ -20,3 +20,13 @@ listen = "[::]:25"
 # Reading mail (IMAP over TLS). Needs [tls].
 # [imap]
 # listen = "[::]:993"
+
+# Sending mail (submission, RFC 6409; STARTTLS then AUTH). Needs [tls].
+# [submission]
+# listen = "[::]:587"
+
+# Where queued outbound mail goes. Its login and key are not here: secrets.toml holds
+# them as `username` and `key` in its own [relay] table.
+# [relay]
+# host = "smtp-relay.brevo.com"
+# port = 587

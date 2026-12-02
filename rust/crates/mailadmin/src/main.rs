@@ -8,6 +8,7 @@ mod config;
 mod data_directory;
 mod health;
 mod quarantine;
+mod secrets;
 mod selftest;
 mod serve;
 
