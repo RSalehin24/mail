@@ -134,7 +134,7 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 | Port 25: commands that move no mail | 20 (`NOOP`, `RSET`, `VRFY`, `HELP`, repeated greetings); a delivered message starts the count again |
 | IMAP idle / logout timeout | 30 min / 60 min in IDLE |
 | Authentication failures | 5 per 10 min per IP (IPv6 /64) and account, then a doubling delay up to 1 h; sign-ins are checked one at a time |
-| Submission rate per account | 100 messages per hour, 500 per day (Brevo free tier is 300 per day: the lower of both applies) |
+| Submission rate per account | 100 recipients per hour, 500 per day, counted per recipient of each message (D-181; Brevo free tier is 300 sends per day: the lower of both applies) |
 | Literal size (IMAP APPEND) | message size limit |
 | Memory per connection | 1 MiB buffers; whole-message buffering only up to 1 MiB, larger spools to disk |
 | IMAP command, outside literals | 64 KiB (added after break-testing) |

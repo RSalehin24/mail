@@ -178,7 +178,8 @@ impl Shared {
             return Reply::new(553, "5.7.1 the From header must be your address");
         }
         let now = unix_time();
-        if !lock(&self.rate).take(account, now) {
+        let recipients = envelope.recipients.len();
+        if !lock(&self.rate).take(account, now, recipients) {
             return Reply::new(450, "4.7.1 sending limit reached, try again later");
         }
         let number = self.messages.fetch_add(1, Ordering::Relaxed);
@@ -191,7 +192,7 @@ impl Shared {
         let message = completed(bytes, completion);
         let stored = self.store_message(envelope, &message, now);
         if !matches!(&stored, Ok(reply) if reply.code() == 250) {
-            lock(&self.rate).give_back(account, now);
+            lock(&self.rate).give_back(account, now, recipients);
         }
         stored.unwrap_or_else(|error| not_stored(&error))
     }

@@ -254,9 +254,9 @@ async fn wrong_passwords_other_senders_and_unknown_local_mailboxes_are_refused()
 }
 
 #[tokio::test]
-async fn the_sending_rate_is_limited_per_account() {
+async fn the_sending_rate_counts_recipients_per_account() {
     let server = start(RateLimits {
-        hourly: 1,
+        hourly: 2,
         daily: 5,
     })
     .await;
@@ -267,8 +267,14 @@ async fn the_sending_rate_is_limited_per_account() {
             .await
             .starts_with("250")
     );
+    let two = ["friend@example.com", "another@example.com"];
+    let answer = send(&mut client, &two, message).await;
+    assert!(
+        answer.starts_with("450"),
+        "two more would be three this hour: {answer}"
+    );
     let answer = send(&mut client, &["friend@example.com"], message).await;
-    assert!(answer.starts_with("450"), "{answer}");
+    assert!(answer.starts_with("250"), "one more fits: {answer}");
 }
 
 #[tokio::test]
