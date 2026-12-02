@@ -17,8 +17,6 @@ mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc
 mailadmin-core = { path = "../crates/core" }
 mailadmin-imap = { path = "../crates/imap" }
 mailadmin-smtp = { path = "../crates/smtp" }
-imap-codec = { version = "=2.0.0-alpha.10", features = ["ext_id", "ext_namespace"] }
-imap-next = { version = "=0.3.4", default-features = false, features = ["ext_id", "ext_namespace"] }
 smtp-proto = "=0.2.5"
 
 [[bin]]
@@ -59,13 +57,6 @@ bench = false
 [[bin]]
 name = "imap_framing"
 path = "fuzz_targets/imap_framing.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "imap_parse_diff"
-path = "fuzz_targets/imap_parse_diff.rs"
 test = false
 doc = false
 bench = false
