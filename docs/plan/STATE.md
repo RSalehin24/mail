@@ -22,7 +22,7 @@ Last updated: 2026-12-02.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. IMAP library replacement (D-167, D-168) is built and committed; `chrono` is gone. R3 repeat (2026-12-02): `imaptest` clean, 10 min fuzz of `imap_commands` clean; break-test findings fixed with regression tests (D-169). Record the 10 min fuzz of `imap_framing` and `imap_message` here when they finish.
+1. IMAP library replacement (D-167, D-168) is built and committed; `chrono` is gone. R3 repeat (2026-12-02): `imaptest` clean, 10 min fuzz of `imap_commands` clean; break-test findings fixed with regression tests (D-169). 10 min fuzz of `imap_framing` (13.7 M runs) and `imap_message` (1.25 M runs) clean. R3 repeat complete.
 2. R4 (D-164): submission, queue, relay, bounces, forwarding, crash tests, with `mail-builder` and `webpki-roots`. No live send (6.6 not approved).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox command (D-166).
 

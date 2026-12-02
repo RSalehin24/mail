@@ -24,6 +24,14 @@ pub struct Script {
     pub no_starttls: bool,
     pub inject_after_starttls: bool,
     pub silent: bool,
+    /// `DATA` is refused with `554`.
+    pub refuse_data: bool,
+    /// A `250` follows the `354` before any data is sent.
+    pub early_reply: bool,
+    /// `AUTH` is answered with a `334` challenge instead of success.
+    pub auth_challenge: bool,
+    /// The `EHLO` reply after TLS mixes codes.
+    pub mixed_codes: bool,
 }
 
 /// What the relay received.
@@ -109,11 +117,11 @@ async fn serve(listener: TcpListener, tls: Arc<TlsSource>, script: Script) -> Tr
     let Ok(secure) = tls.acceptor().accept(plain.into_inner()).await else {
         return transcript;
     };
-    converse(BufReader::new(secure), &mut transcript).await;
+    converse(BufReader::new(secure), &mut transcript, script).await;
     transcript
 }
 
-async fn converse<S>(mut stream: BufReader<S>, transcript: &mut Transcript)
+async fn converse<S>(mut stream: BufReader<S>, transcript: &mut Transcript, script: Script)
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin,
 {
@@ -124,12 +132,18 @@ where
         }
         transcript.commands.push(command.clone());
         let upper = command.to_ascii_uppercase();
-        let answer = if upper.starts_with("EHLO") {
+        let answer = if upper.starts_with("EHLO") && script.mixed_codes {
+            "250-relay.test\r\n550 AUTH PLAIN\r\n"
+        } else if upper.starts_with("EHLO") {
             "250-relay.test\r\n250 AUTH LOGIN PLAIN\r\n"
         } else if upper.starts_with("RCPT") && command.contains("<temp@") {
             "451 4.3.0 try later\r\n"
         } else if upper.starts_with("RCPT") && command.contains("<gone@") {
             "550 5.1.1 no such user\r\n"
+        } else if upper.starts_with("DATA") && script.refuse_data {
+            "554 5.5.1 no valid recipients\r\n"
+        } else if upper.starts_with("DATA") && script.early_reply {
+            "354 go on\r\n250 early\r\n"
         } else if upper.starts_with("DATA") {
             say(&mut stream, "354 go on\r\n").await;
             transcript.data.push(message(&mut stream).await);
@@ -137,6 +151,8 @@ where
         } else if upper.starts_with("QUIT") {
             say(&mut stream, "221 bye\r\n").await;
             return;
+        } else if upper.starts_with("AUTH") && script.auth_challenge {
+            "334 \r\n"
         } else if upper.starts_with("AUTH") {
             "235 2.7.0 signed in\r\n"
         } else {

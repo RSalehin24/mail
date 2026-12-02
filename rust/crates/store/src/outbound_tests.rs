@@ -35,7 +35,7 @@ fn each_recipient_gets_a_row_and_all_share_one_file() {
     let ids = fixture.store.enqueue(message, NOW).expect("enqueue");
     assert_eq!(ids.len(), 2);
 
-    let due = fixture.store.due_outbound(NOW, 10).expect("due");
+    let due = fixture.store.due_outbound(NOW, 10).expect("due").rows;
     assert_eq!(due.len(), 2);
     assert!(
         due.iter()
@@ -61,7 +61,7 @@ fn the_null_sender_and_an_empty_recipient_list() {
         recipients: &recipients,
     };
     fixture.store.enqueue(bounce, NOW).expect("enqueue");
-    let due = fixture.store.due_outbound(NOW, 10).expect("due");
+    let due = fixture.store.due_outbound(NOW, 10).expect("due").rows;
     assert_eq!(due[0].sender, None);
 
     let nobody = NewOutbound {
@@ -89,12 +89,12 @@ fn a_postponed_recipient_waits_and_counts_its_attempts() {
         .postpone_outbound(ids[0], NOW + 60, "451 try later")
         .expect("postpone");
 
-    let now = fixture.store.due_outbound(NOW, 10).expect("due");
+    let now = fixture.store.due_outbound(NOW, 10).expect("due").rows;
     assert_eq!(
         now.iter().map(|row| row.id).collect::<Vec<_>>(),
         vec![ids[1]]
     );
-    let later = fixture.store.due_outbound(NOW + 60, 10).expect("due");
+    let later = fixture.store.due_outbound(NOW + 60, 10).expect("due").rows;
     assert_eq!(later.len(), 2);
     let postponed = later.iter().find(|row| row.id == ids[0]).expect("row");
     assert_eq!(
@@ -102,7 +102,12 @@ fn a_postponed_recipient_waits_and_counts_its_attempts() {
         (1, "451 try later")
     );
     assert_eq!(
-        fixture.store.due_outbound(NOW + 60, 1).expect("due").len(),
+        fixture
+            .store
+            .due_outbound(NOW + 60, 1)
+            .expect("due")
+            .rows
+            .len(),
         1
     );
 
@@ -140,7 +145,7 @@ fn queued_mail_survives_a_restart_and_repair_sets_strays_aside() {
         recipients: &recipients,
     };
     fixture.store.enqueue(message, NOW).expect("enqueue");
-    let kept = fixture.store.due_outbound(NOW, 10).expect("due");
+    let kept = fixture.store.due_outbound(NOW, 10).expect("due").rows;
     let queue = fixture.directory.path().join("queue");
     // A file written before a crash, with no row: the sender never heard 250.
     let stray = "0123456789abcdef0123456789abcdef";
@@ -152,6 +157,7 @@ fn queued_mail_survives_a_restart_and_repair_sets_strays_aside() {
         .store
         .due_outbound(NOW, 10)
         .expect("due")
+        .rows
         .into_iter()
         .find(|row| row.id == lost[0])
         .expect("row")
@@ -169,7 +175,53 @@ fn queued_mail_survives_a_restart_and_repair_sets_strays_aside() {
     let quarantined = fixture.store.quarantined().expect("list");
     assert_eq!(quarantined[0].id, format!("queue/{stray}"));
     assert_eq!(quarantined[0].owner, None);
-    let after = fixture.store.due_outbound(NOW, 10).expect("due");
+    let after = fixture.store.due_outbound(NOW, 10).expect("due").rows;
     assert_eq!(after.len(), 2);
     assert_eq!(after[0], kept[0]);
+}
+
+#[test]
+fn an_unreadable_row_is_parked_and_the_rest_still_come() {
+    let mut fixture = fixture();
+    let recipients = [address("a@example.com"), address("b@example.com")];
+    let message = NewOutbound {
+        bytes: MESSAGE,
+        sender: None,
+        recipients: &recipients,
+    };
+    let ids = fixture.store.enqueue(message, NOW).expect("enqueue");
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE outbound SET recipient = 'not an address' WHERE id = ?1",
+            [ids[0].0],
+        )
+        .expect("corrupt");
+    let due = fixture.store.due_outbound(NOW, 10).expect("due");
+    assert_eq!((due.parked, due.rows.len()), (1, 1));
+    assert_eq!(due.rows[0].id, ids[1]);
+    let later = fixture.store.due_outbound(i64::MAX, 10).expect("due");
+    assert_eq!((later.parked, later.rows.len()), (0, 1));
+}
+
+#[test]
+fn a_given_up_recipient_stays_due_for_its_bounce() {
+    let mut fixture = fixture();
+    let recipients = [address("a@example.com")];
+    let message = NewOutbound {
+        bytes: MESSAGE,
+        sender: None,
+        recipients: &recipients,
+    };
+    let ids = fixture.store.enqueue(message, NOW).expect("enqueue");
+    fixture
+        .store
+        .give_up_outbound(ids[0], "550 gone")
+        .expect("give up");
+    let due = fixture.store.due_outbound(NOW, 10).expect("due").rows;
+    assert!(due[0].bounce_pending);
+    assert_eq!(due[0].last_error, "550 gone");
+    let missing = fixture.store.give_up_outbound(OutboundId(999), "x");
+    assert!(matches!(missing, Err(StoreError::NotFound)));
 }

@@ -138,13 +138,13 @@ impl RelayConnection {
         let address = (settings.host.as_str(), settings.port);
         let tcp = within(timeouts.connect, TcpStream::connect(address)).await??;
         let mut plain = Conversation::new(tcp, timeouts.reply);
-        plain.reply().await?.require_success()?;
+        plain.reply().await?.require(220)?;
         let hello = format!("EHLO {}", settings.hello);
-        let offered = plain.command(&hello).await?;
+        let offered = plain.command(&hello).await?.required(250)?;
         if !offers(&offered, "STARTTLS") {
             return Err(RelayError::NoStartTls);
         }
-        plain.command("STARTTLS").await?.require_success()?;
+        plain.command("STARTTLS").await?.require(220)?;
         let tcp = plain.into_stream()?;
         let name = ServerName::try_from(settings.host.clone())
             .map_err(|error| RelayError::Tls(error.to_string()))?;
@@ -153,12 +153,12 @@ impl RelayConnection {
             .await?
             .map_err(|error| RelayError::Tls(error.to_string()))?;
         let mut conversation = Conversation::new(tls, timeouts.reply);
-        let offered = conversation.command(&hello).await?;
+        let offered = conversation.command(&hello).await?.required(250)?;
         if !offers_auth_plain(&offered) {
             return Err(RelayError::NoAuthPlain);
         }
         let token = plain_token(&settings.username, &settings.password);
-        conversation.command(&token).await?.require_success()?;
+        conversation.command(&token).await?.require(235)?;
         Ok(Self {
             conversation,
             timeouts,
@@ -172,7 +172,7 @@ impl RelayConnection {
             .conversation
             .command(&format!("MAIL FROM:<{sender}>"))
             .await?;
-        if !reply.is_success() {
+        if !reply.is_positive() {
             self.reset().await?;
             return Ok(vec![reply.outcome(); envelope.recipients.len()]);
         }
@@ -186,7 +186,7 @@ impl RelayConnection {
             return Ok(outcomes);
         }
         let ending = self.data(envelope.message).await?;
-        if !ending.is_success() {
+        if !ending.is_positive() {
             let failed = ending.outcome();
             for outcome in outcomes
                 .iter_mut()
@@ -202,7 +202,13 @@ impl RelayConnection {
     async fn data(&mut self, message: &[u8]) -> Result<Reply, RelayError> {
         let reply = self.conversation.command("DATA").await?;
         if reply.code != 354 {
+            // Some relays keep the envelope after a refused DATA; clear it for the next one.
+            self.reset().await?;
             return Ok(reply);
+        }
+        // A reply before the message is out would be taken for the reply to its end.
+        if self.conversation.has_waiting_bytes() {
+            return Err(RelayError::Malformed);
         }
         let written = self.conversation.write_message(message);
         within(self.timeouts.data, written).await??;
@@ -211,7 +217,7 @@ impl RelayConnection {
 
     /// Clears the envelope after a message that was not sent.
     async fn reset(&mut self) -> Result<(), RelayError> {
-        self.conversation.command("RSET").await?.require_success()
+        self.conversation.command("RSET").await?.require(250)
     }
 
     /// Says goodbye; the batch is over whatever the relay answers.
@@ -263,16 +269,22 @@ struct Reply {
 }
 
 impl Reply {
-    fn is_success(&self) -> bool {
-        (200..400).contains(&self.code)
+    /// `2xx`: done.
+    fn is_positive(&self) -> bool {
+        (200..300).contains(&self.code)
     }
 
-    fn require_success(self) -> Result<(), RelayError> {
-        if self.is_success() {
-            Ok(())
+    /// Exactly the expected reply, or the session cannot go on.
+    fn required(self, code: u16) -> Result<Self, RelayError> {
+        if self.code == code {
+            Ok(self)
         } else {
             Err(RelayError::Refused(self.text()))
         }
+    }
+
+    fn require(self, code: u16) -> Result<(), RelayError> {
+        self.required(code).map(drop)
     }
 
     fn text(&self) -> String {
@@ -282,6 +294,8 @@ impl Reply {
     fn outcome(&self) -> Outcome {
         match self.code {
             200..=299 => Outcome::Sent,
+            // Out of sequence says nothing about the recipient; try again.
+            503 => Outcome::Retry(self.text()),
             500..=599 => Outcome::Refused(self.text()),
             _ => Outcome::Retry(self.text()),
         }
@@ -317,10 +331,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conversation<S> {
     /// Reads lines up to the one without `-` after the code (RFC 5321 section 4.2).
     async fn read_reply(&mut self) -> Result<Reply, RelayError> {
         let mut lines = Vec::new();
+        let mut first_code = None;
         loop {
             let line = self.read_line().await?;
             let (code, more, text) = split_reply_line(&line).ok_or(RelayError::Malformed)?;
-            if lines.len() >= MOST_LINES {
+            // Every line of one reply carries the same code (RFC 5321 section 4.2.1).
+            if lines.len() >= MOST_LINES || *first_code.get_or_insert(code) != code {
                 return Err(RelayError::Malformed);
             }
             lines.push(text);
@@ -369,13 +385,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conversation<S> {
         Ok(())
     }
 
+    /// Whether the relay has sent something nobody asked for yet.
+    fn has_waiting_bytes(&self) -> bool {
+        !self.stream.buffer().is_empty()
+    }
+
     /// The stream, for the TLS handshake. Anything already received would be read as if it
     /// had come over TLS, so it is refused (the `STARTTLS` injection of CVE-2011-0411).
     fn into_stream(self) -> Result<S, RelayError> {
-        if self.stream.buffer().is_empty() {
-            Ok(self.stream.into_inner())
-        } else {
+        if self.has_waiting_bytes() {
             Err(RelayError::Injected)
+        } else {
+            Ok(self.stream.into_inner())
         }
     }
 }
@@ -440,6 +461,7 @@ mod tests {
             Outcome::Refused("550 text".to_owned())
         );
         assert_eq!(reply(354).outcome(), Outcome::Retry("354 text".to_owned()));
+        assert_eq!(reply(503).outcome(), Outcome::Retry("503 text".to_owned()));
     }
 
     #[test]

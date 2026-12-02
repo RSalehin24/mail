@@ -145,3 +145,67 @@ async fn a_closed_port_is_a_connection_error() {
     let opened = RelayConnection::open(&settings).await;
     assert!(matches!(opened, Err(RelayError::Io(_))), "{opened:?}");
 }
+
+#[tokio::test]
+async fn a_refused_data_resets_the_envelope_for_the_next_message() {
+    let script = Script {
+        refuse_data: true,
+        ..Script::default()
+    };
+    let relay = relay(script, "localhost").await;
+    let mut connection = RelayConnection::open(&relay.settings).await.expect("open");
+    let recipients = [address("ok@example.com")];
+    let envelope = Envelope {
+        sender: None,
+        recipients: &recipients,
+        message: b"Subject: x\r\n\r\nbody\r\n",
+    };
+    let outcomes = connection.send(envelope).await.expect("send");
+    assert!(matches!(&outcomes[..], [Outcome::Refused(text)] if text.starts_with("554")));
+    connection.close().await;
+    let commands = relay.done.await.expect("relay").commands;
+    let data = commands
+        .iter()
+        .position(|command| command == "DATA")
+        .expect("DATA");
+    assert_eq!(commands.get(data + 1).map(String::as_str), Some("RSET"));
+}
+
+#[tokio::test]
+async fn a_reply_before_the_message_is_sent_ends_the_connection() {
+    let script = Script {
+        early_reply: true,
+        ..Script::default()
+    };
+    let relay = relay(script, "localhost").await;
+    let mut connection = RelayConnection::open(&relay.settings).await.expect("open");
+    let recipients = [address("ok@example.com")];
+    let envelope = Envelope {
+        sender: None,
+        recipients: &recipients,
+        message: b"Subject: x\r\n\r\nbody\r\n",
+    };
+    let sent = connection.send(envelope).await;
+    assert!(matches!(sent, Err(RelayError::Malformed)), "{sent:?}");
+}
+
+#[tokio::test]
+async fn only_235_signs_in_and_a_reply_must_keep_one_code() {
+    for script in [
+        Script {
+            auth_challenge: true,
+            ..Script::default()
+        },
+        Script {
+            mixed_codes: true,
+            ..Script::default()
+        },
+    ] {
+        let relay = relay(script, "localhost").await;
+        let opened = RelayConnection::open(&relay.settings).await;
+        assert!(
+            matches!(opened, Err(RelayError::Refused(_) | RelayError::Malformed)),
+            "{opened:?}"
+        );
+    }
+}

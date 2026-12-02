@@ -24,7 +24,7 @@ pub use admin::{Admin, Expiring, Initialization};
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
 pub use messages::{Flags, Message, NewMessage, Uid};
-pub use outbound::{NewOutbound, Outbound, OutboundId};
+pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
 pub use store::{RepairReport, Store};
 

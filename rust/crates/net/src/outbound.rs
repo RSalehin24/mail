@@ -17,6 +17,8 @@ use crate::{Changes, Envelope, Outcome, RelayConnection, RelaySettings};
 const BATCH: usize = 50;
 /// How often the queue is looked at when nothing wakes it.
 const ROUND_EVERY: Duration = Duration::from_secs(30);
+/// How long a bounce that could not be stored waits before it is tried again.
+const BOUNCE_RETRY: i64 = 60 * 60;
 
 /// What the worker needs.
 #[derive(Debug)]
@@ -40,6 +42,8 @@ pub struct QueueWorker(Arc<Sending>);
 struct Settled {
     sent: Vec<OutboundId>,
     failed: Vec<(Outbound, Outcome)>,
+    /// Given up in an earlier round; only their bounce is left.
+    pending: Vec<(Outbound, String)>,
 }
 
 impl Settled {
@@ -94,11 +98,31 @@ impl QueueWorker {
         let due = self
             .blocking(move |store| store.due_outbound(now, BATCH))
             .await?;
-        let handled = due.len();
+        if due.parked > 0 {
+            tracing::error!(
+                component = "queue",
+                rows = due.parked,
+                "unreadable queue rows parked"
+            );
+        }
+        let handled = due.rows.len();
         if handled == 0 {
             return Ok(0);
         }
-        let settled = self.send(by_file(due, |row| &row.file)).await?;
+        let (pending, to_send): (Vec<Outbound>, Vec<Outbound>) =
+            due.rows.into_iter().partition(|row| row.bounce_pending);
+        let mut settled = if to_send.is_empty() {
+            Settled::default()
+        } else {
+            self.send(by_file(to_send, |row| &row.file)).await?
+        };
+        settled.pending = pending
+            .into_iter()
+            .map(|row| {
+                let error = row.last_error.clone();
+                (row, error)
+            })
+            .collect();
         let shared = Arc::clone(&self.0);
         self.blocking(move |store| {
             let round = Round {
@@ -213,12 +237,18 @@ fn record(store: &mut Store, round: &Round<'_>, settled: Settled) -> Result<(), 
     for id in settled.sent {
         store.dequeue(id)?;
     }
-    let mut given_up = Vec::new();
+    let mut given_up = settled.pending;
     for failed in settled.failed {
         given_up.extend(postpone_or_give_up(store, failed, round.now)?);
     }
     for failures in by_file(given_up, |(row, _)| &row.file) {
-        bounce_message(store, round, &failures)?;
+        // One bounce that cannot be stored (a full disk) must not hold up the others.
+        if let Err(error) = bounce_message(store, round, &failures) {
+            tracing::error!(component = "queue", %error, "bounce not stored, tried again later");
+            for (row, error) in &failures {
+                store.postpone_outbound(row.id, round.now + BOUNCE_RETRY, error)?;
+            }
+        }
     }
     Ok(())
 }
@@ -234,7 +264,10 @@ fn postpone_or_give_up(
             store.dequeue(row.id)?;
             return Ok(None);
         }
-        Outcome::Refused(error) => return Ok(Some((row, error))),
+        Outcome::Refused(error) => {
+            store.give_up_outbound(row.id, &error)?;
+            return Ok(Some((row, error)));
+        }
         Outcome::Retry(error) => error,
     };
     match next_attempt(row.attempts + 1, row.created, now) {
@@ -242,7 +275,10 @@ fn postpone_or_give_up(
             store.postpone_outbound(row.id, when, &error)?;
             Ok(None)
         }
-        None => Ok(Some((row, error))),
+        None => {
+            store.give_up_outbound(row.id, &error)?;
+            Ok(Some((row, error)))
+        }
     }
 }
 
@@ -289,11 +325,13 @@ fn notify_sender(
             reply: error,
         })
         .collect();
+    // Recipients of one message can give up at different times, each with its own bounce.
+    let unique = format!("{}.{}", first.file, first.id.0);
     let notice = Notice {
         hostname: &round.sending.hostname,
         sender,
         now: round.now,
-        unique: &first.file,
+        unique: &unique,
     };
     let bytes = bounce(&notice, &listed, &original)?;
     let message = NewMessage {

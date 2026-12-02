@@ -23,7 +23,7 @@ fn address(text: &str) -> Address {
 }
 
 struct Queue {
-    _directory: TempDir,
+    directory: TempDir,
     store: Arc<Mutex<Store>>,
 }
 
@@ -38,7 +38,7 @@ impl Queue {
             .create_account(&address("mail@rsalehin24.me"), NOW)
             .expect("account");
         Self {
-            _directory: directory,
+            directory,
             store: Arc::new(Mutex::new(store)),
         }
     }
@@ -69,8 +69,8 @@ impl Queue {
 
     /// Everything due by `now`, as (recipient, attempts).
     fn waiting(&self, now: i64) -> Vec<(String, u32)> {
-        let store = self.store.lock().unwrap();
-        let rows = store.due_outbound(now, 100).expect("due");
+        let mut store = self.store.lock().unwrap();
+        let rows = store.due_outbound(now, 100).expect("due").rows;
         rows.into_iter()
             .map(|row| (row.recipient.as_str().to_owned(), row.attempts))
             .collect()
@@ -205,4 +205,44 @@ async fn nothing_due_means_no_connection() {
         queue.waiting(NOW + 600),
         vec![("a@example.com".to_owned(), 0)]
     );
+}
+
+/// Settings for a relay nobody listens at.
+async fn no_relay() -> RelaySettings {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    drop(listener);
+    let mut settings = relay(Script::default(), "localhost").await.settings;
+    settings.port = port;
+    settings
+}
+
+#[tokio::test]
+async fn a_bounce_that_cannot_be_stored_waits_and_is_never_sent_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let queue = Queue::new();
+    queue.enqueue(Some("mail@rsalehin24.me"), &["gone@example.com"], NOW);
+    let staging = queue.directory.path().join("mail/tmp");
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    let relay = relay(Script::default(), "localhost").await;
+    queue
+        .worker(relay.settings)
+        .round(NOW)
+        .await
+        .expect("round");
+    assert!(queue.inbox().is_empty());
+    assert!(queue.waiting(NOW + 60).is_empty(), "waits an hour");
+
+    // An hour later the disk has room; the bounce is stored without the relay.
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let later = NOW + 3600;
+    queue
+        .worker(no_relay().await)
+        .round(later)
+        .await
+        .expect("round");
+    assert!(queue.waiting(later + LIFETIME).is_empty());
+    let inbox = queue.inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(inbox[0].contains("gone@example.com"), "{}", inbox[0]);
 }

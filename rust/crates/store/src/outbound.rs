@@ -39,7 +39,22 @@ pub struct Outbound {
     pub attempts: u32,
     /// What the last failed attempt said; empty before the first.
     pub last_error: String,
+    /// Given up: only the bounce is left to do.
+    pub bounce_pending: bool,
 }
+
+/// What is due, and how many unreadable rows were set aside on the way.
+#[derive(Debug, Default)]
+pub struct Due {
+    /// Recipients to handle now.
+    pub rows: Vec<Outbound>,
+    /// Rows whose addresses cannot be read; they are parked (never due) and kept for the
+    /// operator, so one bad row cannot stop the queue.
+    pub parked: usize,
+}
+
+/// `next_attempt` of a parked row.
+const PARKED: i64 = i64::MAX;
 
 impl Store {
     /// Queues a message for each recipient, due at `now`, and returns one id per recipient.
@@ -105,14 +120,32 @@ impl Store {
     }
 
     /// Up to `limit` recipients whose next attempt is due at `now`, the longest waiting first.
-    pub fn due_outbound(&self, now: i64, limit: usize) -> Result<Vec<Outbound>, StoreError> {
+    pub fn due_outbound(&mut self, now: i64, limit: usize) -> Result<Due, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut statement = self.connection.prepare(
-            "SELECT id, file, sender, recipient, created, attempts, last_error FROM outbound
-             WHERE next_attempt <= ?1 ORDER BY next_attempt, id LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![now, limit], read_row)?;
-        rows.map(|row| row?.into_outbound()).collect()
+        let stored = {
+            let mut statement = self.connection.prepare(
+                "SELECT id, file, sender, recipient, created, attempts, last_error, bounce_pending
+                 FROM outbound WHERE next_attempt <= ?1 ORDER BY next_attempt, id LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![now.min(PARKED - 1), limit], read_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut due = Due::default();
+        for row in stored {
+            let id = row.id;
+            match row.into_outbound() {
+                Ok(outbound) => due.rows.push(outbound),
+                Err(_) => {
+                    self.connection.execute(
+                        "UPDATE outbound SET next_attempt = ?2, last_error = 'unreadable row'
+                         WHERE id = ?1",
+                        params![id, PARKED],
+                    )?;
+                    due.parked += 1;
+                }
+            }
+        }
+        Ok(due)
     }
 
     /// The bytes of a queued message.
@@ -131,6 +164,18 @@ impl Store {
             "UPDATE outbound SET attempts = attempts + 1, next_attempt = ?2, last_error = ?3
              WHERE id = ?1",
             params![id.0, next_attempt, error],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Gives a recipient up: it is not sent again, and stays due until its bounce is stored.
+    pub fn give_up_outbound(&mut self, id: OutboundId, error: &str) -> Result<(), StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE outbound SET bounce_pending = 1, last_error = ?2 WHERE id = ?1",
+            params![id.0, error],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound);
@@ -194,6 +239,7 @@ struct StoredRow {
     created: i64,
     attempts: u32,
     last_error: String,
+    bounce_pending: bool,
 }
 
 fn read_row(row: &Row<'_>) -> rusqlite::Result<StoredRow> {
@@ -205,6 +251,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<StoredRow> {
         created: row.get(4)?,
         attempts: row.get(5)?,
         last_error: row.get(6)?,
+        bounce_pending: row.get(7)?,
     })
 }
 
@@ -223,6 +270,7 @@ impl StoredRow {
             created: self.created,
             attempts: self.attempts,
             last_error: self.last_error,
+            bounce_pending: self.bounce_pending,
         })
     }
 }

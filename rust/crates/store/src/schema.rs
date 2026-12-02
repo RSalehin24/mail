@@ -88,7 +88,8 @@ CREATE TABLE audit_logs (
 ";
 
 /// The outbound queue: one row per recipient of a message file in `queue/` (03 section 3).
-/// `sender` is empty for the null sender.
+/// `sender` is empty for the null sender. `bounce_pending` marks a recipient that is given up
+/// and waits only for its bounce to be stored; it is never sent again.
 const QUEUE_SCHEMA: &str = "
 CREATE TABLE outbound (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,7 +99,8 @@ CREATE TABLE outbound (
     created INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt INTEGER NOT NULL,
-    last_error TEXT NOT NULL DEFAULT ''
+    last_error TEXT NOT NULL DEFAULT '',
+    bounce_pending INTEGER NOT NULL DEFAULT 0 CHECK (bounce_pending IN (0, 1))
 );
 CREATE INDEX outbound_due ON outbound (next_attempt);
 CREATE INDEX outbound_file ON outbound (file);
