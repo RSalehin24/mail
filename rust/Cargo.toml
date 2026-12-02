@@ -45,6 +45,8 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "tok
 hyper = { version = "=1.13.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "service"] }
 serde_json = { version = "=1.0.154" }
+# TOTP QR for the dashboard (D-191).
+qrcodegen = "=1.8.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

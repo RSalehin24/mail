@@ -3,8 +3,13 @@
 mod enrollment;
 pub mod http;
 mod keys;
+mod offer;
+pub mod sign_in;
 mod totp;
 
-pub use enrollment::{Confirmation, Enrollment, SetupError, issue_setup_token};
+pub use enrollment::{
+    Confirmation, Enrollment, SetupError, hash_master_password, issue_setup_token,
+};
 pub use keys::{KeyError, SecretKeys};
+pub use offer::TotpOffer;
 pub use totp::TotpSecret;

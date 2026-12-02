@@ -10,13 +10,27 @@ use axum::response::{IntoResponse, Response};
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
     /// A refusal with an HTTP status and a snake_case code.
     #[must_use]
     pub const fn new(status: StatusCode, code: &'static str) -> Self {
-        Self { status, code }
+        Self {
+            status,
+            code,
+            retry_after: None,
+        }
+    }
+
+    /// The same refusal, telling the client to wait `seconds` before trying again.
+    #[must_use]
+    pub const fn retry_after(self, seconds: u64) -> Self {
+        Self {
+            retry_after: Some(seconds),
+            ..self
+        }
     }
 
     /// The code the UI branches on and shows.
@@ -47,7 +61,8 @@ impl ApiError {
     /// The body did not arrive in time.
     pub const REQUEST_TIMEOUT: Self = Self::new(StatusCode::REQUEST_TIMEOUT, "request_timeout");
     /// Every request slot is taken; the UI retries a GET once after a second.
-    pub const WORK_OVERLOADED: Self = Self::new(StatusCode::SERVICE_UNAVAILABLE, "work_overloaded");
+    pub const WORK_OVERLOADED: Self =
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "work_overloaded").retry_after(1);
     /// Something failed that the client cannot fix.
     pub const INTERNAL_ERROR: Self = Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 }
@@ -55,10 +70,10 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = self.status.into_response();
-        if self == Self::WORK_OVERLOADED {
+        if let Some(seconds) = self.retry_after {
             response
                 .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
         response.extensions_mut().insert(self);
         response

@@ -15,8 +15,8 @@ use crate::{KeyError, SecretKeys, TotpSecret};
 const TOKEN_SECONDS: i64 = 30 * 60;
 const SECRET_SECONDS: i64 = 5 * 60;
 const TOKEN_BYTES: usize = 32;
-const RECOVERY_CODES: usize = 5;
-const RECOVERY_BYTES: usize = 16;
+pub(crate) const RECOVERY_CODES: usize = 5;
+pub(crate) const RECOVERY_BYTES: usize = 16;
 
 const TOKEN_PURPOSE: &str = "bootstrap";
 const ENROLLMENT_PURPOSE: &str = "enrollment";
@@ -49,15 +49,26 @@ pub enum SetupError {
     Random,
 }
 
-/// What the owner sends to finish setup.
+/// What the owner sends to finish setup, with the chosen password already hashed (outside the
+/// store lock, by `hash_master_password`).
 #[derive(Debug, Clone)]
 pub struct Confirmation {
     /// The setup token.
     pub token: Secret<String>,
-    /// The new dashboard password.
-    pub password: Secret<String>,
+    /// Argon2id hash of the new dashboard password.
+    pub password_hash: Secret<String>,
     /// A current code from the authenticator.
     pub code: Secret<String>,
+}
+
+/// Checks the dashboard password rule and hashes the password. Slow (Argon2id): never call it
+/// while the store is held.
+pub fn hash_master_password(
+    hasher: &PasswordHasher,
+    password: &Secret<String>,
+) -> Result<Secret<String>, PasswordError> {
+    check_master_password(password)?;
+    hasher.hash(password).map(Secret::new)
 }
 
 /// Issues a new setup token (replacing any earlier one), creating the sealing keys if needed.
@@ -111,11 +122,9 @@ impl<'a> Enrollment<'a> {
     pub fn confirm(
         &mut self,
         request: &Confirmation,
-        hasher: &PasswordHasher,
         now: i64,
     ) -> Result<Vec<Secret<String>>, SetupError> {
         let admin = self.admitted(&request.token, now)?;
-        check_master_password(&request.password)?;
         let offered = admin
             .enrollment
             .filter(|offered| offered.expires > now)
@@ -129,7 +138,7 @@ impl<'a> Enrollment<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         self.store.initialize_admin(&Initialization {
             bootstrap_digest: Secret::new(self.keys.digest(request.token.expose(), TOKEN_PURPOSE)),
-            password_hash: Secret::new(hasher.hash(&request.password)?),
+            password_hash: request.password_hash.clone(),
             totp_secret: Secret::new(self.keys.seal(secret.bytes(), TOTP_PURPOSE)?),
             totp_step: step,
             recovery_verifiers: Secret::new(
@@ -166,7 +175,7 @@ impl<'a> Enrollment<'a> {
     }
 }
 
-fn random_hex(length: usize) -> Result<String, SetupError> {
+pub(crate) fn random_hex(length: usize) -> Result<String, SetupError> {
     let mut bytes = vec![0_u8; length];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -180,6 +189,10 @@ mod tests {
 
     const NOW: i64 = 1_764_000_000;
     const PASSWORD: &str = "a long dashboard password";
+
+    fn password() -> Secret<String> {
+        Secret::new(PASSWORD.to_owned())
+    }
 
     struct Setup {
         directory: tempfile::TempDir,
@@ -208,14 +221,15 @@ mod tests {
 
         fn confirm(&mut self, request: &Confirmation, now: i64) -> Result<usize, SetupError> {
             Enrollment::new(&mut self.store, &self.keys)
-                .confirm(request, &PasswordHasher::new(), now)
+                .confirm(request, now)
                 .map(|codes| codes.len())
         }
 
         fn request(&self, secret: &TotpSecret, now: i64) -> Confirmation {
             Confirmation {
                 token: self.token.clone(),
-                password: Secret::new(PASSWORD.to_owned()),
+                password_hash: hash_master_password(&PasswordHasher::new(), &password())
+                    .expect("hash"),
                 code: Secret::new(secret.code(now / 30).expect("code")),
             }
         }
@@ -227,14 +241,14 @@ mod tests {
         let secret = setup.begin(NOW).expect("begin");
         let request = setup.request(&secret, NOW);
         let codes = Enrollment::new(&mut setup.store, &setup.keys)
-            .confirm(&request, &PasswordHasher::new(), NOW)
+            .confirm(&request, NOW)
             .expect("confirm");
 
         let admin = setup.store.admin().expect("record");
         assert!(admin.initialized && admin.bootstrap.is_none() && admin.enrollment.is_none());
         assert_eq!(admin.last_step, NOW / 30);
         assert_eq!(
-            PasswordHasher::new().verify(&request.password, Some(admin.password_hash.expose())),
+            PasswordHasher::new().verify(&password(), Some(admin.password_hash.expose())),
             Ok(true)
         );
         let sealed = setup
@@ -264,7 +278,7 @@ mod tests {
         let admin = setup.store.admin().expect("record");
         for hidden in [
             request.code.expose(),
-            request.password.expose(),
+            request.password_hash.expose(),
             request.token.expose(),
             admin.bootstrap.expect("token").value.expose(),
             admin.enrollment.expect("secret").value.expose(),
@@ -306,12 +320,8 @@ mod tests {
         ));
 
         let secret = setup.begin(NOW).expect("begin");
-        let mut weak = setup.request(&secret, NOW);
-        weak.password = Secret::new("short".to_owned());
-        assert!(matches!(
-            setup.confirm(&weak, NOW),
-            Err(SetupError::Password(PasswordError::Unacceptable))
-        ));
+        let weak = hash_master_password(&PasswordHasher::new(), &Secret::new("short".into()));
+        assert_eq!(weak.map(|_| ()), Err(PasswordError::Unacceptable));
         let mut wrong = setup.request(&secret, NOW);
         wrong.code = Secret::new(secret.code(NOW / 30 + 5).expect("code"));
         assert!(matches!(
