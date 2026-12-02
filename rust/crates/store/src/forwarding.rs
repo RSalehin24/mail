@@ -22,6 +22,19 @@ impl Store {
     /// mailbox name of one of our domains, and the destination must not lead back here, also
     /// not through a delivery alias, or mail would go round in circles through the relay.
     pub fn set_forwarding(&mut self, rule: &Forwarding, now: i64) -> Result<(), StoreError> {
+        self.check_forwarding(rule)?;
+        self.connection.execute(
+            "INSERT INTO forwarding_rules (address, destination, enabled, keep_local, created, updated)
+             VALUES (?1, ?2, 1, ?3, ?4, ?4)
+             ON CONFLICT (address) DO UPDATE SET destination = ?2, enabled = 1,
+                 keep_local = ?3, updated = ?4",
+            params![rule.address.as_str(), rule.destination.as_str(), rule.keep_local, now],
+        )?;
+        Ok(())
+    }
+
+    /// Refuses a rule that is not from an ordinary mailbox name of ours or that leads back here.
+    pub(crate) fn check_forwarding(&self, rule: &Forwarding) -> Result<(), StoreError> {
         if !self.has_domain(rule.address.domain())? {
             return Err(StoreError::UnknownDomain);
         }
@@ -33,13 +46,6 @@ impl Store {
         if !is_mailbox_name || self.leads_here(&rule.destination, &primary)? {
             return Err(StoreError::InvalidForwarding);
         }
-        self.connection.execute(
-            "INSERT INTO forwarding_rules (address, destination, enabled, keep_local, created, updated)
-             VALUES (?1, ?2, 1, ?3, ?4, ?4)
-             ON CONFLICT (address) DO UPDATE SET destination = ?2, enabled = 1,
-                 keep_local = ?3, updated = ?4",
-            params![rule.address.as_str(), rule.destination.as_str(), rule.keep_local, now],
-        )?;
         Ok(())
     }
 

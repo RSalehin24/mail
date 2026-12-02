@@ -66,6 +66,9 @@ pub enum StoreError {
     /// No more UIDs can be assigned in this folder.
     #[error("folder has no free UID")]
     UidExhausted,
+    /// The rules changed since the client read them.
+    #[error("settings changed")]
+    RevisionChanged,
     /// A request id already used for another action or mailbox.
     #[error("request id already used for another request")]
     RequestConflict,

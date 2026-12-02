@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-03.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-199).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-201).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -28,7 +28,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 
 ## Next action
 1. R4 complete (2026-12-02): 6.6 sent through Brevo, SPF, DKIM and DMARC pass at Gmail (D-188).
-2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. Next 7.6 forwarding routes and Cloudflare Worker sync, then 7.7 domains.
+2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. 7.6 forwarding routes built (D-200 direct MX at cutover, no Worker sync; D-201). Next 7.7 domains (the primary's inbound mode becomes `direct`).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
 ## How to check
@@ -61,4 +61,5 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - The Maddy baseline uses the repository's 0.9.5 test fixture, not the removed production config (`rust/harness/README.md`).
 - Owner action open: change the old mailbox password anywhere it is still used (D-142).
 - Frontend CSRF header (D-155) is R5 work.
+- Forwarding destinations with `+` (or other characters outside letters, digits, `.`, `_`, `-`) are refused (D-201).
 - HTTP: hyper's own protocol errors (bad request line, headers over 16 KiB or 64, conflicting lengths) answer a bare 400/431 without security headers or JSON (D-192). There is no catch-panic layer: a handler panic drops the connection (panics are denied by lint).

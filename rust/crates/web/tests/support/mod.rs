@@ -12,6 +12,7 @@ use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
 use mailadmin_net::HttpsClient;
 use mailadmin_store::Store;
+use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::relay::SavedRelaySource;
@@ -130,6 +131,7 @@ fn over(
         auth,
         mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
+        forwarding: ForwardingDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
     };
     Parts {

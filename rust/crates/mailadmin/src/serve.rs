@@ -16,6 +16,7 @@ use mailadmin_net::{
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
+use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{
     Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
 };
@@ -244,8 +245,9 @@ fn web_server(
     let dashboard = Dashboard {
         assets: Assets::new([]),
         auth,
-        mailboxes: Mailboxes::new(store, hasher),
+        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
+        forwarding: ForwardingDesk::new(Arc::clone(&store)),
         hostname: config.hostname.clone(),
     };
     let routes = router(

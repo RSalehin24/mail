@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use super::assets::Assets;
 use super::error::ApiError;
 use super::server::ClientAddress;
+use crate::forwarding::ForwardingDesk;
 use crate::mailboxes::Mailboxes;
 use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
@@ -33,6 +34,8 @@ pub struct Dashboard {
     pub mailboxes: Mailboxes,
     /// Relay settings, tests and quota.
     pub relay: RelayDesk,
+    /// Forwarding rules.
+    pub forwarding: ForwardingDesk,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
 }

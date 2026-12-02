@@ -4,6 +4,7 @@ mod assets;
 mod auth_routes;
 mod boundary;
 mod error;
+mod forwarding_routes;
 mod mailbox_routes;
 mod relay_routes;
 mod router;

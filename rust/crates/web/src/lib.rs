@@ -1,6 +1,7 @@
 //! The dashboard: HTTP server and API, sign-in (sealing keys, TOTP, first-run setup).
 
 mod enrollment;
+pub mod forwarding;
 pub mod http;
 mod keys;
 pub mod mailboxes;

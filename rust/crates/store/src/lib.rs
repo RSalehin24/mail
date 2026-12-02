@@ -11,6 +11,7 @@ mod error;
 mod files;
 mod folders;
 mod forwarding;
+mod forwarding_admin;
 mod mailbox_ops;
 mod mailboxes;
 mod messages;
@@ -28,6 +29,7 @@ pub use admin::{Admin, Expiring, Initialization};
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
 pub use forwarding::Forwarding;
+pub use forwarding_admin::{RuleChange, RuleRow};
 pub use mailboxes::{Mailbox, NewMailbox, Operation, Outcome};
 pub use messages::{Flags, Message, NewMessage, Uid};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
@@ -41,6 +43,8 @@ pub use store::{RepairReport, Store};
 
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod forwarding_admin_tests;
 #[cfg(test)]
 mod mailbox_tests;
 #[cfg(test)]
