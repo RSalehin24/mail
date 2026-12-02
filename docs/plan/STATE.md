@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-02.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-185).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-187).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -25,7 +25,7 @@ Last updated: 2026-12-02.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. 6.6 is blocked on the owner (D-185): Brevo refused the restore point's SMTP login (`535`). Once a valid SMTP login is given, rerun `tests/live_relay.rs` (instructions in the file) and have the owner read the Gmail headers (D-184).
+1. 6.6: the test message was sent and accepted by Brevo (D-187). The owner reads SPF, DKIM and DMARC in Gmail ("Show original"); record the result here and mark 6.6 done.
 2. R5 is approved (D-180): start with the plan in `PLAN-TREE.md` section 7; new crates are asked per D-148.
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
