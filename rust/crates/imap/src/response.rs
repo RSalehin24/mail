@@ -123,11 +123,11 @@ pub(crate) fn astring(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// A mailbox name; `INBOX` in any case is written in capitals.
+/// A mailbox name, with `INBOX` as the first level always in capitals.
 pub(crate) fn mailbox(name: &[u8]) -> Vec<u8> {
-    if name.eq_ignore_ascii_case(b"INBOX") {
-        b"INBOX".to_vec()
-    } else {
-        astring(name)
+    match crate::names::name_of(name) {
+        Some(canonical) => astring(canonical.as_bytes()),
+        None => astring(name),
     }
 }
 

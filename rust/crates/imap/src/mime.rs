@@ -3,7 +3,9 @@
 //!
 //! Header values are passed on as written (still encoded); clients decode them.
 
-use mail_parser::{ContentType, Headers, Message, MessageParser, MessagePart};
+use mail_parser::{
+    ContentType, HeaderForm, HeaderName, Headers, Message, MessageParser, MessagePart,
+};
 
 use crate::command::{Bytes, Piece, Section};
 use crate::response::{nstring, parenthesised, string};
@@ -11,10 +13,50 @@ use crate::response::{nstring, parenthesised, string};
 /// Limits of 03-PROTOCOLS section 8.
 const DEEPEST: usize = 20;
 const MOST_PARTS: usize = 500;
+/// Addresses of one header that `ENVELOPE` lists; more are left out.
+const MOST_ADDRESSES: usize = 1000;
+/// Bytes of one address header that are parsed for `ENVELOPE`, enough for `MOST_ADDRESSES`.
+const LONGEST_ADDRESS_HEADER: usize = 256 * 1024;
+
+/// Headers this crate reads only as written. Parsed into lists they would cost many times
+/// their size: one header of millions of addresses took 1.5 GB (break-test, D-169).
+const KEPT_RAW: [HeaderName<'static>; 27] = [
+    HeaderName::From,
+    HeaderName::To,
+    HeaderName::Cc,
+    HeaderName::Bcc,
+    HeaderName::ReplyTo,
+    HeaderName::Sender,
+    HeaderName::ResentTo,
+    HeaderName::ResentFrom,
+    HeaderName::ResentBcc,
+    HeaderName::ResentCc,
+    HeaderName::ResentSender,
+    HeaderName::ListArchive,
+    HeaderName::ListHelp,
+    HeaderName::ListId,
+    HeaderName::ListOwner,
+    HeaderName::ListPost,
+    HeaderName::ListSubscribe,
+    HeaderName::ListUnsubscribe,
+    HeaderName::MessageId,
+    HeaderName::References,
+    HeaderName::InReplyTo,
+    HeaderName::ReturnPath,
+    HeaderName::ContentId,
+    HeaderName::ResentMessageId,
+    HeaderName::Keywords,
+    HeaderName::ContentLanguage,
+    HeaderName::Received,
+];
 
 /// Parses a stored message. `None` for bytes without a header or blank line.
 pub(crate) fn parse(raw: &[u8]) -> Option<Message<'_>> {
-    MessageParser::new()
+    KEPT_RAW
+        .iter()
+        .fold(MessageParser::new(), |parser, name| {
+            parser.header(name.clone(), HeaderForm::Raw)
+        })
         .max_depth(DEEPEST)
         .max_parts(MOST_PARTS)
         .parse(raw)
@@ -37,13 +79,14 @@ pub(crate) fn raw_header(headers: Headers<'_>, name: &str) -> Option<Vec<u8>> {
 /// The addresses of a header as `ENVELOPE` writes them, with display names left encoded as
 /// written.
 fn addresses(headers: Headers<'_>, name: &str) -> Vec<Bytes> {
-    let Some(value) = raw_header(headers, name) else {
+    let Some(mut value) = raw_header(headers, name) else {
         return Vec::new();
     };
+    value.truncate(LONGEST_ADDRESS_HEADER);
     // The parser would decode encoded words; hide them from it and put them back.
     let hidden = String::from_utf8_lossy(&value).replace("=?", "=\u{1}");
     let synthetic = format!("To: {hidden}\r\n\r\n");
-    let Some(parsed) = parse(synthetic.as_bytes()) else {
+    let Some(parsed) = MessageParser::new().parse(synthetic.as_bytes()) else {
         return Vec::new();
     };
     let Some(list) = parsed.root_part().headers().to() else {
@@ -51,15 +94,18 @@ fn addresses(headers: Headers<'_>, name: &str) -> Vec<Bytes> {
     };
     let restore = |text: &str| text.replace("=\u{1}", "=?").into_bytes();
     list.mailboxes()
+        .take(MOST_ADDRESSES)
         .map(|mailbox| {
-            let address = mailbox.address().map(restore);
+            // A lone word is an address without a host, not a name: a name with nothing else
+            // would read as the end of a group.
+            let address = mailbox.address().or(mailbox.name()).map(restore);
             let (local, host) = match &address {
                 Some(address) => split_address(address),
                 None => (None, None),
             };
             // A missing host would read as the start of a group (RFC 3501 7.4.2).
             let host = host.or_else(|| local.is_some().then(|| b".MISSING-HOST-NAME.".to_vec()));
-            let name = mailbox.name().map(restore);
+            let name = mailbox.address().and(mailbox.name()).map(restore);
             // Name, source route (never given), mailbox and host.
             parenthesised(&[
                 nstring(name.as_deref()),

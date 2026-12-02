@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use time::{Date, Month};
+use time::{Date, Month, OffsetDateTime};
 
 use super::{Input, Invalid, Parsed};
 use crate::chars;
@@ -13,6 +13,9 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const SECONDS_PER_DAY: i64 = 86_400;
+const MINUTES_PER_HOUR: u32 = 60;
+/// Years a reply can write with four digits (`FETCH INTERNALDATE`).
+const WRITABLE_YEARS: std::ops::RangeInclusive<i32> = 1..=9999;
 
 impl Input<'_> {
     pub(crate) fn number(&mut self) -> Parsed<u32> {
@@ -193,7 +196,11 @@ impl Input<'_> {
             -1
         };
         let hours = i64::from(self.digits(2, 2)?);
-        let minutes = i64::from(self.digits(2, 2)?);
+        let minutes = self.digits(2, 2)?;
+        if minutes >= MINUTES_PER_HOUR {
+            return Err(Invalid);
+        }
+        let minutes = i64::from(minutes);
         let offset = hours * 3600 + minutes * 60;
         if offset >= SECONDS_PER_DAY {
             return Err(Invalid);
@@ -216,7 +223,15 @@ impl Input<'_> {
         let offset = self.zone()?;
         self.expect("\"")?;
         let midnight = date.midnight().assume_utc().unix_timestamp();
-        Ok(midnight + seconds - offset)
+        let unix = midnight + seconds - offset;
+        // In UTC the moment must still be one a reply can write, or it would read as 1970.
+        let year = OffsetDateTime::from_unix_timestamp(unix)
+            .map_err(|_| Invalid)?
+            .year();
+        if !WRITABLE_YEARS.contains(&year) {
+            return Err(Invalid);
+        }
+        Ok(unix)
     }
 }
 

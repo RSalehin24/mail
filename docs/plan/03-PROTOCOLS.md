@@ -140,7 +140,8 @@ Which client is used by the owner today is in 10-OPEN-DECISIONS (to focus real-c
 | IMAP command, outside literals | 64 KiB (added after break-testing) |
 | IMAP literals | at most one over 64 KiB per command, only in `APPEND`; 256 KiB of smaller ones together; 8 KiB before sign-in. A literal the server would wait for in vain (bad tag, authentication data, `IDLE`) ends the connection |
 | IMAP large uploads and replies at once | 32 MiB of message data across all connections; a client must move at least 16 KiB/s, and an upload that sends nothing for 60 s ends |
-| IMAP per command | 32 different `FETCH` items (data at most twice the message), 100 `SEARCH` keys, 500 folders per account |
+| IMAP per command | 32 different `FETCH` items (data, `ENVELOPE` and `BODYSTRUCTURE` together at most twice the message), 100 `SEARCH` keys, 500 folders per account |
+| IMAP `ENVELOPE` | the first 1,000 addresses of each header, read from its first 256 KiB (added after break-testing) |
 
 ## 9. Bounce and failure rules (summary)
 - Inbound reject at SMTP time (`5xx`) instead of accepting and bouncing.

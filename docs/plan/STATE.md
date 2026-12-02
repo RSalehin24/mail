@@ -1,6 +1,6 @@
 # Rewrite state
 
-Last updated: 2026-12-01.
+Last updated: 2026-12-02.
 
 **Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-167).
 
@@ -22,16 +22,12 @@ Last updated: 2026-12-01.
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Replace the IMAP library with our own parser, encoder and framing (D-163, D-167); repeat the R3 tests (unit, break-test, fuzz, `imaptest`). `make rust-check` is red at `cargo audit` until `chrono` is gone.
-   - Not started in code (stopped 2026-12-01 on the owner's request); the sources have been read.
-   - First record what the current library sends (replies of `crates/imap/src/tests.rs`, `FETCH` output for the fuzz seed messages), then compare the new encoder byte for byte; compare accept/reject of old and new command parsing while both are present.
-   - Shape: own command and response types and parser in `crates/imap`; `Scanner` takes over framing from `imap-next` (it must also ask for the `+` continuation and answer an oversized `APPEND`); strict base64 in `core` (R4 AUTH needs it too); dates with `time`.
-   - `imap_framing` fuzz target compares against the library and needs a replacement oracle; log that in DECISIONS. Keeping `imap-codec` only inside `rust/fuzz` as a test oracle would leave `chrono` in that lockfile: ask the owner first.
+1. IMAP library replacement (D-167, D-168) is built and committed; `chrono` is gone. R3 repeat (2026-12-02): `imaptest` clean, 10 min fuzz of `imap_commands` clean; break-test findings fixed with regression tests (D-169). Record the 10 min fuzz of `imap_framing` and `imap_message` here when they finish.
 2. R4 (D-164): submission, queue, relay, bounces, forwarding, crash tests, with `mail-builder` and `webpki-roots`. No live send (6.6 not approved).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox command (D-166).
 
 ## How to check
-- `make rust-check` (fails only at `cargo audit` until 2a is decided), `make rust-musl`.
+- `make rust-check` (passes), `make rust-musl`.
 - Opt-in, from `rust/`: `cargo test -p mailadmin --test harness -- --ignored` (corpus, needs public DNS) and `--test imaptest -- --ignored` (needs Docker).
 - `imaptest` itself has panicked (`array.c` assertion) when started on a mailbox left by a forced-checkpoint run; server responses were consistent, the cause is not known (D-162). If it recurs without that, treat it as a possible server fault and capture with `IMAPTEST_RAWLOG`.
 - Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`, `imap_framing`.
@@ -45,6 +41,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - SPF void-lookup limit (2) is not enforced (03 4.1).
 - Large messages are checked one at a time; with slow DNS others wait, and a sender that gives up may send twice.
 - Open SMTP connections are cut without `421` on shutdown.
+- IMAP (break-test 2026-12-02, D-169): a sequence set of ~30,000 ranges costs about 2 s per 100,000 messages, and `HEADER.FIELDS` on a message with millions of header lines several seconds, both under the store lock; a multipart without boundary is described in the basic form; `ENVELOPE` keeps quotes of quoted local parts and flattens groups.
 - IMAP: a command longer than 64 KiB outside literals ends the connection, which a very long UID list (about 10,000 numbers) reaches. `\Recent` is never set.
 - IMAP: a stranger who fails 5 times against an account also delays the owner's next sign-in there (the approved per-account rule; owner decision pending). `STORE` and `COPY` commit message by message under the store lock, which may be slow for thousands at once on the VM disk (not measured there).
 - For later stages (from break-testing): restoring an older database reuses UIDs under the same UIDVALIDITY, so the restore (7.8) must raise UIDVALIDITY; IMAP CREATE must drop a trailing `/` and cap folders per account (5.3); sign-in must check `accounts.status` and `recovery_required` (7.3); password hashing must not run while the store is held (R2/R5 wiring).

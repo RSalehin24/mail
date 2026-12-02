@@ -83,15 +83,15 @@ pub(crate) fn items(names: &[FetchItem], subject: &Subject<'_>) -> Option<Vec<By
             FetchItem::InternalDate => internal_date(subject.stored.internal_date),
             FetchItem::Envelope => {
                 let envelope = mime::envelope(message?.root_part().headers());
-                named("ENVELOPE", &envelope)
+                counted(named("ENVELOPE", &envelope), &mut left)?
             }
             FetchItem::Body => {
                 let structure = mime::body_structure(message?.root_part(), false);
-                named("BODY", &structure)
+                counted(named("BODY", &structure), &mut left)?
             }
             FetchItem::BodyStructure => {
                 let structure = mime::body_structure(message?.root_part(), true);
-                named("BODYSTRUCTURE", &structure)
+                counted(named("BODYSTRUCTURE", &structure), &mut left)?
             }
             FetchItem::Rfc822 => data_item("RFC822", Some(raw), &mut left)?,
             FetchItem::Rfc822Header => {
@@ -106,9 +106,7 @@ pub(crate) fn items(names: &[FetchItem], subject: &Subject<'_>) -> Option<Vec<By
                 section, partial, ..
             } => {
                 let found = mime::section(message?, raw, section.as_ref());
-                let mut name = b"BODY[".to_vec();
-                name.extend(section.as_ref().map(section_name).unwrap_or_default());
-                name.push(b']');
+                let mut name = body_name(section.as_ref());
                 let data = match partial {
                     Some((offset, count)) => {
                         name.extend(format!("<{offset}>").into_bytes());
@@ -116,7 +114,6 @@ pub(crate) fn items(names: &[FetchItem], subject: &Subject<'_>) -> Option<Vec<By
                     }
                     None => found,
                 };
-                let name = String::from_utf8_lossy(&name).into_owned();
                 data_item(&name, data.as_deref(), &mut left)?
             }
         };
@@ -125,20 +122,37 @@ pub(crate) fn items(names: &[FetchItem], subject: &Subject<'_>) -> Option<Vec<By
     Some(items)
 }
 
-fn named(name: &str, value: &[u8]) -> Bytes {
-    let mut item = format!("{name} ").into_bytes();
+fn named(name: impl AsRef<[u8]>, value: &[u8]) -> Bytes {
+    let mut item = name.as_ref().to_vec();
+    item.push(b' ');
     item.extend_from_slice(value);
     item
 }
 
 /// An item carrying message bytes, which are counted against what is `left`.
-fn data_item(name: &str, data: Option<&[u8]>, left: &mut usize) -> Option<Bytes> {
+fn data_item(name: impl AsRef<[u8]>, data: Option<&[u8]>, left: &mut usize) -> Option<Bytes> {
     *left = left.checked_sub(data.map_or(0, <[u8]>::len))?;
     Some(named(name, &nstring(data)))
 }
 
+/// An item built from what the message says, counted like message bytes: a header can make
+/// it many times larger than itself.
+fn counted(item: Bytes, left: &mut usize) -> Option<Bytes> {
+    *left = left.checked_sub(item.len())?;
+    Some(item)
+}
+
 pub(crate) fn flags_item(marks: &Marks) -> Bytes {
     named("FLAGS", &parenthesised(&marks.to_wire()))
+}
+
+/// `BODY[section]`, the name the reply gives the item, byte for byte as the client wrote
+/// its field names: they may be literals, whose announced length has to stay true.
+fn body_name(section: Option<&Section>) -> Bytes {
+    let mut name = b"BODY[".to_vec();
+    name.extend(section.map(section_name).unwrap_or_default());
+    name.push(b']');
+    name
 }
 
 /// What stands between the brackets, as the reply repeats it.
@@ -198,4 +212,23 @@ fn internal_date(unix: i64) -> Bytes {
         moment.second()
     )
     .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_name_that_is_not_utf8_is_repeated_with_its_announced_length() {
+        let section = Section {
+            part: Vec::new(),
+            piece: Some(Piece::HeaderFields(vec![vec![0xff, 0xfe]])),
+        };
+        let mut left = 100;
+        let item = data_item(body_name(Some(&section)), Some(b"x"), &mut left).expect("item");
+        assert!(
+            item.starts_with(b"BODY[HEADER.FIELDS ({2}\r\n\xff\xfe)] "),
+            "{item:?}"
+        );
+    }
 }

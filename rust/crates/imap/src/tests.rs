@@ -933,3 +933,45 @@ fn transcript_of_odd_messages_and_names() {
         client.send(command);
     }
 }
+
+#[test]
+fn a_header_with_very_many_addresses_gives_a_bounded_envelope() {
+    let mut client = Client::signed_in();
+    let message = format!(
+        "To: {}\r\nSubject: many\r\n\r\nbody\r\n",
+        "a,".repeat(500_000)
+    );
+    client.deliver("INBOX", &message);
+    client.send("SELECT INBOX");
+    let envelope = client.send("FETCH 1 ENVELOPE");
+    assert!(envelope.contains("\"many\""), "{}", &envelope[..200]);
+    assert!(envelope.len() < 100_000, "{}", envelope.len());
+    // The structure counts against the same budget as message bytes.
+    let structure = client.send("FETCH 1 (ENVELOPE BODYSTRUCTURE)");
+    assert!(structure.contains("BODYSTRUCTURE"), "{}", structure.len());
+}
+
+#[test]
+fn inbox_patterns_and_status_ignore_the_case_of_inbox() {
+    let mut client = Client::signed_in();
+    assert!(client.status("CREATE INBOX/x").starts_with("OK"));
+    let listed = client.send("LIST \"\" \"inbox*\"");
+    assert!(
+        listed.contains("\"/\" INBOX\r\n") && listed.contains("INBOX/x"),
+        "{listed}"
+    );
+    let status = client.send("STATUS inbox/x (MESSAGES)");
+    assert!(status.starts_with("* STATUS INBOX/x "), "{status}");
+}
+
+#[test]
+fn a_lone_word_in_an_address_header_is_a_mailbox_without_host() {
+    let mut client = Client::signed_in();
+    client.deliver("INBOX", "From: a@b.example\r\nSender: root\r\n\r\nbody\r\n");
+    client.send("SELECT INBOX");
+    let envelope = client.send("FETCH 1 ENVELOPE");
+    assert!(
+        envelope.contains("((NIL NIL \"root\" \".MISSING-HOST-NAME.\"))"),
+        "{envelope}"
+    );
+}

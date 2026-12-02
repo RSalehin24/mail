@@ -32,26 +32,30 @@ pub(crate) fn pattern(reference: &[u8], wildcard: &[u8]) -> Option<String> {
 }
 
 /// Whether `name` matches: `*` stands for anything, `%` for anything without the delimiter.
-/// `INBOX` is matched without regard to case.
+/// `INBOX` as the first level is matched without regard to case, in the name and in the
+/// pattern (`inbox*` lists `INBOX/x`).
 pub(crate) fn matches(pattern: &str, name: &str) -> bool {
-    let fold = |text: &str| {
-        let mut characters: Vec<char> = text.chars().collect();
-        let first = text.split(DELIMITER).next().unwrap_or_default();
-        if first.eq_ignore_ascii_case("INBOX") {
-            characters
-                .iter_mut()
-                .take(first.chars().count())
-                .for_each(|c| *c = c.to_ascii_uppercase());
-        }
-        characters
-    };
-    let name = fold(name);
+    let name = name_of(name.as_bytes()).unwrap_or_else(|| name.to_owned());
+    let in_inbox = name.split(DELIMITER).next() == Some("INBOX");
+    let name: Vec<char> = name.chars().collect();
+    wildcards_match(pattern.chars(), &name)
+        || (in_inbox && wildcards_match(inbox_spelt(pattern).chars(), &name))
+}
+
+/// The pattern with its first literal characters in capitals, as `INBOX` is stored.
+fn inbox_spelt(pattern: &str) -> String {
+    let literal = pattern.find(['*', '%', DELIMITER]).unwrap_or(pattern.len());
+    let (head, rest) = pattern.split_at(literal);
+    format!("{}{rest}", head.to_ascii_uppercase())
+}
+
+fn wildcards_match(pattern: impl Iterator<Item = char>, name: &[char]) -> bool {
     // reached[i]: the pattern so far can match exactly the first i characters of the name.
     let mut reached = vec![false; name.len() + 1];
     if let Some(start) = reached.first_mut() {
         *start = true;
     }
-    for wanted in fold(pattern) {
+    for wanted in pattern {
         let mut next = vec![false; name.len() + 1];
         let mut open = false;
         for (at, slot) in next.iter_mut().enumerate() {
@@ -101,6 +105,12 @@ mod tests {
             ("*c", "a/c", true),
             ("inbox", "INBOX", true),
             ("InBox/%", "INBOX/x", true),
+            ("inbox*", "INBOX", true),
+            ("inbox*", "INBOX/x", true),
+            ("inb%", "INBOX", true),
+            ("inb%", "inbound", true),
+            ("inb%", "INBOUND", false),
+            ("inbox/X", "INBOX/x", false),
             ("sent", "Sent", false),
             ("Sent", "Sent", true),
             ("", "a", false),
