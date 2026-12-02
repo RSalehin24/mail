@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::StoreError;
 
-const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA, QUEUE_SCHEMA];
+const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA, QUEUE_SCHEMA, FORWARDING_SCHEMA];
 
 const MAIL_SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -106,6 +106,18 @@ CREATE INDEX outbound_due ON outbound (next_attempt);
 CREATE INDEX outbound_file ON outbound (file);
 ";
 
+/// Forwarding rules (6.5): one per full address of ours, to one outside address.
+const FORWARDING_SCHEMA: &str = "
+CREATE TABLE forwarding_rules (
+    address TEXT PRIMARY KEY,
+    destination TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    keep_local INTEGER NOT NULL DEFAULT 0 CHECK (keep_local IN (0, 1)),
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -151,12 +163,13 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 3);
+        assert_eq!(read("PRAGMA user_version"), 4);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
             1
         );
         assert_eq!(read("SELECT count(*) FROM outbound"), 0);
+        assert_eq!(read("SELECT count(*) FROM forwarding_rules"), 0);
     }
 }

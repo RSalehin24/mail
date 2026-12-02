@@ -33,7 +33,7 @@ impl Store {
         self.find_account(&address)
     }
 
-    fn primary_domain(&self) -> Result<Option<String>, StoreError> {
+    pub(crate) fn primary_domain(&self) -> Result<Option<String>, StoreError> {
         let name = self
             .connection
             .query_row("SELECT name FROM domains WHERE is_primary = 1", [], |row| {

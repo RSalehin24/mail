@@ -38,7 +38,7 @@ Goal of the subset: the smallest command set that real clients and real senders 
 7. Multiple recipients: one transaction, per-recipient result at `RCPT`; local delivery is all-or-nothing per recipient, never partial for a single recipient.
 
 ### 1.3 Local delivery targets
-Mailbox (one file plus index row, 02 section 4), forward (re-queue to an external address through the relay, with a loop limit of 3 hops via a `X-Forwarded-By` counter), or reject. There is no per-mailbox quota (D-155); a full disk gives a temporary `452 4.3.1`.
+Mailbox (one file plus index row, 02 section 4), forward (re-queue to an external address through the relay, with a loop limit of 3 hops via a `X-Forwarded-By` counter; a message that already has 3 is refused `554 5.4.6`), or reject. A forwarded copy is sent with envelope sender and `From` of the forwarding address (`"<author> via <domain>"`), the author in `Reply-To` (D-175); `Sender`, `Return-Path` and `DKIM-Signature` are removed. Mail judged junk is not forwarded; it goes to the mailbox's Junk if the address has one (D-177). A rule with `keep_local` also delivers to the mailbox. There is no per-mailbox quota (D-155); a full disk gives a temporary `452 4.3.1`.
 
 ## 2. Submission (port 587), RFC 6409
 - TLS: `STARTTLS` mandatory before `AUTH`; TLS 1.2 or later; certificate from the ACME store. Port 465 (implicit TLS submission, RFC 8314) is an optional addition for clients that prefer it (decision in 10-OPEN-DECISIONS; the firewall opens only 25, 587, 993, 443 today).

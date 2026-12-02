@@ -101,8 +101,8 @@ impl Delivery for Submission {
     }
 }
 
-/// Any outside address is accepted; one of our domains must name a mailbox that exists, so
-/// that a typo is refused now rather than bounced later.
+/// Any outside address is accepted; one of our domains must name a mailbox or a forwarding
+/// rule that exists, so that a typo is refused now rather than bounced later.
 fn check_recipient(
     store: &Store,
     address: &str,
@@ -259,8 +259,17 @@ fn split_recipients(
         let Ok(address) = Address::parse(recipient) else {
             return Ok(None);
         };
+        // The user's own mail needs no rewriting: the rule's destination simply joins in.
+        let rule = store.forwarding_for(recipient)?;
+        let keeps_copy = rule.as_ref().is_none_or(|rule| rule.keep_local);
+        if let Some(rule) = rule
+            .as_ref()
+            .filter(|rule| !outside.contains(&rule.destination))
+        {
+            outside.push(rule.destination.clone());
+        }
         match store.resolve_recipient(recipient, &settings.postmaster)? {
-            Some(account) => {
+            Some(account) if keeps_copy => {
                 let Some(inbox) = store.folder_id(account, "INBOX")? else {
                     return Ok(None);
                 };
@@ -268,6 +277,8 @@ fn split_recipients(
                     local.push(inbox);
                 }
             }
+            Some(_) => {}
+            None if rule.is_some() => {}
             None if store.has_domain(address.domain())? => return Ok(None),
             None => outside.push(address),
         }
@@ -284,7 +295,7 @@ struct Recipients {
 }
 
 /// Takes queued recipients off again after the message as a whole failed.
-fn take_back(store: &mut Store, queued: Vec<OutboundId>) {
+pub(crate) fn take_back(store: &mut Store, queued: Vec<OutboundId>) {
     for id in queued {
         if let Err(error) = store.dequeue(id) {
             tracing::error!(component = "submission", %error, "a queued copy was left behind");

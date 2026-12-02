@@ -2,6 +2,7 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+#[allow(dead_code, reason = "each test file uses part of the support code")]
 mod support;
 
 use std::collections::HashMap;

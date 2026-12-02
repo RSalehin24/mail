@@ -126,6 +126,10 @@ impl Server {
         folder_messages(&self.store.lock().expect("lock"), mailbox, "Junk")
     }
 
+    pub fn store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().expect("lock")
+    }
+
     pub fn directory(&self) -> &Path {
         &self.data
     }

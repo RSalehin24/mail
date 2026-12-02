@@ -57,6 +57,9 @@ pub enum StoreError {
     /// No such account, folder or message.
     #[error("not found")]
     NotFound,
+    /// A forwarding rule would send mail to one of our own domains.
+    #[error("forwarding must lead to an outside address")]
+    InvalidForwarding,
     /// A message was queued with no one to send it to.
     #[error("a queued message needs at least one recipient")]
     NoRecipients,
