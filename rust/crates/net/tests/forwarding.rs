@@ -120,3 +120,37 @@ async fn an_address_without_mailbox_or_rule_is_still_refused() {
         .await;
     assert!(reply.starts_with("550"), "{reply}");
 }
+
+#[tokio::test]
+async fn a_loop_skips_only_the_forward_and_local_copies_are_kept() {
+    let server = Server::start().await;
+    let mut client = Client::connect(server.address).await;
+    forward(&server, "other@rsalehin24.me", "owner@gmail.com", true);
+    let looped = format!(
+        "X-Forwarded-By: a@x.example\r\nX-Forwarded-By: b@y.example\r\n\
+         X-Forwarded-By: c@z.example\r\n{MESSAGE}"
+    );
+    let reply = client
+        .send_message(
+            "alice@sender.example",
+            &["mail@rsalehin24.me", "other@rsalehin24.me"],
+            &looped,
+        )
+        .await;
+    assert!(reply.starts_with("250"), "{reply}");
+    assert!(queued(&server).is_empty());
+    assert_eq!(server.inbox("mail@rsalehin24.me").len(), 1);
+    assert_eq!(server.inbox("other@rsalehin24.me").len(), 1);
+}
+
+#[tokio::test]
+async fn a_bounce_is_never_forwarded() {
+    let server = Server::start().await;
+    let mut client = Client::connect(server.address).await;
+    forward(&server, "shop@rsalehin24.me", "owner@gmail.com", false);
+    let reply = client
+        .send_message("", &["shop@rsalehin24.me"], MESSAGE)
+        .await;
+    assert!(reply.starts_with("250"), "{reply}");
+    assert!(queued(&server).is_empty());
+}

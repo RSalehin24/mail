@@ -10,6 +10,8 @@ use crate::trace::{header_section, is_named};
 pub const MOST_HOPS: usize = 3;
 /// Characters of the original author's name kept in the new `From`.
 const LONGEST_NAME: usize = 64;
+/// A `From` line longer than this is not copied into `Reply-To`, which would pass 998.
+const LONGEST_COPIED_FROM: usize = 900;
 /// Fields that speak for the original sender and would be wrong, or fail, after the rewrite.
 const REPLACED: [&str; 4] = ["From", "Sender", "Return-Path", "DKIM-Signature"];
 
@@ -34,13 +36,7 @@ pub fn forwarded(raw: &[u8], by: &str) -> Vec<u8> {
         format!("X-Forwarded-By: {by}\r\nFrom: \"{name} via {domain}\" <{by}>\r\n").into_bytes();
     let has_reply_to = fields.iter().any(|field| is_named(field, "Reply-To"));
     if let (Some(from), false) = (from, has_reply_to) {
-        // The original value, as written: replies go to the author.
-        out.extend_from_slice(b"Reply-To:");
-        let colon = from
-            .iter()
-            .position(|&byte| byte == b':')
-            .map_or(from.len(), |at| at + 1);
-        out.extend_from_slice(from.get(colon..).unwrap_or_default());
+        out.extend_from_slice(&reply_to(from));
     }
     for field in fields {
         if !REPLACED.iter().any(|name| is_named(field, name)) {
@@ -51,16 +47,42 @@ pub fn forwarded(raw: &[u8], by: &str) -> Vec<u8> {
     out
 }
 
-/// The author's display name, or address, as plain text safe inside a quoted string.
-fn author_name(field: &[u8]) -> String {
+/// `Reply-To` with the original value as written, so replies reach the author; only the
+/// address when the line would grow too long.
+fn reply_to(from: &[u8]) -> Vec<u8> {
+    let colon = from
+        .iter()
+        .position(|&byte| byte == b':')
+        .map_or(from.len(), |at| at + 1);
+    let value = from.get(colon..).unwrap_or_default();
+    if from.len() <= LONGEST_COPIED_FROM {
+        return [b"Reply-To:".as_slice(), value].concat();
+    }
+    match author(from).and_then(|(_, address)| address) {
+        Some(address) => format!("Reply-To: <{address}>\r\n").into_bytes(),
+        None => Vec::new(),
+    }
+}
+
+/// The first author's display name and address, decoded.
+fn author(field: &[u8]) -> Option<(Option<String>, Option<String>)> {
     let mut alone = field.to_vec();
     alone.extend_from_slice(b"\r\n");
-    let parsed = MessageParser::new().parse(&alone);
-    let first = parsed
-        .as_ref()
-        .and_then(|message| message.from())
-        .and_then(|list| list.mailboxes().next())
-        .and_then(|mailbox| mailbox.name().or(mailbox.address()).map(str::to_owned));
+    let parsed = MessageParser::new().parse(&alone)?;
+    let mailbox = parsed.from()?.mailboxes().next()?;
+    Some((
+        mailbox.name().map(str::to_owned),
+        mailbox.address().map(str::to_owned),
+    ))
+}
+
+/// The author's display name, or address, as plain text safe inside a quoted string.
+fn author_name(field: &[u8]) -> String {
+    let (name, address) = author(field).unwrap_or_default();
+    // A name that is not plain ASCII would be mangled, and one that still holds encoded
+    // words would be decoded again by the reader: the address is shown instead.
+    let plain = |name: &String| name.is_ascii() && !name.contains("=?");
+    let first = name.filter(plain).or(address);
     let printable: String = first
         .unwrap_or_default()
         .chars()
@@ -115,6 +137,15 @@ mod tests {
             plain.contains("\"bob@example.net via rsalehin24.me\""),
             "{plain}"
         );
+        let german = text("From: =?utf-8?q?J=C3=B6rg?= <j@x.de>\r\n\r\nb");
+        assert!(german.contains("\"j@x.de via rsalehin24.me\""), "{german}");
+        let nested =
+            text("From: =?utf-8?q?=3D=3Futf-8=3Fq=3Fceo=40bank.com=3F=3D?= <e@x.org>\r\n\r\nb");
+        assert!(nested.contains("\"e@x.org via rsalehin24.me\""), "{nested}");
+        let long = format!("From: \"{}\" <l@x.org>\r\n\r\nb", "n".repeat(950));
+        let long = text(&long);
+        assert!(long.contains("Reply-To: <l@x.org>\r\n"), "{long}");
+        assert!(long.lines().all(|line| line.len() <= 998));
         let none = text("Subject: no author\r\n\r\nb");
         assert!(
             none.contains("\"unknown sender via rsalehin24.me\""),

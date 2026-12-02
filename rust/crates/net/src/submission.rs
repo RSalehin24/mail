@@ -115,6 +115,7 @@ fn check_recipient(
         if store
             .resolve_recipient(address, &settings.postmaster)?
             .is_some()
+            || store.forwarding_for(address)?.is_some()
         {
             return Ok(Ok(()));
         }
@@ -280,6 +281,7 @@ fn split_recipients(
             Some(_) => {}
             None if rule.is_some() => {}
             None if store.has_domain(address.domain())? => return Ok(None),
+            None if outside.contains(&address) => {}
             None => outside.push(address),
         }
     }

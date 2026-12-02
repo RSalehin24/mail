@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-02.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-177).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-178).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -19,15 +19,14 @@ Last updated: 2026-12-02.
 - **R2 and R3 built (2026-12-01):** inbound SMTP on 25 with sender checks, and IMAP on 993 (TLS, throttle, IDLE), both served by `mailadmin serve --config` (`rust/deploy/config.example.toml`). Crates: `smtp`, `imap`, `net`, `auth` added or grown. `imaptest` stress and checkpoint runs clean; corpus replay answers as 03 says. Independent break-tests after each group; findings fixed with regression tests. Nothing is deployed (the unit has not run under its sandbox).
 
 - **R3 repeat done (2026-12-02):** own IMAP parser, encoder and framing (D-167, D-168); `imaptest`, 10 min fuzz of the three IMAP targets and a break-test clean after fixes (D-169).
-- **R4 built (2026-12-02), except the live send 6.6:** outbound queue in the store (migration 3, `queue/`), `queue` crate (retry schedule, RFC 3464 bounces), relay client and queue worker in `net`, submission on 587 (`[submission]`), forwarding rules (migration 4, D-175, D-177), `serve` wiring (`[relay]` plus the relay login in `secrets.toml`). Queue `kill -9` test 1,000 cycles clean (7 min 33 s) and a full-disk test on a user-namespace tmpfs. Three break-tests (outbound, submission, forwarding); findings fixed with regression tests (D-172, D-176). The old Maddy submission scenarios are covered by the session, submission, relay and worker tests.
+- **R4 built (2026-12-02), except the live send 6.6:** outbound queue in the store (migration 3, `queue/`), `queue` crate (retry schedule, RFC 3464 bounces), relay client and queue worker in `net`, submission on 587 (`[submission]`), forwarding rules (migration 4, D-175, D-177), `serve` wiring (`[relay]` plus the relay login in `secrets.toml`). Queue `kill -9` test 1,000 cycles clean (7 min 33 s) and a full-disk test on a user-namespace tmpfs. Three break-tests (outbound, submission, forwarding; D-172, D-176, D-178); findings fixed with regression tests (D-172, D-176). The old Maddy submission scenarios are covered by the session, submission, relay and worker tests.
 
 ## Approved to run without asking again (D-153)
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
-1. Act on the forwarding break-test report (started 2026-12-02) and re-run the 1,000-cycle queue kill test on the final `dequeue` (the first 1,000-cycle run predates the reserve change in D-174).
-2. R4 is then done apart from 6.6. Ask the owner: approve 6.6 (a real send through Brevo to a test address, key from the restore point, D-141) and R5; open choices from D-171 to D-177 (junk not forwarded, limits count messages, `Sender` unchecked, in-memory rate counts).
-3. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox or forwarding command (D-166).
+1. R4 is done apart from 6.6 (four break-tests, D-169 to D-178; queue kill 1,000 cycles clean twice). Ask the owner: approve 6.6 (a real send through Brevo to a test address, key from the restore point, D-141) and R5; open choices from D-171 to D-178 (junk and bounces not forwarded, limits count messages, `Sender` unchecked, in-memory rate counts).
+2. Not approved: 4.8 live real-sender test, 5.9 client matrix, 6.6, R5 onwards, any deploy. Throttle stays as it is (D-165); no interim mailbox or forwarding command (D-166).
 
 ## How to check
 - `make rust-check` (passes), `make rust-musl`.

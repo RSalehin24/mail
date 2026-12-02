@@ -300,3 +300,37 @@ async fn when_a_local_copy_fails_nothing_is_queued() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_rule_and_its_destination_named_together_send_one_copy() {
+    let server = start(RateLimits::default()).await;
+    let rule = mailadmin_store::Forwarding {
+        address: Address::parse("shop@rsalehin24.me").expect("address"),
+        destination: Address::parse("owner@gmail.com").expect("address"),
+        keep_local: false,
+    };
+    server
+        .store
+        .lock()
+        .expect("lock")
+        .set_forwarding(&rule, 1)
+        .expect("rule");
+    let mut client = signed_in(&server).await;
+    let message = "From: mail@rsalehin24.me\r\nSubject: both\r\n\r\nbody";
+    let answer = send(
+        &mut client,
+        &["shop@rsalehin24.me", "owner@gmail.com"],
+        message,
+    )
+    .await;
+    assert!(answer.starts_with("250"), "{answer}");
+    let mut store = server.store.lock().expect("lock");
+    assert_eq!(
+        store
+            .due_outbound(i64::MAX - 1, 10)
+            .expect("due")
+            .rows
+            .len(),
+        1
+    );
+}

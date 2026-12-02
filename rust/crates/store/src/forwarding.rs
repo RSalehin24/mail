@@ -18,13 +18,19 @@ pub struct Forwarding {
 }
 
 impl Store {
-    /// Adds or replaces the rule for `rule.address`, enabled. The address must be in one of
-    /// our domains and the destination outside them, or mail would go round in circles here.
+    /// Adds or replaces the rule for `rule.address`, enabled. The address must be an ordinary
+    /// mailbox name of one of our domains, and the destination must not lead back here, also
+    /// not through a delivery alias, or mail would go round in circles through the relay.
     pub fn set_forwarding(&mut self, rule: &Forwarding, now: i64) -> Result<(), StoreError> {
         if !self.has_domain(rule.address.domain())? {
             return Err(StoreError::UnknownDomain);
         }
-        if self.has_domain(rule.destination.domain())? {
+        let primary = self.primary_domain()?.unwrap_or_default();
+        let is_mailbox_name = matches!(
+            route(rule.address.as_str(), &primary),
+            Some(Route::Mailbox { .. })
+        );
+        if !is_mailbox_name || self.leads_here(&rule.destination, &primary)? {
             return Err(StoreError::InvalidForwarding);
         }
         self.connection.execute(
@@ -35,6 +41,20 @@ impl Store {
             params![rule.address.as_str(), rule.destination.as_str(), rule.keep_local, now],
         )?;
         Ok(())
+    }
+
+    /// Whether mail for `address` would come to this server.
+    fn leads_here(&self, address: &Address, primary: &str) -> Result<bool, StoreError> {
+        let domain = match route(address.as_str(), primary) {
+            Some(Route::Mailbox { domain, .. } | Route::Administrative { domain }) => domain,
+            Some(Route::Postmaster) | None => return Ok(true),
+        };
+        // Any name under the primary domain may point here (delivery aliases, new subdomains).
+        let under_primary = |name: &str| name == primary || name.ends_with(&format!(".{primary}"));
+        Ok(under_primary(&domain)
+            || under_primary(address.domain())
+            || self.has_domain(&domain)?
+            || self.has_domain(address.domain())?)
     }
 
     /// The enabled rule for mail to `recipient` (after the plus-tag and delivery-alias rules).
@@ -114,7 +134,19 @@ mod tests {
         let store = &mut fixture.store;
         let foreign = store.set_forwarding(&rule("a@example.org", "b@gmail.com"), NOW);
         assert!(matches!(foreign, Err(StoreError::UnknownDomain)));
-        let circle = store.set_forwarding(&rule("a@rsalehin24.me", "b@rsalehin24.me"), NOW);
-        assert!(matches!(circle, Err(StoreError::InvalidForwarding)));
+        for (from, to) in [
+            ("a@rsalehin24.me", "b@rsalehin24.me"),
+            ("a@rsalehin24.me", "b@delivery.rsalehin24.me"),
+            ("a@rsalehin24.me", "b@foo.delivery.rsalehin24.me"),
+            ("a@rsalehin24.me", "b@unlisted.rsalehin24.me"),
+            ("postmaster@rsalehin24.me", "b@gmail.com"),
+            ("abuse@rsalehin24.me", "b@gmail.com"),
+        ] {
+            let refused = store.set_forwarding(&rule(from, to), NOW);
+            assert!(
+                matches!(refused, Err(StoreError::InvalidForwarding)),
+                "{from} {to}"
+            );
+        }
     }
 }

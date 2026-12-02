@@ -220,13 +220,25 @@ impl<J: Judge> Shared<J> {
             name: if junk { "Junk" } else { "INBOX" },
             postmaster: &self.settings.postmaster,
         };
+        // Junk spends the relay's reputation; a bounce (null sender) of our own forward would
+        // only come round again; a third hop is a loop. None of them is forwarded.
+        let looped = hops(&stamped) >= MOST_HOPS;
+        let may_forward = !junk && !looped && message.envelope.sender.is_some();
         let mut store = self.store();
-        let Some(plan) = folder.plan(&store, &message.envelope, junk)? else {
+        let Some(plan) = folder.plan(&store, &message.envelope, may_forward)? else {
             // An account went away after RCPT; the retry will be told which.
             return Ok(try_later());
         };
-        if !plan.forwards.is_empty() && hops(&stamped) >= MOST_HOPS {
-            return Ok(Reply::new(554, "5.4.6 forwarding loop detected"));
+        if plan.folders.is_empty() && plan.forwards.is_empty() {
+            if looped {
+                return Ok(Reply::new(554, "5.4.6 forwarding loop detected"));
+            }
+            tracing::info!(
+                component = "smtp",
+                junk,
+                "not forwarded and no mailbox: dropped"
+            );
+            return Ok(Reply::new(250, &format!("2.0.0 accepted as {id}")));
         }
         let queued = queue_forwards(&mut store, &plan.forwards, &stamped, now)?;
         if !plan.folders.is_empty() {
@@ -287,13 +299,13 @@ struct Destination<'a> {
 impl Destination<'_> {
     /// One folder per account however many of its addresses were named, and each rule once;
     /// `None` if a recipient is no longer ours, because `250` promises delivery to all.
-    /// Junk is never forwarded (it would spend the relay's reputation): it stays in the
-    /// mailbox's Junk if there is one.
+    /// When the message may not be forwarded it stays in the mailbox (Junk for junk), if the
+    /// address has one.
     fn plan(
         &self,
         store: &Store,
         envelope: &Envelope,
-        junk: bool,
+        may_forward: bool,
     ) -> Result<Option<Plan>, StoreError> {
         let mut plan = Plan {
             folders: Vec::new(),
@@ -302,11 +314,13 @@ impl Destination<'_> {
         for recipient in &envelope.recipients {
             let rule = store.forwarding_for(recipient)?;
             let account = store.resolve_recipient(recipient, self.postmaster)?;
-            let keeps_copy = rule.as_ref().is_none_or(|rule| rule.keep_local || junk);
+            let keeps_copy = rule
+                .as_ref()
+                .is_none_or(|rule| rule.keep_local || !may_forward);
             if rule.is_none() && account.is_none() {
                 return Ok(None);
             }
-            if let Some(rule) = rule.filter(|rule| !junk && !plan.forwards.contains(rule)) {
+            if let Some(rule) = rule.filter(|rule| may_forward && !plan.forwards.contains(rule)) {
                 plan.forwards.push(rule);
             }
             let Some(account) = account.filter(|_| keeps_copy) else {
