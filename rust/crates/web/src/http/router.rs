@@ -16,6 +16,8 @@ pub fn router(boundary: Arc<Boundary>, assets: Arc<Assets>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api", any(api_not_found))
+        // `{*rest}` needs at least one character, so the bare prefix is named too.
+        .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(fallback)

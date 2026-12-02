@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-03.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-190).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-192).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -21,14 +21,14 @@ Last updated: 2026-12-03.
 - **R3 repeat done (2026-12-02):** own IMAP parser, encoder and framing (D-167, D-168); `imaptest`, 10 min fuzz of the three IMAP targets and a break-test clean after fixes (D-169).
 - **R4 done (2026-12-02):** outbound queue in the store (migration 3, `queue/`), `queue` crate (retry schedule, RFC 3464 bounces), relay client and queue worker in `net`, submission on 587 (`[submission]`), forwarding rules (migration 4, D-175, D-177), `serve` wiring (`[relay]` plus the relay login in `secrets.toml`). Queue `kill -9` test 1,000 cycles clean (7 min 33 s) and a full-disk test on a user-namespace tmpfs. Three break-tests (outbound, submission, forwarding; D-172, D-176, D-178); findings fixed with regression tests (D-172, D-176). The old Maddy submission scenarios are covered by the session, submission, relay and worker tests.
 
-- **R5 started (2026-12-03):** crates approved (D-190: axum, hyper, hyper-util, http-body-util, serde_json, instant-acme, rcgen, hyper-rustls; no cargo-vet). 7.2 built: `web::http` (request guard with the old codes, JSON errors with `request_id`, security headers, SPA fallback with ETag/304, HTTPS listener with per-client limits, header and body timeouts, graceful stop) and `[web] listen` in `serve`. The UI is not embedded yet (7.13): client routes answer `503 frontend_unavailable`.
+- **R5 started (2026-12-03):** crates approved (D-190: axum, hyper, hyper-util, http-body-util, serde_json, instant-acme, rcgen, hyper-rustls; no cargo-vet). 7.2 built: `web::http` (request guard with the old codes, JSON errors with `request_id`, security headers, SPA fallback with ETag/304, HTTPS listener with per-client limits, header and body timeouts, graceful stop) and `[web] listen` in `serve`; break-test findings fixed (D-192). Owner answers D-191: qrcodegen for the TOTP QR, archive key in the key file, two scoped Cloudflare tokens, live ACME staging run approved. The UI is not embedded yet (7.13): client routes answer `503 frontend_unavailable`.
 
 ## Approved to run without asking again (D-153)
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
 1. R4 complete (2026-12-02): 6.6 sent through Brevo, SPF, DKIM and DMARC pass at Gmail (D-188).
-2. R5 is approved (D-180, crates D-190): 7.2 built (verify the HTTP break-test report and fix findings); next 7.3 auth, then 7.4 onward. 7.1 staging needs a live Cloudflare DNS-01 run: ask before it.
+2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; now 7.3 auth (sessions, challenges, TOTP/recovery factors, rate budgets, CSRF, QR via qrcodegen), then 7.4 onward. 7.1 code can be built offline; its live staging run is approved but **blocked**: reading `~/.cf_token` was denied (D-192); needs a zone DNS-edit token from the owner.
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
 ## How to check
@@ -61,3 +61,4 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - The Maddy baseline uses the repository's 0.9.5 test fixture, not the removed production config (`rust/harness/README.md`).
 - Owner action open: change the old mailbox password anywhere it is still used (D-142).
 - Frontend CSRF header (D-155) is R5 work.
+- HTTP: hyper's own protocol errors (bad request line, headers over 16 KiB or 64, conflicting lengths) answer a bare 400/431 without security headers or JSON (D-192). There is no catch-panic layer: a handler panic drops the connection (panics are denied by lint).

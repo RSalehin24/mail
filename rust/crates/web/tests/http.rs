@@ -362,3 +362,98 @@ async fn request_over<Stream: AsyncRead + AsyncWrite + Unpin>(
     let _ = stream.read_to_end(&mut raw).await;
     parse(&raw)
 }
+
+// Regression tests from the 2026-12-03 break-test.
+
+#[tokio::test]
+async fn an_announced_oversize_body_is_refused_at_once_without_a_slot() {
+    let limits = BoundaryLimits {
+        concurrent_requests: 0,
+        body_timeout: Duration::from_secs(30),
+    };
+    let request =
+        json_post("/api/x", "{}").replace("Content-Length: 2", "Content-Length: 99999999999");
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        exchange_with(app(limits), request.as_bytes()),
+    )
+    .await
+    .expect("answered at once");
+    // Refused before admission: with no slots at all, the answer is still 413.
+    reply.assert_error(413, "body_limit_exceeded");
+    let get = get("/api/health").replace("\r\n\r\n", "\r\nContent-Length: 70000\r\n\r\n");
+    let reply = exchange_with(app(BoundaryLimits::default()), get.as_bytes()).await;
+    reply.assert_error(413, "body_limit_exceeded");
+}
+
+#[tokio::test]
+async fn a_slow_body_does_not_hold_a_work_slot() {
+    let limits = BoundaryLimits {
+        concurrent_requests: 1,
+        body_timeout: Duration::from_secs(30),
+    };
+    let app = app(limits);
+    let (mut slow, server) = tokio::io::duplex(64 * 1024);
+    let (_stop, stopping) = watch::channel(false);
+    let address = ClientAddress("192.0.2.8".parse().expect("ip"));
+    tokio::spawn(serve_connection(
+        server,
+        (app.clone(), address),
+        Duration::from_secs(30),
+        stopping,
+    ));
+    let partial = json_post("/api/x", "{}").replace("Content-Length: 2", "Content-Length: 10");
+    slow.write_all(partial.as_bytes()).await.expect("write");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let reply = exchange_with(app, get("/api/health").as_bytes()).await;
+    assert_eq!(reply.status, 200, "{}", reply.head);
+}
+
+#[tokio::test]
+async fn the_bare_api_prefix_never_serves_html() {
+    exchange(&get("/api/"))
+        .await
+        .assert_error(404, "api_not_found");
+    exchange(&json_post("/api/", "{}"))
+        .await
+        .assert_error(404, "api_not_found");
+}
+
+#[tokio::test]
+async fn repeated_host_origin_or_content_type_is_refused() {
+    let twice = get("/api/health").replace("\r\n\r\n", "\r\nHost: evil.example.net\r\n\r\n");
+    exchange(&twice).await.assert_error(400, "invalid_host");
+    let same_twice = get("/api/health").replace("\r\n\r\n", &format!("\r\nHost: {HOST}\r\n\r\n"));
+    exchange(&same_twice)
+        .await
+        .assert_error(400, "invalid_host");
+    let origins = format!(
+        "Origin: {ORIGIN}\r\nOrigin: https://evil.example.net\r\nContent-Type: application/json\r\n"
+    );
+    exchange(&post("/api/x", &origins, "{}"))
+        .await
+        .assert_error(403, "invalid_origin");
+    let types = format!(
+        "Origin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\n"
+    );
+    exchange(&post("/api/x", &types, "{}"))
+        .await
+        .assert_error(415, "json_required");
+}
+
+#[tokio::test]
+async fn an_absolute_uri_must_say_https() {
+    let plain = format!(
+        "GET http://{HOST}/api/health HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"
+    );
+    exchange(&plain).await.assert_error(400, "invalid_host");
+    let secure = plain.replacen("http://", "https://", 1);
+    assert_eq!(exchange(&secure).await.status, 200);
+}
+
+#[tokio::test]
+async fn extension_methods_need_origin_and_json_too() {
+    let request =
+        post("/api/x", "Content-Type: application/json\r\n", "{}").replacen("POST", "PROPFIND", 1);
+    exchange(&request).await.assert_error(403, "invalid_origin");
+}

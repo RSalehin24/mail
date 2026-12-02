@@ -40,8 +40,10 @@ impl Asset {
 
     fn response(&self, request: &HeaderMap) -> Response {
         let fresh = request
-            .get(header::IF_NONE_MATCH)
-            .is_some_and(|tags| tags.as_bytes() == self.etag.as_bytes());
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|tags| tags.to_str().ok())
+            .any(|tags| matches_any(tags, &self.etag));
         let status = if fresh {
             StatusCode::NOT_MODIFIED
         } else {
@@ -116,6 +118,14 @@ pub async fn fallback(
         Ok(asset) => asset.response(&headers),
         Err(error) => error.into_response(),
     }
+}
+
+/// `If-None-Match` uses the weak comparison over a list of tags, or `*` (RFC 9110 13.1.2).
+fn matches_any(tags: &str, etag: &str) -> bool {
+    tags.split(',').map(str::trim).any(|tag| {
+        let tag = tag.strip_prefix("W/").unwrap_or(tag);
+        tag == "*" || tag == etag
+    })
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -205,5 +215,16 @@ mod tests {
         assert_eq!(asset.response(&request).status(), StatusCode::NOT_MODIFIED);
         request.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
         assert_eq!(asset.response(&request).status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn if_none_match_takes_lists_weak_tags_and_a_star() {
+        let tag = "\"abc\"";
+        assert!(matches_any("\"abc\"", tag));
+        assert!(matches_any("W/\"abc\"", tag));
+        assert!(matches_any("\"x\", W/\"abc\"", tag));
+        assert!(matches_any("*", tag));
+        assert!(!matches_any("\"abcd\", \"ab\"", tag));
+        assert!(!matches_any("", tag));
     }
 }

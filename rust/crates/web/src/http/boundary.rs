@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, HttpBody, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
@@ -71,6 +71,11 @@ impl Boundary {
             self.check_origin(request.headers())?;
             check_json(request.headers())?;
         }
+        // A body announced too large is refused before a byte of it is read (and before
+        // hyper sends `100 Continue`).
+        if declared_length(&request) > u64::try_from(BODY_LIMIT).unwrap_or(u64::MAX) {
+            return Err(ApiError::BODY_LIMIT_EXCEEDED);
+        }
         let (mut parts, body) = request.into_parts();
         let bytes = timeout(self.body_timeout, to_bytes(body, BODY_LIMIT))
             .await
@@ -81,13 +86,14 @@ impl Boundary {
     }
 
     fn check_host(&self, request: &Request) -> Result<(), ApiError> {
-        let host = request.headers().get(header::HOST);
-        let authority = request
-            .uri()
+        let named = only_value(request.headers(), header::HOST)
+            .is_some_and(|host| host.as_bytes() == self.host.as_bytes());
+        let uri = request.uri();
+        let scheme_ok = uri.scheme_str().is_none_or(|scheme| scheme == "https");
+        let authority_ok = uri
             .authority()
-            .map(|authority| authority.as_str());
-        let named = host.is_some_and(|host| host.as_bytes() == self.host.as_bytes());
-        if named && authority.is_none_or(|authority| authority == self.host) {
+            .is_none_or(|authority| authority.as_str() == self.host);
+        if named && scheme_ok && authority_ok {
             Ok(())
         } else {
             Err(ApiError::INVALID_HOST)
@@ -95,7 +101,7 @@ impl Boundary {
     }
 
     fn check_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        let origin = headers.get(header::ORIGIN);
+        let origin = only_value(headers, header::ORIGIN);
         if origin.is_some_and(|origin| origin.as_bytes() == self.origin.as_bytes()) {
             Ok(())
         } else {
@@ -104,13 +110,29 @@ impl Boundary {
     }
 }
 
+/// The value of a header that must appear exactly once (RFC 9112 section 3.2 for `Host`).
+fn only_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&HeaderValue> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+/// The body length the client announced (0 when it announced none).
+fn declared_length(request: &Request) -> u64 {
+    let header = request.headers().get(header::CONTENT_LENGTH);
+    let announced = header
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
+    announced.max(request.body().size_hint().lower())
+}
+
+/// Everything but a read can change state: extension methods get the same checks.
 fn changes_state(method: &Method) -> bool {
-    [Method::POST, Method::PUT, Method::PATCH, Method::DELETE].contains(method)
+    method != Method::GET && method != Method::HEAD
 }
 
 fn check_json(headers: &HeaderMap) -> Result<(), ApiError> {
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
+    let content_type = only_value(headers, header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
@@ -131,15 +153,15 @@ pub async fn guard(
         return ApiError::INTERNAL_ERROR.into_response();
     };
     let api = is_api(request.uri().path());
-    // Held until the response is built; streaming bodies are small and in memory.
+    let request = match boundary.admit(request, &id).await {
+        Ok(request) => request,
+        Err(error) => return finish(error.into_response(), &id, api),
+    };
+    // Taken once the body is in: a slow client holds its connection, never a work slot.
     let Ok(_slot) = Arc::clone(&boundary.admission).try_acquire_owned() else {
         return finish(ApiError::WORK_OVERLOADED.into_response(), &id, api);
     };
-    let response = match boundary.admit(request, &id).await {
-        Ok(request) => next.run(request).await,
-        Err(error) => error.into_response(),
-    };
-    finish(response, &id, api)
+    finish(next.run(request).await, &id, api)
 }
 
 fn is_api(path: &str) -> bool {
