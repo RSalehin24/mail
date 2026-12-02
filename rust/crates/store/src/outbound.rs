@@ -3,9 +3,9 @@
 //! are on disk, the same rule as for delivery (02-ARCHITECTURE section 4.3).
 
 use mailadmin_core::Address;
-use rusqlite::{Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Params, Row, Transaction, TransactionBehavior, params};
 
-use crate::{Store, StoreError};
+use crate::{Store, StoreError, reserve};
 
 /// One recipient of a queued message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,23 +160,26 @@ impl Store {
         next_attempt: i64,
         error: &str,
     ) -> Result<(), StoreError> {
-        let changed = self.connection.execute(
+        self.update_row(
             "UPDATE outbound SET attempts = attempts + 1, next_attempt = ?2, last_error = ?3
              WHERE id = ?1",
             params![id.0, next_attempt, error],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound);
-        }
-        Ok(())
+        )
     }
 
     /// Gives a recipient up: it is not sent again, and stays due until its bounce is stored.
     pub fn give_up_outbound(&mut self, id: OutboundId, error: &str) -> Result<(), StoreError> {
-        let changed = self.connection.execute(
+        self.update_row(
             "UPDATE outbound SET bounce_pending = 1, last_error = ?2 WHERE id = ?1",
             params![id.0, error],
-        )?;
+        )
+    }
+
+    /// Changes one row. On a full disk the reserve is given up for it: a recipient that is
+    /// not recorded as tried would be sent again and again.
+    fn update_row(&mut self, sql: &str, values: impl Params + Copy) -> Result<(), StoreError> {
+        let connection = &self.connection;
+        let changed = reserve::retrying(&self.directory, || Ok(connection.execute(sql, values)?))?;
         if changed == 0 {
             return Err(StoreError::NotFound);
         }
@@ -186,24 +189,9 @@ impl Store {
     /// Takes a recipient off the queue (sent, or bounced), and the file with its last
     /// recipient. A crash between the two leaves a file without rows, which repair sets aside.
     pub fn dequeue(&mut self, id: OutboundId) -> Result<(), StoreError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let file: String = transaction
-            .query_row("SELECT file FROM outbound WHERE id = ?1", [id.0], |row| {
-                row.get(0)
-            })
-            .map_err(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
-                other => other.into(),
-            })?;
-        transaction.execute("DELETE FROM outbound WHERE id = ?1", [id.0])?;
-        let others: i64 = transaction.query_row(
-            "SELECT count(*) FROM outbound WHERE file = ?1",
-            [&file],
-            |row| row.get(0),
-        )?;
-        transaction.commit()?;
+        // Taking mail off must work on a full disk: it is what makes room.
+        let connection = &mut self.connection;
+        let (file, others) = reserve::retrying(&self.directory, || remove_row(connection, id))?;
         if others == 0 {
             self.files.remove_outbound(&file)?;
         }
@@ -218,6 +206,27 @@ impl Store {
         let rows = statement.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Deletes a row; returns its file and how many rows still use that file.
+fn remove_row(connection: &mut Connection, id: OutboundId) -> Result<(String, i64), StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let file: String = transaction
+        .query_row("SELECT file FROM outbound WHERE id = ?1", [id.0], |row| {
+            row.get(0)
+        })
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
+            other => other.into(),
+        })?;
+    transaction.execute("DELETE FROM outbound WHERE id = ?1", [id.0])?;
+    let others: i64 = transaction.query_row(
+        "SELECT count(*) FROM outbound WHERE file = ?1",
+        [&file],
+        |row| row.get(0),
+    )?;
+    transaction.commit()?;
+    Ok((file, others))
 }
 
 /// Makes a commit that always writes; see `discard`.

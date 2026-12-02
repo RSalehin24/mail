@@ -93,7 +93,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 6.4 | Bounces (DSN) to local senders, drop for non-local | built 2026-12-02 (one DSN per message into the sender's INBOX) | 6.2 | 3 h 0 min | backscatter tests | |
 | 6.5 | Native forwarding (outside address) with loop limit | todo | 6.2, 4.4 | 4 h 0 min | forwarding scenarios | |
 | 6.6 | Real send and receive through Brevo to a test address | todo | 6.3 | 2 h 0 min | headers show SPF, DKIM, DMARC pass | owner approval; Brevo key from the restore point (D-141) |
-| 6.7 | Kill -9 and disk-full tests for the queue | todo | 6.2 | 3 h 0 min | 1,000 cycles clean | |
+| 6.7 | Kill -9 and disk-full tests for the queue | built 2026-12-02 (1,000-cycle run recorded in STATE) | 6.2 | 3 h 0 min | 1,000 cycles clean | |
 | | **R4 total** | | | 28 h 0 min | | |
 
 ## 7. R5 ACME, domains, control API, dashboard
