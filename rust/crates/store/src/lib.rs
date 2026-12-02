@@ -18,6 +18,7 @@ mod quarantine;
 mod recipients;
 mod reserve;
 mod schema;
+mod sign_in;
 mod store;
 
 pub use accounts::AccountId;
@@ -28,6 +29,10 @@ pub use forwarding::Forwarding;
 pub use messages::{Flags, Message, NewMessage, Uid};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
+pub use sign_in::{
+    Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, Reservation, Session,
+    TotpReplacement,
+};
 pub use store::{RepairReport, Store};
 
 #[cfg(test)]
@@ -36,5 +41,7 @@ mod folder_tests;
 mod outbound_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod sign_in_tests;
 #[cfg(test)]
 mod tests;

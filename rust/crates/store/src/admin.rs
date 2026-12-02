@@ -28,6 +28,10 @@ pub struct Admin {
     pub totp_secret: Secret<String>,
     /// Time step of the last accepted TOTP code, which may not be used again.
     pub last_step: i64,
+    /// Raised by every password or factor change; older sessions and challenges are void.
+    pub revision: i64,
+    /// Set by an offline restore: sign-in is refused until the owner recovers it.
+    pub recovery_required: bool,
     /// Digest of the setup token.
     pub bootstrap: Option<Expiring>,
     /// Sealed TOTP secret offered during setup.
@@ -56,7 +60,8 @@ impl Store {
     pub fn admin(&self) -> Result<Admin, StoreError> {
         let admin = self.connection.query_row(
             "SELECT initialized, password_hash, totp_secret, last_step, bootstrap_hash,
-                    bootstrap_expiry, enrollment_secret, enrollment_expiry
+                    bootstrap_expiry, enrollment_secret, enrollment_expiry, revision,
+                    recovery_required
              FROM admin_auth WHERE id = 1",
             [],
             |row| {
@@ -67,6 +72,8 @@ impl Store {
                     last_step: row.get(3)?,
                     bootstrap: expiring(row.get(4)?, row.get(5)?),
                     enrollment: expiring(row.get(6)?, row.get(7)?),
+                    revision: row.get(8)?,
+                    recovery_required: row.get(9)?,
                 })
             },
         )?;
@@ -145,7 +152,10 @@ fn expiring(value: Option<String>, expires: i64) -> Option<Expiring> {
     })
 }
 
-fn replace_recovery_codes(connection: &Connection, verifiers: &[String]) -> Result<(), StoreError> {
+pub(crate) fn replace_recovery_codes(
+    connection: &Connection,
+    verifiers: &[String],
+) -> Result<(), StoreError> {
     connection.execute("DELETE FROM recovery_codes", [])?;
     for verifier in verifiers {
         connection.execute(
@@ -157,7 +167,7 @@ fn replace_recovery_codes(connection: &Connection, verifiers: &[String]) -> Resu
 }
 
 /// One audit line: what was done and how it ended.
-fn audit(
+pub(crate) fn audit(
     connection: &Connection,
     now: i64,
     (action, outcome): (&str, &str),

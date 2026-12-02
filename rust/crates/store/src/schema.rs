@@ -4,7 +4,13 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::StoreError;
 
-const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA, QUEUE_SCHEMA, FORWARDING_SCHEMA];
+const MIGRATIONS: &[&str] = &[
+    MAIL_SCHEMA,
+    ADMIN_SCHEMA,
+    QUEUE_SCHEMA,
+    FORWARDING_SCHEMA,
+    SIGN_IN_SCHEMA,
+];
 
 const MAIL_SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -118,6 +124,43 @@ CREATE TABLE forwarding_rules (
 );
 ";
 
+/// Dashboard sign-in state (7.3), with the old dashboard's columns: challenges between the
+/// password and the second factor (and five-minute password confirmations), sessions,
+/// emailed codes, and the rolling rate budgets. Only digests of tokens are stored.
+const SIGN_IN_SCHEMA: &str = "
+CREATE TABLE auth_challenges (
+    token_hash TEXT PRIMARY KEY,
+    purpose TEXT NOT NULL CHECK (purpose IN ('login', 'reauth', 'confirmation')),
+    session_hash TEXT,
+    revision INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    expiry INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    last_activity INTEGER NOT NULL,
+    absolute_expiry INTEGER NOT NULL,
+    recent_auth INTEGER
+);
+CREATE TABLE otp_codes (
+    challenge_hash TEXT PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    expiry INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    resend_after INTEGER NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0 CHECK (consumed IN (0, 1))
+);
+CREATE TABLE auth_rate_limits (
+    id INTEGER PRIMARY KEY,
+    bucket TEXT NOT NULL,
+    peer TEXT NOT NULL,
+    reserved_at INTEGER NOT NULL
+);
+CREATE INDEX auth_rate_limits_recent ON auth_rate_limits (bucket, reserved_at);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -163,7 +206,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 4);
+        assert_eq!(read("PRAGMA user_version"), 5);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
@@ -171,5 +214,6 @@ mod tests {
         );
         assert_eq!(read("SELECT count(*) FROM outbound"), 0);
         assert_eq!(read("SELECT count(*) FROM forwarding_rules"), 0);
+        assert_eq!(read("SELECT count(*) FROM sessions"), 0);
     }
 }
