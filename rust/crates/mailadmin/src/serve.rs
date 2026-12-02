@@ -20,6 +20,7 @@ use mailadmin_web::SecretKeys;
 use mailadmin_web::http::{
     Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
 };
+use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::sign_in::Authenticator;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -197,10 +198,17 @@ fn web_server(
     let keys = SecretKeys::load(&config.data_directory).map_err(|error| {
         format!("[web] needs the sealing keys ({error}); run `mailadmin bootstrap` first")
     })?;
-    let auth = Authenticator::new(store, Arc::new(keys), hasher, owner.as_str());
+    let auth = Authenticator::new(
+        Arc::clone(&store),
+        Arc::new(keys),
+        Arc::clone(&hasher),
+        owner.as_str(),
+    );
     let dashboard = Dashboard {
         assets: Assets::new([]),
         auth,
+        mailboxes: Mailboxes::new(store, hasher),
+        hostname: config.hostname.clone(),
     };
     let routes = router(
         Boundary::new(&config.hostname, BoundaryLimits::default()),

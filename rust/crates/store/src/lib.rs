@@ -12,6 +12,7 @@ mod files;
 mod folders;
 mod forwarding;
 mod mailbox_ops;
+mod mailboxes;
 mod messages;
 mod outbound;
 mod quarantine;
@@ -26,6 +27,7 @@ pub use admin::{Admin, Expiring, Initialization};
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
 pub use forwarding::Forwarding;
+pub use mailboxes::{Mailbox, NewMailbox, Operation, Outcome};
 pub use messages::{Flags, Message, NewMessage, Uid};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
@@ -37,6 +39,8 @@ pub use store::{RepairReport, Store};
 
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod mailbox_tests;
 #[cfg(test)]
 mod outbound_tests;
 #[cfg(test)]

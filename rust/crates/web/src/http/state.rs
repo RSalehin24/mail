@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use super::assets::Assets;
 use super::error::ApiError;
 use super::server::ClientAddress;
+use crate::mailboxes::Mailboxes;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
 
 /// The session cookie (01-FRONTEND section 2.1): host-only, HTTPS-only, never readable by JS.
@@ -25,6 +26,10 @@ pub struct Dashboard {
     pub assets: Arc<Assets>,
     /// The owner's sign-in.
     pub auth: Authenticator,
+    /// Mailbox work.
+    pub mailboxes: Mailboxes,
+    /// The server's name, which mail clients connect to.
+    pub hostname: String,
 }
 
 impl FromRef<Dashboard> for Arc<Assets> {

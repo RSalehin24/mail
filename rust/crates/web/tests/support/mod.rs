@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod client;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +12,7 @@ use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
 use mailadmin_store::Store;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
+use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::sign_in::Authenticator;
 use mailadmin_web::{SecretKeys, issue_setup_token};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -58,14 +61,25 @@ pub fn base32(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn over(store: Store, keys: SecretKeys, assets: Arc<Assets>) -> Dashboard {
+/// The primary domain the tests create mailboxes in, as `serve` adds it at start.
+pub const DOMAIN: &str = "rsalehin24.me";
+
+fn over(mut store: Store, keys: SecretKeys, assets: Arc<Assets>) -> Dashboard {
+    store.ensure_primary_domain(DOMAIN, 1).expect("domain");
+    let store = Arc::new(Mutex::new(store));
+    let hasher = Arc::new(PasswordHasher::new());
     let auth = Authenticator::new(
-        Arc::new(Mutex::new(store)),
+        Arc::clone(&store),
         Arc::new(keys),
-        Arc::new(PasswordHasher::new()),
+        Arc::clone(&hasher),
         OWNER,
     );
-    Dashboard { assets, auth }
+    Dashboard {
+        assets,
+        auth,
+        mailboxes: Mailboxes::new(store, hasher),
+        hostname: HOST.to_owned(),
+    }
 }
 
 pub const HOST: &str = "mail.example.org";

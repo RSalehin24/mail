@@ -42,7 +42,7 @@ fn shared() -> &'static Dashboard {
 fn app_with(limits: BoundaryLimits, assets: Arc<Assets>) -> axum::Router {
     let dashboard = Dashboard {
         assets,
-        auth: shared().auth.clone(),
+        ..shared().clone()
     };
     router(Boundary::new(HOST, limits), dashboard)
 }
@@ -120,8 +120,11 @@ async fn state_changes_need_our_origin_and_json() {
 
 #[tokio::test]
 async fn delete_with_a_body_passes_the_guard() {
+    // Past the guard: the mailbox route answers, and has no DELETE (01-FRONTEND 2.3).
     let request = json_post("/api/accounts/a%40b.me", "{}").replacen("POST", "DELETE", 1);
-    exchange(&request).await.assert_error(404, "api_not_found");
+    exchange(&request)
+        .await
+        .assert_error(405, "method_not_allowed");
 }
 
 #[tokio::test]

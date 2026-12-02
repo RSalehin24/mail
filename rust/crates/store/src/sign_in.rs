@@ -397,7 +397,8 @@ impl Store {
         Ok(())
     }
 
-    fn immediate(&mut self) -> Result<Transaction<'_>, StoreError> {
+    /// A write transaction that takes the lock at once.
+    pub(crate) fn immediate(&mut self) -> Result<Transaction<'_>, StoreError> {
         Ok(self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?)

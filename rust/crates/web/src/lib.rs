@@ -3,6 +3,7 @@
 mod enrollment;
 pub mod http;
 mod keys;
+pub mod mailboxes;
 mod offer;
 pub mod sign_in;
 mod totp;

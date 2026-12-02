@@ -30,23 +30,7 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_domain(&transaction, address.domain())?;
-        if find(&transaction, address)?.is_some() {
-            return Err(StoreError::AccountExists);
-        }
-        transaction.execute(
-            "INSERT INTO accounts (address, domain, created, updated) VALUES (?1, ?2, ?3, ?3)",
-            params![address.as_str(), address.domain(), now],
-        )?;
-        let account = AccountId(transaction.last_insert_rowid());
-        for (name, special_use) in SPECIAL_FOLDERS {
-            let folder = NewFolder {
-                name,
-                special_use,
-                now,
-            };
-            folders::insert(&transaction, account, folder)?;
-        }
+        let account = insert_account(&transaction, address, now)?;
         transaction.commit()?;
         Ok(account)
     }
@@ -117,6 +101,32 @@ fn delete_rows(
     transaction.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
     transaction.commit()?;
     Ok(files)
+}
+
+/// Inserts an account with its six folders inside the caller's transaction.
+pub(crate) fn insert_account(
+    transaction: &Transaction<'_>,
+    address: &Address,
+    now: i64,
+) -> Result<AccountId, StoreError> {
+    require_domain(transaction, address.domain())?;
+    if find(transaction, address)?.is_some() {
+        return Err(StoreError::AccountExists);
+    }
+    transaction.execute(
+        "INSERT INTO accounts (address, domain, created, updated) VALUES (?1, ?2, ?3, ?3)",
+        params![address.as_str(), address.domain(), now],
+    )?;
+    let account = AccountId(transaction.last_insert_rowid());
+    for (name, special_use) in SPECIAL_FOLDERS {
+        let folder = NewFolder {
+            name,
+            special_use,
+            now,
+        };
+        folders::insert(transaction, account, folder)?;
+    }
+    Ok(account)
 }
 
 fn require_domain(transaction: &Transaction<'_>, domain: &str) -> Result<(), StoreError> {

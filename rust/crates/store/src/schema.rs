@@ -10,6 +10,7 @@ const MIGRATIONS: &[&str] = &[
     QUEUE_SCHEMA,
     FORWARDING_SCHEMA,
     SIGN_IN_SCHEMA,
+    OPERATIONS_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -161,6 +162,18 @@ CREATE TABLE auth_rate_limits (
 CREATE INDEX auth_rate_limits_recent ON auth_rate_limits (bucket, reserved_at);
 ";
 
+/// Dashboard operations by the client's `request_id` (7.4): a repeated request gets the first
+/// outcome back instead of running twice.
+const OPERATIONS_SCHEMA: &str = "
+CREATE TABLE operations (
+    request_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -206,7 +219,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 5);
+        assert_eq!(read("PRAGMA user_version"), 6);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
