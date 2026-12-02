@@ -1,4 +1,5 @@
-//! The inbound session (port 25): which command is allowed when, and what the caller must do.
+//! The SMTP session of port 25 and of submission (587): which command is allowed when, and
+//! what the caller must do.
 //!
 //! The caller feeds received bytes with [`Session::input`] and carries out every [`Step`] from
 //! [`Session::next_step`]. Questions the session cannot answer (is this recipient ours? was
@@ -12,6 +13,7 @@ use smtp_proto::{Error as ParseError, Request};
 use crate::Reply;
 use crate::command;
 use crate::framing::{DataDecoder, DataLimits, DataProblem, Line, take_line};
+use crate::sasl::{self, Answer, Credentials, Exchange};
 
 /// RFC 5321 4.5.3.1.6, without the CR LF.
 const LONGEST_DATA_LINE: usize = 998;
@@ -45,6 +47,15 @@ impl Default for Limits {
     }
 }
 
+/// Which port the session serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// Port 25: mail for local mailboxes, no sign-in.
+    Inbound,
+    /// Port 587 (RFC 6409): signed-in users sending as themselves; `AUTH` only over TLS.
+    Submission,
+}
+
 /// How this listener presents itself.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -54,6 +65,8 @@ pub struct Config {
     pub limits: Limits,
     /// Whether `STARTTLS` can be offered.
     pub starttls: bool,
+    /// Which port this is.
+    pub listener: Listener,
 }
 
 /// Who sent a message and to whom.
@@ -67,6 +80,8 @@ pub struct Envelope {
     pub recipients: Vec<String>,
     /// Whether the message arrived over TLS.
     pub tls: bool,
+    /// The signed-in account (submission only).
+    pub account: Option<String>,
 }
 
 /// One thing the caller must do, in order.
@@ -78,6 +93,8 @@ pub enum Step {
     StartTls,
     /// Answer with [`Session::recipient_result`].
     CheckRecipient(String),
+    /// Check the credentials, then call [`Session::authentication_result`].
+    Authenticate(Credentials),
     /// A message starts; its data follows.
     Begin(Envelope),
     /// More message data.
@@ -97,6 +114,9 @@ enum Phase {
     Data(DataDecoder),
     AwaitingDelivery,
     AwaitingTls,
+    /// The next line continues an `AUTH` exchange.
+    Authenticating(Exchange),
+    AwaitingSignIn,
     Closed,
 }
 
@@ -117,6 +137,7 @@ pub struct Session {
     helo: Option<String>,
     transaction: Option<Transaction>,
     tls: bool,
+    account: Option<String>,
     messages: usize,
     errors: usize,
     idle_commands: usize,
@@ -135,6 +156,7 @@ impl Session {
             helo: None,
             transaction: None,
             tls: false,
+            account: None,
             messages: 0,
             errors: 0,
             idle_commands: 0,
@@ -180,6 +202,21 @@ impl Session {
         }
     }
 
+    /// The answer to `Authenticate`: the account's address, or the reply to refuse with.
+    pub fn authentication_result(&mut self, outcome: Result<String, Reply>) {
+        if !matches!(self.phase, Phase::AwaitingSignIn) {
+            return;
+        }
+        self.phase = Phase::Command;
+        match outcome {
+            Ok(account) => {
+                self.account = Some(account);
+                self.send(235, "2.7.0 authentication succeeded");
+            }
+            Err(reply) => self.refuse_with(reply),
+        }
+    }
+
     /// The TLS handshake succeeded. Nothing learned before it is trusted.
     pub fn tls_started(&mut self) {
         if matches!(self.phase, Phase::AwaitingTls) {
@@ -187,6 +224,7 @@ impl Session {
             self.tls = true;
             self.helo = None;
             self.transaction = None;
+            self.account = None;
         }
     }
 
@@ -195,6 +233,7 @@ impl Session {
         match &mut self.phase {
             Phase::Command => self.advance_command(),
             Phase::Data(_) => self.advance_data(),
+            Phase::Authenticating(_) => self.advance_authentication(),
             _ => false,
         }
     }
@@ -203,6 +242,23 @@ impl Session {
         match take_line(&mut self.input, LONGEST_COMMAND_LINE) {
             Line::Incomplete => return false,
             Line::Complete(line) => self.command(line),
+            Line::TooLong => self.close(500, "5.5.2 line too long"),
+            Line::BareNewline => self.close(500, "5.5.2 bare CR or LF is not allowed"),
+        }
+        true
+    }
+
+    fn advance_authentication(&mut self) -> bool {
+        let Phase::Authenticating(exchange) = &self.phase else {
+            return false;
+        };
+        let exchange = exchange.clone();
+        match take_line(&mut self.input, LONGEST_COMMAND_LINE) {
+            Line::Incomplete => return false,
+            Line::Complete(line) => {
+                self.phase = Phase::Command;
+                self.answer(sasl::respond(exchange, &line));
+            }
             Line::TooLong => self.close(500, "5.5.2 line too long"),
             Line::BareNewline => self.close(500, "5.5.2 bare CR or LF is not allowed"),
         }
@@ -279,6 +335,10 @@ impl Session {
             Request::Rcpt { to } => self.recipient(&to),
             Request::Data => self.data(),
             Request::StartTls => self.start_tls(),
+            Request::Auth {
+                mechanism,
+                initial_response,
+            } => self.authenticate(mechanism, &initial_response),
             Request::Rset => {
                 self.transaction = None;
                 self.send(250, "2.0.0 reset");
@@ -327,7 +387,52 @@ impl Session {
         if self.config.starttls && !self.tls {
             lines.push("STARTTLS".to_owned());
         }
+        if self.config.listener == Listener::Submission && self.tls {
+            lines.push("AUTH PLAIN LOGIN".to_owned());
+        }
         lines
+    }
+
+    fn authenticate(&mut self, mechanism: u64, initial: &str) {
+        if self.config.listener != Listener::Submission {
+            return self.refuse(502, "5.5.1 command not implemented");
+        }
+        if !self.tls {
+            return self.refuse(538, "5.7.11 encryption required for authentication");
+        }
+        if self.account.is_some() || self.transaction.is_some() {
+            return self.refuse(503, "5.5.1 already authenticated or in a transaction");
+        }
+        if self.helo.is_none() {
+            return self.refuse(503, "5.5.1 send EHLO first");
+        }
+        self.answer(sasl::start(mechanism, initial));
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Done(credentials) => {
+                self.phase = Phase::AwaitingSignIn;
+                self.steps.push_back(Step::Authenticate(credentials));
+            }
+            Answer::Ask(prompt, exchange) => {
+                self.phase = Phase::Authenticating(exchange);
+                self.send(334, prompt);
+            }
+            Answer::Refused(reply) => self.refuse_with(reply),
+        }
+    }
+
+    /// Submission sends only as the signed-in account (03-PROTOCOLS section 2).
+    fn may_send_as(&self, sender: &str) -> Result<(), Reply> {
+        if self.config.listener == Listener::Inbound {
+            return Ok(());
+        }
+        match &self.account {
+            None => Err(Reply::new(530, "5.7.0 authentication required")),
+            Some(account) if account.eq_ignore_ascii_case(sender) => Ok(()),
+            Some(_) => Err(Reply::new(553, "5.7.1 sender address is not yours")),
+        }
     }
 
     fn mail(&mut self, from: &smtp_proto::MailFrom<String>) {
@@ -345,6 +450,9 @@ impl Session {
         }
         if !command::sender_parameters_supported(from) {
             return self.refuse(555, "5.5.4 unsupported parameter");
+        }
+        if let Err(reply) = self.may_send_as(&from.address) {
+            return self.refuse_with(reply);
         }
         if !from.address.is_empty() && !command::is_address(&from.address) {
             return self.refuse(
@@ -402,6 +510,7 @@ impl Session {
             sender: transaction.sender.clone(),
             recipients: transaction.recipients.clone(),
             tls: self.tls,
+            account: self.account.clone(),
         })
     }
 

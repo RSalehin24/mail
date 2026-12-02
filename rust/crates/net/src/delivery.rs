@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::net::IpAddr;
 
-use mailadmin_smtp::{Envelope, Reply};
+use mailadmin_smtp::{Credentials, Envelope, Reply};
 
 /// Decides about recipients and takes in messages.
 pub trait Delivery: Send + Sync + 'static {
@@ -12,6 +12,17 @@ pub trait Delivery: Send + Sync + 'static {
 
     /// Whether mail for `address` is accepted; otherwise the reply to refuse it with.
     fn recipient(&self, address: &str) -> impl Future<Output = Result<(), Reply>> + Send;
+
+    /// The address of the account these credentials sign in to, or the reply to refuse with.
+    /// Only submission asks; port 25 offers no `AUTH`.
+    fn authenticate(
+        &self,
+        credentials: Credentials,
+        peer: IpAddr,
+    ) -> impl Future<Output = Result<String, Reply>> + Send {
+        let _ = (credentials, peer);
+        async { Err(Reply::new(502, "5.5.1 command not implemented")) }
+    }
 
     /// Starts a message from the client at `peer`.
     fn begin(&self, envelope: Envelope, peer: IpAddr)

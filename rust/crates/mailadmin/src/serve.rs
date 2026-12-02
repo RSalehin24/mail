@@ -12,7 +12,7 @@ use mailadmin_net::{
     Changes, ConnectionLimits, DeliverySettings, ImapBackend, ImapServer, ImapSettings,
     LocalDelivery, SignIn, SmtpServer, SmtpSettings, Storage, Timeouts, TlsSource,
 };
-use mailadmin_smtp::Limits;
+use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -167,6 +167,7 @@ fn smtp_settings(hostname: &str) -> SmtpSettings {
         connections: ConnectionLimits::default(),
         timeouts: Timeouts::default(),
         drain: DRAIN,
+        listener: Listener::Inbound,
     }
 }
 

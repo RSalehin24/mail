@@ -78,6 +78,7 @@ fn settings() -> SmtpSettings {
             session: Duration::from_secs(60),
         },
         drain: Duration::from_millis(300),
+        listener: mailadmin_smtp::Listener::Inbound,
     }
 }
 

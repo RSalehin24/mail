@@ -43,7 +43,8 @@ impl Store {
         Ok(name)
     }
 
-    fn has_domain(&self, name: &str) -> Result<bool, StoreError> {
+    /// Whether mail for `name` (lower case) is ours, whatever state the domain is in.
+    pub fn has_domain(&self, name: &str) -> Result<bool, StoreError> {
         let found: Option<i64> = self
             .connection
             .query_row("SELECT 1 FROM domains WHERE name = ?1", [name], |row| {

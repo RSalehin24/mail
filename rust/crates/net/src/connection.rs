@@ -135,6 +135,10 @@ impl<'a, D: Delivery> Connection<'a, D> {
                 let outcome = self.delivery.recipient(&address).await;
                 self.session.recipient_result(outcome);
             }
+            Step::Authenticate(credentials) => {
+                let outcome = self.delivery.authenticate(credentials, self.peer).await;
+                self.session.authentication_result(outcome);
+            }
             Step::Begin(envelope) => {
                 self.message = Some(self.delivery.begin(envelope, self.peer).await);
                 self.deadline = Instant::now() + self.timeouts.data;

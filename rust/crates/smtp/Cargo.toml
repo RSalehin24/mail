@@ -8,7 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+mailadmin-core = { path = "../core", version = "0.0.1" }
 smtp-proto = { workspace = true }
+mail-parser = { workspace = true }
 time = { workspace = true }
 
 [lints]

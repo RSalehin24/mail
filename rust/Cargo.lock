@@ -989,6 +989,8 @@ dependencies = [
 name = "mailadmin-smtp"
 version = "0.0.1"
 dependencies = [
+ "mail-parser",
+ "mailadmin-core",
  "smtp-proto",
  "time",
 ]

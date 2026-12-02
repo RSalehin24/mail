@@ -91,7 +91,7 @@ pub fn stamp(
 
 /// Splits off the header fields, each with its continuation lines. The rest starts with the
 /// blank line that ends the section, or with the first line that is not a header.
-fn header_section(raw: &[u8]) -> (Vec<&[u8]>, &[u8]) {
+pub(crate) fn header_section(raw: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut fields: Vec<(usize, usize)> = Vec::new();
     let mut end = 0;
     for line in raw.split_inclusive(|&byte| byte == b'\n') {
@@ -120,7 +120,7 @@ fn field_name(line: &[u8]) -> Option<&[u8]> {
     (!name.is_empty() && name.iter().all(u8::is_ascii_graphic)).then_some(name)
 }
 
-fn is_named(field: &[u8], name: &str) -> bool {
+pub(crate) fn is_named(field: &[u8], name: &str) -> bool {
     field_name(field).is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
 }
 
@@ -203,11 +203,7 @@ fn received(receipt: Receipt<'_>) -> String {
         IpAddr::V6(address) => format!("IPv6:{address}"),
     };
     let protocol = if envelope.tls { "ESMTPS" } else { "ESMTP" };
-    // Only a clock far outside any real date cannot be written.
-    let date = OffsetDateTime::from_unix_timestamp(now)
-        .ok()
-        .and_then(|moment| moment.format(&Rfc2822).ok())
-        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+    let date = date_text(now);
     let helo = domain_like(&envelope.helo);
     format!(
         "Received: from {helo} ([{address}])\r\n\tby {hostname} with {protocol} id {id};\r\n\t{date}\r\n"
@@ -216,6 +212,15 @@ fn received(receipt: Receipt<'_>) -> String {
 
 /// The client chooses its greeting name; only what a domain or address literal can hold is
 /// copied, so it cannot open comments or imitate the address that follows.
+/// A date as headers write it (RFC 5322 section 3.3).
+pub(crate) fn date_text(now: i64) -> String {
+    // Only a clock far outside any real date cannot be written.
+    OffsetDateTime::from_unix_timestamp(now)
+        .ok()
+        .and_then(|moment| moment.format(&Rfc2822).ok())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned())
+}
+
 fn domain_like(name: &str) -> String {
     name.chars()
         .map(|character| {
@@ -238,6 +243,7 @@ mod tests {
             sender: Some("a@sender.example".to_owned()),
             recipients: vec!["u@example.org".to_owned()],
             tls: true,
+            account: None,
         }
     }
 

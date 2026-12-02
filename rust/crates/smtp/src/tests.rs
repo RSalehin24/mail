@@ -1,6 +1,6 @@
 //! Conversations with the session, as a mail server on the other side would hold them.
 
-use crate::{Config, Envelope, Limits, Reply, Session, Step};
+use crate::{Config, Envelope, Limits, Listener, Reply, Session, Step};
 
 fn config() -> Config {
     Config {
@@ -13,6 +13,7 @@ fn config() -> Config {
             idle_commands: 6,
         },
         starttls: true,
+        listener: Listener::Inbound,
     }
 }
 
@@ -28,8 +29,12 @@ struct Peer {
 
 impl Peer {
     fn new() -> Self {
+        Self::with(config())
+    }
+
+    fn with(config: Config) -> Self {
         let mut peer = Self {
-            session: Session::new(config()),
+            session: Session::new(config),
             replies: Vec::new(),
             messages: Vec::new(),
             current: None,
@@ -58,6 +63,14 @@ impl Peer {
         match step {
             Step::Send(reply) => self.replies.push(reply),
             Step::StartTls => self.session.tls_started(),
+            Step::Authenticate(credentials) => {
+                let outcome = if credentials.password.expose() == "right" {
+                    Ok(credentials.user)
+                } else {
+                    Err(Reply::new(535, "5.7.8 authentication failed"))
+                };
+                self.session.authentication_result(outcome);
+            }
             Step::CheckRecipient(address) => {
                 let outcome = if address.ends_with("@unknown") {
                     Err(Reply::new(550, "5.1.1 no such user"))
@@ -131,6 +144,7 @@ fn a_pipelined_message_is_delivered_with_its_envelope() {
             sender: Some("a@b.example".to_owned()),
             recipients: vec!["one@here".to_owned(), "two@here".to_owned()],
             tls: false,
+            account: None,
         }
     );
     assert_eq!(data, b"Subject: hi\r\n\r\n.dot\r\n");
@@ -391,4 +405,112 @@ fn any_input_leaves_the_session_consistent() {
         }
         assert!(peer.messages.iter().all(|(e, _)| !e.recipients.is_empty()));
     }
+}
+
+fn submission_config() -> Config {
+    let base = config();
+    Config {
+        listener: Listener::Submission,
+        limits: Limits {
+            errors: 10,
+            ..base.limits
+        },
+        ..base
+    }
+}
+
+/// Submission over TLS, greeted; every password but "right" is wrong.
+fn submission() -> Peer {
+    let mut peer = Peer::with(submission_config());
+    assert_eq!(peer.say(b"EHLO client.example\r\nSTARTTLS\r\n"), [250, 220]);
+    assert_eq!(peer.say(b"EHLO client.example\r\n"), [250]);
+    peer
+}
+
+/// "\0me@example.org\0right" and "\0me@example.org\0wrong" as AUTH PLAIN tokens.
+const RIGHT: &str = "AG1lQGV4YW1wbGUub3JnAHJpZ2h0";
+const WRONG: &str = "AG1lQGV4YW1wbGUub3JnAHdyb25n";
+
+#[test]
+fn submission_offers_auth_only_over_tls() {
+    let mut peer = Peer::with(submission_config());
+    peer.say(b"EHLO client.example\r\n");
+    assert!(!wire(peer.replies.last()).contains("AUTH"));
+    assert_eq!(
+        peer.say(format!("AUTH PLAIN {RIGHT}\r\n").as_bytes()),
+        [538]
+    );
+    assert_eq!(peer.say(b"MAIL FROM:<me@example.org>\r\n"), [530]);
+    assert_eq!(peer.say(b"STARTTLS\r\n"), [220]);
+    peer.say(b"EHLO client.example\r\n");
+    assert!(wire(peer.replies.last()).contains("250 AUTH PLAIN LOGIN"));
+}
+
+#[test]
+fn port_25_offers_no_auth() {
+    let mut peer = Peer::greeted();
+    assert_eq!(
+        peer.say(format!("AUTH PLAIN {RIGHT}\r\n").as_bytes()),
+        [502]
+    );
+}
+
+#[test]
+fn a_signed_in_user_sends_only_as_themselves() {
+    let mut peer = submission();
+    assert_eq!(peer.say(b"MAIL FROM:<me@example.org>\r\n"), [530]);
+    assert_eq!(
+        peer.say(format!("AUTH PLAIN {WRONG}\r\n").as_bytes()),
+        [535]
+    );
+    assert_eq!(
+        peer.say(format!("AUTH PLAIN {RIGHT}\r\n").as_bytes()),
+        [235]
+    );
+    assert_eq!(
+        peer.say(format!("AUTH PLAIN {RIGHT}\r\n").as_bytes()),
+        [503]
+    );
+    assert_eq!(peer.say(b"MAIL FROM:<someone@example.org>\r\n"), [553]);
+    assert_eq!(peer.say(b"MAIL FROM:<>\r\n"), [553]);
+    let codes = peer.say(
+        b"MAIL FROM:<Me@Example.org>\r\nRCPT TO:<friend@elsewhere.example>\r\nDATA\r\n\
+          Subject: hi\r\n\r\nbody\r\n.\r\n",
+    );
+    assert_eq!(codes, [250, 250, 354, 250]);
+    let (envelope, _) = peer.messages.first().expect("message");
+    assert_eq!(envelope.account.as_deref(), Some("me@example.org"));
+    assert!(envelope.tls);
+}
+
+#[test]
+fn auth_login_and_plain_without_initial_response() {
+    let mut peer = submission();
+    // "me@example.org", then "right".
+    let codes = peer.say(b"AUTH LOGIN\r\nbWVAZXhhbXBsZS5vcmc=\r\ncmlnaHQ=\r\n");
+    assert_eq!(codes, [334, 334, 235]);
+
+    let mut peer = submission();
+    assert_eq!(peer.say(b"AUTH PLAIN\r\n"), [334]);
+    assert_eq!(peer.say(format!("{RIGHT}\r\n").as_bytes()), [235]);
+}
+
+#[test]
+fn a_cancelled_or_garbled_exchange_is_refused_and_commands_go_on() {
+    let mut peer = submission();
+    assert_eq!(peer.say(b"AUTH LOGIN\r\n*\r\n"), [334, 501]);
+    assert_eq!(peer.say(b"AUTH PLAIN not-base64\r\n"), [501]);
+    assert_eq!(peer.say(b"AUTH CRAM-MD5\r\n"), [504]);
+    assert_eq!(peer.say(b"NOOP\r\n"), [250]);
+}
+
+#[test]
+fn repeated_failures_close_the_connection() {
+    let mut peer = submission();
+    let wrong = format!("AUTH PLAIN {WRONG}\r\n");
+    for _ in 0..9 {
+        assert_eq!(peer.say(wrong.as_bytes()), [535]);
+    }
+    assert_eq!(peer.say(wrong.as_bytes()), [535, 421]);
+    assert!(peer.closed);
 }
