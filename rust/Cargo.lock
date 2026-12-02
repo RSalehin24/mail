@@ -879,6 +879,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mail-builder"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aca3ad941e4c466402151719d6b4cea4bdfcb212b11e5970afa75e7d28c6502a"
+dependencies = [
+ "encodify",
+ "web-time",
+]
+
+[[package]]
 name = "mail-parser"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -954,6 +964,7 @@ dependencies = [
  "mailadmin-auth",
  "mailadmin-core",
  "mailadmin-imap",
+ "mailadmin-queue",
  "mailadmin-smtp",
  "mailadmin-store",
  "rustls",
@@ -968,6 +979,11 @@ dependencies = [
 [[package]]
 name = "mailadmin-queue"
 version = "0.0.1"
+dependencies = [
+ "mail-builder",
+ "mail-parser",
+ "mailadmin-core",
+]
 
 [[package]]
 name = "mailadmin-smtp"
@@ -1937,6 +1953,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]

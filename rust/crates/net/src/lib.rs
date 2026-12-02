@@ -9,6 +9,7 @@ mod imap_connection;
 mod imap_server;
 mod judge;
 mod local_delivery;
+mod outbound;
 mod permits;
 mod relay;
 mod smtp_server;
@@ -23,6 +24,7 @@ pub use imap_connection::ImapTimeouts;
 pub use imap_server::{ImapBackend, ImapServer, ImapSettings};
 pub use judge::Judge;
 pub use local_delivery::{DeliverySettings, LocalDelivery, Receiving, Storage};
+pub use outbound::{QueueWorker, Sending};
 pub use permits::ConnectionLimits;
 pub use relay::{
     Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,

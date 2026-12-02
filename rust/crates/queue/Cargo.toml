@@ -8,6 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+mailadmin-core = { path = "../core", version = "0.0.1" }
+mail-builder = { workspace = true }
+
+[dev-dependencies]
+mail-parser = { workspace = true }
 
 [lints]
 workspace = true
