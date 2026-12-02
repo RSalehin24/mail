@@ -19,7 +19,7 @@ Work continuously without stopping to ask for permission or report progress. The
 - Keep working without pausing to report: when a step is finished, start the next approved one.
 - Run testing in parallel subagents while implementation continues (the owner asked for subagents for this). Fix what they find; their reports are evidence to verify, not approval.
 - Stop only for an owner decision (above) or when no approved work is left. An explicit "stop" from the owner overrides this rule.
-- This does not widen what is approved: new dependencies, live changes, destructive actions and pushes still need the owner's yes (local commits on `rewrite/rust-server` are approved, D-153).
+- This does not widen what is approved: new dependencies, live changes, destructive actions and pushes still need the owner's yes (local commits on `rewrite/rust-server` are approved, D-153; `main` is the Rust rewrite and follows that branch by fast-forward on an approved push, the old `main` is archived as `archive/python-main`, D-189).
 
 ## Coding rules (mandatory)
 @AGENTS.md
