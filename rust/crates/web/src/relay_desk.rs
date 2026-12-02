@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use http_body_util::Full;
 use hyper::body::Bytes;
-use mailadmin_core::Address;
+use mailadmin_core::{Address, Secret};
 use mailadmin_net::{Envelope, HttpsClient, Outcome, RelayConnection};
 use mailadmin_store::{
     BudgetLimits, RelayChange, RelayTest, Reservation, SavedRelay, Store, TestPage,
@@ -24,6 +24,11 @@ pub const RELAY_HOST: &str = "smtp-relay.brevo.com";
 const RELAY_PORT: u16 = 587;
 const API_KEY_PURPOSE: &str = "relay-api";
 const QUOTA_URL: &str = "https://api.brevo.com/v3/account";
+/// Limits of the quota call, as the old dashboard had them: 5 s and 64 KiB.
+pub const QUOTA_LIMITS: mailadmin_net::HttpsLimits = mailadmin_net::HttpsLimits {
+    total: std::time::Duration::from_secs(5),
+    reply_bytes: 64 * 1024,
+};
 const SECRET_MAX_BYTES: usize = 4096;
 const USERNAME_MAX_BYTES: usize = 256;
 const PLAN_FIELD_MAX: usize = 64;
@@ -99,9 +104,9 @@ pub struct RelayInput {
     /// The Brevo account name.
     pub username: String,
     /// The SMTP key, or `None` to keep the saved one.
-    pub credential: Option<String>,
+    pub credential: Option<Secret<String>>,
     /// The API key for the quota, or `None` to keep the saved one.
-    pub api_key: Option<String>,
+    pub api_key: Option<Secret<String>>,
 }
 
 /// What the Settings page shows; secrets never leave sealed.
@@ -166,7 +171,7 @@ pub struct DeskParts {
     pub store: Arc<Mutex<Store>>,
     /// The sealing keys.
     pub keys: Arc<SecretKeys>,
-    /// The client for Brevo's API.
+    /// The client for Brevo's API, with `QUOTA_LIMITS`.
     pub https: HttpsClient,
     /// The owner's address.
     pub owner: String,
@@ -227,12 +232,19 @@ impl RelayDesk {
             return Err(DeskError::UsernameRequired);
         }
         let previous = self.lock()?.relay()?;
-        let credential =
-            self.secret(input.credential.as_deref(), previous.as_ref(), Kept::Login)?;
+        let sent = input
+            .credential
+            .as_ref()
+            .map(|secret| secret.expose().as_str());
+        let credential = self.secret(sent, previous.as_ref(), Kept::Login)?;
         if credential.is_empty() || credential.len() > SECRET_MAX_BYTES {
             return Err(DeskError::CredentialRequired);
         }
-        let api_key = self.secret(input.api_key.as_deref(), previous.as_ref(), Kept::ApiKey)?;
+        let sent = input
+            .api_key
+            .as_ref()
+            .map(|secret| secret.expose().as_str());
+        let api_key = self.secret(sent, previous.as_ref(), Kept::ApiKey)?;
         check_text(&api_key, SECRET_MAX_BYTES)?;
         let sealed_credential = self.keys.seal(credential.as_bytes(), CREDENTIAL_PURPOSE)?;
         let sealed_key = self.keys.seal(api_key.as_bytes(), API_KEY_PURPOSE)?;
@@ -279,15 +291,9 @@ impl RelayDesk {
         })
     }
 
-    /// Mails an emailed sign-in code to the owner from the code sender. Spends the send budget
-    /// of `peer`, as the old dashboard did.
-    pub async fn send_code(
-        &self,
-        code: &mailadmin_core::Secret<String>,
-        peer: &str,
-        now: i64,
-    ) -> Result<(), DeskError> {
-        self.reserve(peer, now)?;
+    /// Mails an emailed sign-in code to the owner from the code sender. The caller spends the
+    /// send budget first (`reserve_send`), before a new code replaces the one already sent.
+    pub async fn send_code(&self, code: &Secret<String>, now: i64) -> Result<(), DeskError> {
         let saved = self.lock()?.relay()?.ok_or(DeskError::NotConfigured)?;
         let settings = self.source.settings(&saved).ok_or(DeskError::Internal)?;
         let sender = Address::parse(&self.code_sender).map_err(|_| DeskError::Internal)?;
@@ -329,7 +335,8 @@ impl RelayDesk {
             return Ok(("unverified", Vec::new()));
         };
         let tests = store.recent_relay_tests(sender, saved.revision, 5)?;
-        let state = if tests.iter().any(|test| test.confirmed) {
+        // Confirmed once under these settings stays confirmed; the list shows only the newest.
+        let state = if store.sender_confirmed(sender, saved.revision)? {
             "confirmed"
         } else if tests.iter().any(|test| test.accepted) {
             "awaiting receipt"
@@ -360,9 +367,7 @@ impl RelayDesk {
         if reply.status != 200 {
             return Err(DeskError::QuotaUnavailable);
         }
-        let account: Value =
-            serde_json::from_slice(&reply.body).map_err(|_| DeskError::QuotaUnavailable)?;
-        Ok(Some(credits(&account)))
+        parse_quota(&reply.body).map(Some)
     }
 
     fn api_key(&self) -> Result<String, DeskError> {
@@ -392,6 +397,11 @@ impl RelayDesk {
         };
         let bytes = self.keys.open(sealed, purpose)?;
         String::from_utf8(bytes).map_err(|_| DeskError::Internal)
+    }
+
+    /// Spends one unit of the send budget of `peer` (5 in 15 minutes, 3 per client).
+    pub fn reserve_send(&self, peer: &str, now: i64) -> Result<(), DeskError> {
+        self.reserve(peer, now)
     }
 
     fn reserve(&self, peer: &str, now: i64) -> Result<(), DeskError> {
@@ -504,6 +514,16 @@ async fn attempt(
     (true, accepted)
 }
 
+/// Brevo's account reply: an object, or the quota is unavailable.
+fn parse_quota(body: &[u8]) -> Result<Vec<Credits>, DeskError> {
+    let account: Value = serde_json::from_slice(body).map_err(|_| DeskError::QuotaUnavailable)?;
+    if account.is_object() {
+        Ok(credits(&account))
+    } else {
+        Err(DeskError::QuotaUnavailable)
+    }
+}
+
 /// The email credit fields of Brevo's account reply; contact details are never read.
 fn credits(account: &Value) -> Vec<Credits> {
     let plans = account.get("plan").and_then(Value::as_array);
@@ -556,6 +576,26 @@ mod tests {
         let mut other = input(587, "starttls");
         other.host = "smtp.example.org".into();
         assert_eq!(check_endpoint(&other), Err(DeskError::InvalidEndpoint));
+    }
+
+    #[test]
+    fn a_reply_that_is_not_an_object_is_unavailable() {
+        for body in [&b"[]"[..], b"null", b"12", b"not json"] {
+            assert_eq!(parse_quota(body), Err(DeskError::QuotaUnavailable));
+        }
+        assert_eq!(parse_quota(b"{}"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn debug_output_hides_the_secrets() {
+        let mut secret = input(587, "starttls");
+        secret.credential = Some(Secret::new("SMTP-SECRET".into()));
+        secret.api_key = Some(Secret::new("API-SECRET".into()));
+        let shown = format!("{secret:?}");
+        assert!(
+            !shown.contains("SMTP-SECRET") && !shown.contains("API-SECRET"),
+            "{shown}"
+        );
     }
 
     #[test]

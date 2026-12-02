@@ -128,3 +128,41 @@ fn emailed_codes_are_off_until_turned_on() {
     store.set_email_codes(false, NOW).expect("off");
     assert!(!store.email_codes_enabled().expect("read"));
 }
+
+#[test]
+fn a_confirmed_sender_stays_confirmed_after_newer_tests() {
+    let mut store = fixture().store;
+    store.save_relay(&change("a"), NOW).expect("save");
+    test(&mut store, "first", ("box@rsalehin24.me", NOW));
+    store
+        .finish_relay_test("first", (true, true), NOW)
+        .expect("finish");
+    assert!(
+        store
+            .confirm_relay_test("first", (OWNER, CODES_FROM), NOW)
+            .expect("confirm")
+    );
+    for index in 1..=6 {
+        test(
+            &mut store,
+            &format!("later{index}"),
+            ("box@rsalehin24.me", NOW + index),
+        );
+    }
+    assert!(
+        store
+            .sender_confirmed("box@rsalehin24.me", 1)
+            .expect("read")
+    );
+    assert!(
+        !store
+            .sender_confirmed("other@rsalehin24.me", 1)
+            .expect("read")
+    );
+    store.save_relay(&change("b"), NOW).expect("save");
+    assert!(
+        !store
+            .sender_confirmed("box@rsalehin24.me", 2)
+            .expect("read")
+    );
+}

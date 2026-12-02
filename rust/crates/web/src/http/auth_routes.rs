@@ -216,10 +216,17 @@ async fn send_code(
         CodePurpose::Reauth => Some(authorized(&dashboard, &headers, (Need::Session, true)).await?),
     };
     let challenge = Secret::new(request.challenge);
+    // The budget first: a refused send must leave the code already delivered usable.
+    let desk = dashboard.relay.clone();
+    let budget_peer = peer.clone();
+    tokio::task::spawn_blocking(move || desk.reserve_send(&budget_peer, now()))
+        .await
+        .map_err(|_| ApiError::INTERNAL_ERROR)?
+        .map_err(relay_refusal)?;
     let (auth, issued_for) = (dashboard.auth.clone(), challenge.clone());
     let code =
         blocking(move || auth.issue_email_code(&issued_for, session.as_ref(), now())).await?;
-    if let Err(error) = dashboard.relay.send_code(&code, &peer, now()).await {
+    if let Err(error) = dashboard.relay.send_code(&code, now()).await {
         let auth = dashboard.auth.clone();
         blocking(move || auth.void_email_code(&challenge)).await?;
         return Err(relay_refusal(error));

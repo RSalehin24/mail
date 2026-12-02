@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use mailadmin_core::Address;
+use mailadmin_core::{Address, Secret};
 use mailadmin_store::RelayTest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,8 +154,8 @@ async fn save(
         port: request.port,
         tls_mode: request.tls_mode,
         username: request.username,
-        credential: request.credential,
-        api_key: request.api_key,
+        credential: request.credential.map(Secret::new),
+        api_key: request.api_key.map(Secret::new),
     };
     let desk = dashboard.relay.clone();
     blocking(move || desk.save(&input, now())).await?;

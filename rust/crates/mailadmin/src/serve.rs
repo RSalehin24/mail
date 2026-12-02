@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
-    Changes, ConnectionLimits, DeliverySettings, HttpsClient, HttpsLimits, ImapBackend, ImapServer,
+    Changes, ConnectionLimits, DeliverySettings, HttpsClient, ImapBackend, ImapServer,
     ImapSettings, LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer,
     SmtpSettings, Storage, Submission, SubmissionSettings, Timeouts, TlsSource, trusted_roots,
 };
@@ -21,7 +21,7 @@ use mailadmin_web::http::{
 };
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::relay::SavedRelaySource;
-use mailadmin_web::relay_desk::{DeskParts, RelayDesk};
+use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -236,7 +236,7 @@ fn web_server(
         source,
         store: Arc::clone(&store),
         keys,
-        https: HttpsClient::new(&roots, HttpsLimits::default()),
+        https: HttpsClient::new(&roots, QUOTA_LIMITS),
         owner: owner.as_str().to_owned(),
         code_sender: config.postmaster.as_str().to_owned(),
         hostname: config.hostname.clone(),

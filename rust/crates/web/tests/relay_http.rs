@@ -425,3 +425,71 @@ async fn an_emailed_code_signs_in_once_and_resends_wait_a_minute() {
         .await
         .assert_error(401, "authentication_failed");
 }
+
+#[tokio::test]
+async fn a_send_refused_by_the_budget_keeps_the_code_already_sent() {
+    // Three connections: the confirmed test, the code mail and one more delivery test.
+    let fake = relay_support::relay_serving(Script::default(), "localhost", 3).await;
+    let (client, token) = Client::trusting(std::sync::Arc::clone(&fake.settings.tls));
+    let session = recent_session(&client, &token).await;
+    let cookie = format!(
+        "Cookie: {}\r\nX-CSRF-Token: {}\r\n",
+        session.cookie, session.csrf
+    );
+    point_at(&client, &fake);
+    let tested = client
+        .post_in(
+            &session,
+            "/api/settings/relay/test",
+            json!({ "mode": "delivery" }),
+        )
+        .await;
+    let confirm = format!(
+        "/api/relay-tests/{}/confirm",
+        text(&tested.json(), "test_id")
+    );
+    assert_eq!(
+        client.post_in(&session, &confirm, json!({})).await.status,
+        200
+    );
+    let path = "/api/security/email-authentication";
+    let on = client
+        .send("PUT", path, &cookie, &json!({ "enabled": true }))
+        .await;
+    assert_eq!(on.status, 200, "{}", on.body);
+
+    let login = client
+        .post(
+            "/api/login",
+            json!({ "email": OWNER, "password": PASSWORD }),
+        )
+        .await;
+    let challenge = text(&login.json(), "challenge");
+    let send = json!({ "challenge": challenge, "purpose": "login" });
+    assert_eq!(
+        client.post("/api/2fa/send-otp", send.clone()).await.status,
+        200
+    );
+    // The third send of this client: the budget of three is now spent.
+    let another = client
+        .post_in(
+            &session,
+            "/api/settings/relay/test",
+            json!({ "mode": "delivery" }),
+        )
+        .await;
+    assert_eq!(another.status, 200, "{}", another.body);
+    let refused = client.post("/api/2fa/send-otp", send).await;
+    refused.assert_error(429, "rate_limited");
+
+    let transcript = fake.done.await.expect("relay");
+    let code = transcript
+        .data
+        .iter()
+        .find(|mail| String::from_utf8_lossy(mail).contains("Code: "))
+        .map(|mail| code_in(mail))
+        .expect("code mail");
+    let factor = json!({ "challenge": challenge, "factor": "email", "code": code });
+    let verified = client.post("/api/2fa/verify", factor).await;
+    assert_eq!(verified.status, 200, "{}", verified.body);
+}

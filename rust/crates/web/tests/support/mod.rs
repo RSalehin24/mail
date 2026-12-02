@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
-use mailadmin_net::{HttpsClient, HttpsLimits};
+use mailadmin_net::HttpsClient;
 use mailadmin_store::Store;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::relay::SavedRelaySource;
-use mailadmin_web::relay_desk::{DeskParts, RelayDesk};
+use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
 use mailadmin_web::{SecretKeys, issue_setup_token};
 use rustls::ClientConfig;
@@ -120,7 +120,7 @@ fn over(
         source,
         store: Arc::clone(&store),
         keys: Arc::clone(&keys),
-        https: HttpsClient::new(&roots, HttpsLimits::default()),
+        https: HttpsClient::new(&roots, QUOTA_LIMITS),
         owner: OWNER.to_owned(),
         code_sender: format!("mail@{DOMAIN}"),
         hostname: HOST.to_owned(),

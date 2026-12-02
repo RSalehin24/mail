@@ -17,12 +17,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mailadmin_core::Address;
-use mailadmin_net::{HttpsClient, HttpsLimits, trusted_roots};
+use mailadmin_core::{Address, Secret};
+use mailadmin_net::{HttpsClient, trusted_roots};
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
 use mailadmin_web::relay::SavedRelaySource;
-use mailadmin_web::relay_desk::{DeskParts, RELAY_HOST, RelayDesk, RelayInput};
+use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RELAY_HOST, RelayDesk, RelayInput};
 
 const SENDER: &str = "mail@rsalehin24.me";
 const HOSTNAME: &str = "mail.rsalehin24.me";
@@ -54,7 +54,7 @@ async fn the_dashboard_delivery_test_goes_out_through_the_relay() {
         ),
         store,
         keys,
-        https: HttpsClient::new(&roots, HttpsLimits::default()),
+        https: HttpsClient::new(&roots, QUOTA_LIMITS),
         owner: owner.clone(),
         code_sender: SENDER.to_owned(),
         hostname: HOSTNAME.to_owned(),
@@ -64,8 +64,10 @@ async fn the_dashboard_delivery_test_goes_out_through_the_relay() {
         port: 587,
         tls_mode: "starttls".to_owned(),
         username: variable("MAILADMIN_LIVE_RELAY_USER"),
-        credential: Some(variable("MAILADMIN_LIVE_RELAY_KEY")),
-        api_key: std::env::var("MAILADMIN_LIVE_BREVO_API_KEY").ok(),
+        credential: Some(Secret::new(variable("MAILADMIN_LIVE_RELAY_KEY"))),
+        api_key: std::env::var("MAILADMIN_LIVE_BREVO_API_KEY")
+            .ok()
+            .map(Secret::new),
     };
     desk.save(&input, now).expect("save");
 

@@ -238,6 +238,19 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Whether any test from `sender` under `revision` was confirmed, however many came after.
+    pub fn sender_confirmed(&self, sender: &str, revision: i64) -> Result<bool, StoreError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM relay_tests WHERE sender = ?1 AND revision = ?2 AND confirmed = 1",
+                params![sender, revision],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// One page of a sender's tests over all revisions, newest first.
     pub fn relay_test_page(
         &self,
