@@ -4,6 +4,7 @@
 mod changes;
 mod connection;
 mod delivery;
+mod https_client;
 mod imap_accounts;
 mod imap_connection;
 mod imap_server;
@@ -21,6 +22,7 @@ mod tls;
 pub use changes::Changes;
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};
+pub use https_client::{HttpsClient, HttpsError, HttpsLimits, HttpsReply};
 pub use imap_accounts::SignIn;
 pub use imap_connection::ImapTimeouts;
 pub use imap_server::{ImapBackend, ImapServer, ImapSettings};

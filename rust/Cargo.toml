@@ -42,8 +42,11 @@ time = { version = "=0.3.55", default-features = false, features = ["std", "form
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 # R5 HTTP stack (D-190).
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
-hyper = { version = "=1.13.0", default-features = false, features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "service"] }
+hyper = { version = "=1.13.0", default-features = false, features = ["server", "client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "service", "client-legacy", "http1"] }
+http-body-util = "=0.1.5"
+# Outbound HTTPS (Brevo quota, Cloudflare) over our own root store (D-190).
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "tls12", "aws-lc-rs"] }
 serde_json = { version = "=1.0.154" }
 # TOTP QR for the dashboard (D-191).
 qrcodegen = "=1.8.0"

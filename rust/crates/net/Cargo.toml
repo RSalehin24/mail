@@ -15,6 +15,10 @@ mailadmin-queue = { path = "../queue", version = "0.0.1" }
 mailadmin-smtp = { path = "../smtp", version = "0.0.1" }
 mailadmin-store = { path = "../store", version = "0.0.1" }
 tokio = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-rustls = { workspace = true }
+hyper-util = { workspace = true }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 webpki-roots = { workspace = true }
