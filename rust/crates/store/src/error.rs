@@ -57,6 +57,9 @@ pub enum StoreError {
     /// No such account, folder or message.
     #[error("not found")]
     NotFound,
+    /// A message was queued with no one to send it to.
+    #[error("a queued message needs at least one recipient")]
+    NoRecipients,
     /// No more UIDs can be assigned in this folder.
     #[error("folder has no free UID")]
     UidExhausted,

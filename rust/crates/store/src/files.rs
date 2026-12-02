@@ -1,6 +1,7 @@
 //! Message files: written to `tmp/`, synced, then renamed into the mailbox's directory, which
 //! is named by the address so that a file's owner is known even without the database.
 //! Files the database does not know are moved to `quarantine/`, never deleted.
+//! Outbound messages wait in `queue/`, staged the same way.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
@@ -30,17 +31,24 @@ pub(crate) struct Listing {
 #[derive(Debug)]
 pub(crate) struct Files {
     root: PathBuf,
+    queue: PathBuf,
     quarantine: PathBuf,
 }
+
+/// Where a queued file is set aside in quarantine: never a mailbox address, so a restore
+/// has to be told whose INBOX to put it in.
+const QUEUE_IN_QUARANTINE: &str = "queue";
 
 impl Files {
     /// Creates the tree below `data_directory` if needed.
     pub(crate) fn open(data_directory: &Path) -> Result<Self, StoreError> {
         let files = Self {
             root: data_directory.join("mail"),
+            queue: data_directory.join("queue"),
             quarantine: data_directory.join("quarantine"),
         };
         create_private_directory(&files.temporary())?;
+        create_private_directory(&files.queue)?;
         create_private_directory(&files.quarantine)?;
         sync_directory(&files.root)?;
         sync_directory(data_directory)?;
@@ -94,6 +102,46 @@ impl Files {
         sync_directory(&self.root)
     }
 
+    /// Moves a staged file into `queue/` and syncs both directories. A failure leaves nothing
+    /// behind that repair would not set aside.
+    pub(crate) fn publish_outbound(&self, name: &str) -> Result<(), StoreError> {
+        let moved = fs::rename(self.temporary().join(name), self.queue.join(name))
+            .map_err(StoreError::from)
+            .and_then(|()| sync_directory(&self.queue))
+            .and_then(|()| sync_directory(&self.temporary()));
+        if moved.is_err() {
+            let _ = fs::remove_file(self.temporary().join(name));
+            let _ = fs::remove_file(self.queue.join(name));
+        }
+        moved
+    }
+
+    /// The path of a queued message; `name` is the stored bare name.
+    pub(crate) fn outbound_path(&self, name: &str) -> PathBuf {
+        self.queue.join(name)
+    }
+
+    /// Removes a queued file no row needs any more.
+    pub(crate) fn remove_outbound(&self, name: &str) -> Result<(), StoreError> {
+        match fs::remove_file(self.queue.join(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => sync_directory(&self.queue),
+        }
+    }
+
+    /// The bare names of the files in `queue/`, and entries the store did not create.
+    pub(crate) fn list_outbound(&self) -> Result<Listing, StoreError> {
+        let mut listing = Listing::default();
+        list_directory(&self.queue, "", &mut listing)?;
+        Ok(listing)
+    }
+
+    /// Sets an unrecorded queued file aside as `queue/<name>` in quarantine.
+    pub(crate) fn quarantine_outbound(&self, name: &str) -> Result<(), StoreError> {
+        let relative = format!("{QUEUE_IN_QUARANTINE}/{name}");
+        self.set_aside(&self.queue.join(name), &relative)
+    }
+
     /// Gives a message file a second name in the mailbox's directory. Message files are never
     /// rewritten, so both names stay correct for as long as each is recorded.
     pub(crate) fn link(&self, file: &str, mailbox: &str) -> Result<String, StoreError> {
@@ -134,7 +182,12 @@ impl Files {
     /// Sets an unrecorded file aside under its relative name, or under a new name if an earlier
     /// file already has that one. Nothing is deleted or overwritten.
     pub(crate) fn quarantine(&self, file: &str) -> Result<(), StoreError> {
-        let mut target = self.quarantine.join(file);
+        self.set_aside(&self.path(file), file)
+    }
+
+    /// Moves `source` to `relative` in quarantine, or beside it under a new name if taken.
+    fn set_aside(&self, source: &Path, relative: &str) -> Result<(), StoreError> {
+        let mut target = self.quarantine.join(relative);
         let directory = target.parent().unwrap_or(&self.quarantine).to_path_buf();
         create_private_directory(&directory)?;
         sync_directory(&self.quarantine)?;
@@ -142,9 +195,9 @@ impl Files {
         if target.symlink_metadata().is_ok() {
             target = directory.join(random_name()?);
         }
-        fs::rename(self.path(file), &target)?;
+        fs::rename(source, &target)?;
         sync_directory(&directory)?;
-        sync_directory(self.path(file).parent().unwrap_or(&self.root))
+        sync_directory(source.parent().unwrap_or(&self.root))
     }
 
     /// The path of a quarantined file; `id` must come from `list_quarantine`.
@@ -157,7 +210,7 @@ impl Files {
         if !self.quarantine.is_dir() {
             return Ok(Vec::new());
         }
-        Ok(list_tree(&self.quarantine)?.files)
+        Ok(list_tree(&self.quarantine, &[QUEUE_IN_QUARANTINE])?.files)
     }
 
     /// Removes a quarantine copy once its mail is stored again.
@@ -169,16 +222,18 @@ impl Files {
 
     /// Lists what the store created, without following links.
     pub(crate) fn list(&self) -> Result<Listing, StoreError> {
-        list_tree(&self.root)
+        list_tree(&self.root, &[])
     }
 }
 
-fn list_tree(root: &Path) -> Result<Listing, StoreError> {
+/// What the store created below `root`: `tmp`, mailbox directories and the `extra` ones.
+fn list_tree(root: &Path, extra: &[&str]) -> Result<Listing, StoreError> {
     let mut listing = Listing::default();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.file_type()?.is_dir() && is_store_directory(&name) {
+        let known = is_store_directory(&name) || extra.contains(&name.as_str());
+        if entry.file_type()?.is_dir() && known {
             list_directory(&entry.path(), &name, &mut listing)?;
         } else {
             listing.unexpected.push(name);
@@ -187,11 +242,16 @@ fn list_tree(root: &Path) -> Result<Listing, StoreError> {
     Ok(listing)
 }
 
+/// Files directly in `path`, named `prefix/name` (just `name` with an empty prefix).
 fn list_directory(path: &Path, prefix: &str, listing: &mut Listing) -> Result<(), StoreError> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let relative = format!("{prefix}/{name}");
+        let relative = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
         if entry.file_type()?.is_file() && is_message_name(&name) {
             listing.files.push(relative);
         } else {

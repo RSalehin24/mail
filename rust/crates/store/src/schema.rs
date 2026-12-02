@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::StoreError;
 
-const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA];
+const MIGRATIONS: &[&str] = &[MAIL_SCHEMA, ADMIN_SCHEMA, QUEUE_SCHEMA];
 
 const MAIL_SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -87,6 +87,23 @@ CREATE TABLE audit_logs (
 );
 ";
 
+/// The outbound queue: one row per recipient of a message file in `queue/` (03 section 3).
+/// `sender` is empty for the null sender.
+const QUEUE_SCHEMA: &str = "
+CREATE TABLE outbound (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER NOT NULL,
+    last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX outbound_due ON outbound (next_attempt);
+CREATE INDEX outbound_file ON outbound (file);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -132,11 +149,12 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 2);
+        assert_eq!(read("PRAGMA user_version"), 3);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
             1
         );
+        assert_eq!(read("SELECT count(*) FROM outbound"), 0);
     }
 }

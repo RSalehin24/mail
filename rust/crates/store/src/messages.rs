@@ -144,11 +144,7 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute("DELETE FROM messages WHERE file = ?1", [file])?;
-        transaction.execute(
-            "INSERT INTO meta (key, value) VALUES ('discarded', 1)
-             ON CONFLICT (key) DO UPDATE SET value = value + 1",
-            [],
-        )?;
+        crate::outbound::note_discard(&transaction)?;
         transaction.commit()?;
         Ok(())
     }

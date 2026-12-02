@@ -30,9 +30,10 @@ pub struct Store {
 pub struct RepairReport {
     /// Unrecorded files that were moved to `quarantine/`.
     pub quarantined_files: usize,
-    /// Recorded files that are missing on disk. Rows are kept for the operator to restore.
+    /// Recorded files that are missing on disk (queued ones as `queue/<name>`). Rows are kept
+    /// for the operator to restore.
     pub missing_files: Vec<String>,
-    /// Entries below `mail/` the store did not create; left untouched.
+    /// Entries below `mail/` and `queue/` the store did not create; left untouched.
     pub unexpected_entries: Vec<String>,
 }
 
@@ -89,9 +90,30 @@ impl Store {
             }
         }
         report.missing_files = recorded.into_iter().collect();
+        self.repair_queue(&mut report)?;
         report.missing_files.sort();
         report.unexpected_entries.sort();
         Ok(report)
+    }
+
+    /// The same for `queue/`; its names are reported as `queue/<name>`.
+    fn repair_queue(&self, report: &mut RepairReport) -> Result<(), StoreError> {
+        let mut recorded: HashSet<String> = self.recorded_outbound()?.into_iter().collect();
+        let listing = self.files.list_outbound()?;
+        for name in listing.files {
+            if !recorded.remove(&name) {
+                self.files.quarantine_outbound(&name)?;
+                report.quarantined_files += 1;
+            }
+        }
+        let in_queue = |name: String| format!("queue/{name}");
+        report
+            .missing_files
+            .extend(recorded.into_iter().map(in_queue));
+        report
+            .unexpected_entries
+            .extend(listing.unexpected.into_iter().map(in_queue));
+        Ok(())
     }
 
     fn recorded_files(&self) -> Result<HashSet<String>, StoreError> {

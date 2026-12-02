@@ -1,0 +1,13 @@
+[package]
+name = "mailadmin-queue"
+description = "Outbound queue policy: when to retry, when to give up, and the bounces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
