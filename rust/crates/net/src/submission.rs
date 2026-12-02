@@ -10,7 +10,7 @@ use mailadmin_core::Address;
 use mailadmin_smtp::{
     Completion, Credentials, Envelope, Reply, check_header_limits, completed, written_by,
 };
-use mailadmin_store::{Flags, FolderId, NewMessage, NewOutbound, Store, StoreError};
+use mailadmin_store::{Flags, FolderId, NewMessage, NewOutbound, OutboundId, Store, StoreError};
 use tokio::task::spawn_blocking;
 
 use crate::imap_accounts::Refusal;
@@ -177,7 +177,7 @@ impl Shared {
             return Reply::new(553, "5.7.1 the From header must be your address");
         }
         let now = unix_time();
-        if !lock(&self.rate).allows(account, now) {
+        if !lock(&self.rate).take(account, now) {
             return Reply::new(450, "4.7.1 sending limit reached, try again later");
         }
         let number = self.messages.fetch_add(1, Ordering::Relaxed);
@@ -188,13 +188,11 @@ impl Shared {
             unique: &unique,
         };
         let message = completed(bytes, completion);
-        match self.store_message(envelope, &message, now) {
-            Ok(reply) => {
-                lock(&self.rate).record(account, now);
-                reply
-            }
-            Err(error) => not_stored(&error),
+        let stored = self.store_message(envelope, &message, now);
+        if !matches!(&stored, Ok(reply) if reply.code() == 250) {
+            lock(&self.rate).give_back(account, now);
         }
+        stored.unwrap_or_else(|error| not_stored(&error))
     }
 
     /// Copies for local mailboxes, one queued message for everyone else.
@@ -210,7 +208,9 @@ impl Shared {
         else {
             return Ok(try_later());
         };
-        if !outside.is_empty() {
+        let queued = if outside.is_empty() {
+            Vec::new()
+        } else {
             let sender = envelope
                 .account
                 .as_deref()
@@ -220,15 +220,19 @@ impl Shared {
                 sender: sender.as_ref(),
                 recipients: &outside,
             };
-            store.enqueue(queued, now)?;
-        }
+            store.enqueue(queued, now)?
+        };
         if !local.is_empty() {
             let copy = NewMessage {
                 bytes: message,
                 internal_date: now,
                 flags: Flags::default(),
             };
-            store.deliver_copies(&local, copy)?;
+            if let Err(error) = store.deliver_copies(&local, copy) {
+                // All or nothing before 250: a retry must not send the outside copy twice.
+                take_back(&mut store, queued);
+                return Err(error);
+            }
             drop(store);
             self.changes.announce();
         }
@@ -277,6 +281,15 @@ struct Recipients {
     local: Vec<FolderId>,
     /// Everyone else, through the relay.
     outside: Vec<Address>,
+}
+
+/// Takes queued recipients off again after the message as a whole failed.
+fn take_back(store: &mut Store, queued: Vec<OutboundId>) {
+    for id in queued {
+        if let Err(error) = store.dequeue(id) {
+            tracing::error!(component = "submission", %error, "a queued copy was left behind");
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

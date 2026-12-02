@@ -31,7 +31,7 @@ use tokio_rustls::TlsConnector;
 const PASSWORD: &str = "correct horse";
 
 struct Server {
-    _directory: TempDir,
+    directory: TempDir,
     address: SocketAddr,
     store: Arc<Mutex<Store>>,
     connector: TlsConnector,
@@ -67,7 +67,7 @@ async fn start(rate: RateLimits) -> Server {
     let server = SmtpServer::new(smtp_settings(), submission, Some(tls));
     tokio::spawn(server.serve(listener, std::future::pending()));
     Server {
-        _directory: directory,
+        directory,
         address,
         store,
         connector: connector(&pair.chain, &rustls::version::TLS13),
@@ -269,4 +269,34 @@ async fn the_sending_rate_is_limited_per_account() {
     );
     let answer = send(&mut client, &["friend@example.com"], message).await;
     assert!(answer.starts_with("450"), "{answer}");
+}
+
+#[tokio::test]
+async fn when_a_local_copy_fails_nothing_is_queued() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = start(RateLimits::default()).await;
+    let mailbox = server
+        .directory
+        .path()
+        .join("data/mail/other@rsalehin24.me");
+    std::fs::create_dir_all(&mailbox).expect("mailbox directory");
+    std::fs::set_permissions(&mailbox, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    let mut client = signed_in(&server).await;
+    let message = "From: mail@rsalehin24.me\r\nSubject: both\r\n\r\nbody";
+    let answer = send(
+        &mut client,
+        &["other@rsalehin24.me", "friend@example.com"],
+        message,
+    )
+    .await;
+    std::fs::set_permissions(&mailbox, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert!(answer.starts_with("451"), "{answer}");
+    let mut store = server.store.lock().expect("lock");
+    assert!(
+        store
+            .due_outbound(i64::MAX - 1, 10)
+            .expect("due")
+            .rows
+            .is_empty()
+    );
 }

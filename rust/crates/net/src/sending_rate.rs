@@ -40,7 +40,7 @@ impl SendingRate {
     }
 
     /// Whether `account` may send one more message at `now`.
-    pub(crate) fn allows(&mut self, account: &str, now: i64) -> bool {
+    fn allows(&mut self, account: &str, now: i64) -> bool {
         let Some(times) = self.sent.get_mut(account) else {
             return self.limits.hourly > 0 && self.limits.daily > 0;
         };
@@ -51,12 +51,26 @@ impl SendingRate {
         times.len() < self.limits.daily && last_hour < self.limits.hourly
     }
 
-    /// Notes a message `account` sent at `now`.
-    pub(crate) fn record(&mut self, account: &str, now: i64) {
-        self.sent
-            .entry(account.to_owned())
-            .or_default()
-            .push_back(now);
+    /// Takes a slot for one message if `account` may send it: checked and counted at once, so
+    /// connections that finish together cannot all pass.
+    pub(crate) fn take(&mut self, account: &str, now: i64) -> bool {
+        let allowed = self.allows(account, now);
+        if allowed {
+            self.sent
+                .entry(account.to_owned())
+                .or_default()
+                .push_back(now);
+        }
+        allowed
+    }
+
+    /// Gives back the slot of a message that was not stored after all.
+    pub(crate) fn give_back(&mut self, account: &str, now: i64) {
+        if let Some(times) = self.sent.get_mut(account)
+            && let Some(at) = times.iter().rposition(|&time| time == now)
+        {
+            times.remove(at);
+        }
     }
 }
 
@@ -72,15 +86,14 @@ mod tests {
             hourly: 2,
             daily: 3,
         });
-        for at in [NOW, NOW + 1] {
-            assert!(rate.allows("a", at));
-            rate.record("a", at);
-        }
-        assert!(!rate.allows("a", NOW + 2));
-        assert!(rate.allows("b", NOW + 2), "accounts are counted apart");
-        assert!(rate.allows("a", NOW + HOUR + 1));
-        rate.record("a", NOW + HOUR + 1);
-        assert!(!rate.allows("a", NOW + 2 * HOUR), "three in a day");
-        assert!(rate.allows("a", NOW + DAY + 1), "the oldest has aged out");
+        assert!(rate.take("a", NOW));
+        assert!(rate.take("a", NOW + 1));
+        assert!(!rate.take("a", NOW + 2));
+        assert!(rate.take("b", NOW + 2), "accounts are counted apart");
+        rate.give_back("b", NOW + 2);
+        assert!(rate.take("b", NOW + 3), "a slot given back is free again");
+        assert!(rate.take("a", NOW + HOUR + 1));
+        assert!(!rate.take("a", NOW + 2 * HOUR), "three in a day");
+        assert!(rate.take("a", NOW + DAY + 1), "the oldest has aged out");
     }
 }
