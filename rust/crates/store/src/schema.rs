@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     SIGN_IN_SCHEMA,
     OPERATIONS_SCHEMA,
     RELAY_SCHEMA,
+    FORWARD_FLAG_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -205,6 +206,13 @@ CREATE TABLE security_preferences (
 );
 ";
 
+/// Marks queued copies made by a forwarding rule (7.6 break-test, D-202): changing or removing
+/// the rule can then take back exactly those, never the mailbox user's own mail.
+const FORWARD_FLAG_SCHEMA: &str = "
+ALTER TABLE outbound ADD COLUMN forward INTEGER NOT NULL DEFAULT 0 CHECK (forward IN (0, 1));
+CREATE INDEX outbound_forwards ON outbound (sender) WHERE forward = 1;
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -250,7 +258,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 7);
+        assert_eq!(read("PRAGMA user_version"), 8);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

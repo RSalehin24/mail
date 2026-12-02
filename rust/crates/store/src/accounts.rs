@@ -78,6 +78,8 @@ impl Store {
         let files = reserve::retrying(&self.directory, || {
             delete_rows(&mut self.connection, address)
         })?;
+        // Its rule went with it; copies still queued for it are not sent.
+        self.cancel_forwards(address.as_str())?;
         // Rows first: a crash here leaves unrecorded files, which repair sets aside.
         self.files.remove_all(&files)?;
         self.files.remove_empty_mailbox(address.as_str())
@@ -99,6 +101,11 @@ fn delete_rows(
         .query_map([account.0], |row| row.get(0))?
         .collect::<Result<Vec<String>, _>>()?;
     transaction.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+    // A rule outliving its mailbox would forward for it, and for a new mailbox of that name.
+    transaction.execute(
+        "DELETE FROM forwarding_rules WHERE address = ?1",
+        [address.as_str()],
+    )?;
     transaction.commit()?;
     Ok(files)
 }

@@ -352,7 +352,7 @@ fn queue_forwards(
             sender: Some(&rule.address),
             recipients: std::slice::from_ref(&rule.destination),
         };
-        match store.enqueue(outbound, now) {
+        match store.enqueue_forward(outbound, now) {
             Ok(ids) => queued.extend(ids),
             Err(error) => {
                 take_back(store, queued);

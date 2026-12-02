@@ -47,9 +47,9 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT r.address, r.destination, r.enabled, r.keep_local, r.updated,
                  (SELECT count(*) FROM outbound o WHERE o.sender = r.address
-                  AND o.recipient = r.destination AND o.bounce_pending = 0),
+                  AND o.forward = 1 AND o.bounce_pending = 0),
                  (SELECT count(*) FROM outbound o WHERE o.sender = r.address
-                  AND o.recipient = r.destination AND o.bounce_pending = 0 AND o.attempts > 0)
+                  AND o.forward = 1 AND o.bounce_pending = 0 AND o.attempts > 0)
              FROM forwarding_rules r ORDER BY r.address",
         )?;
         let rows = statement.query_map([], |row| {
@@ -85,6 +85,7 @@ impl Store {
         if revision(&transaction)? != revision_seen {
             return Err(StoreError::RevisionChanged);
         }
+        let cancel = stops_copies(&transaction, change)?;
         let action = match change {
             RuleChange::Save { rule, enabled } => {
                 save(&transaction, rule, *enabled, now)?;
@@ -103,6 +104,10 @@ impl Store {
         )?;
         audit(&transaction, now, (action, "complete"))?;
         transaction.commit()?;
+        // Copies queued for the old destination are not sent after the owner stopped them.
+        if let Some(address) = cancel {
+            self.cancel_forwards(&address)?;
+        }
         Ok(())
     }
 
@@ -117,18 +122,41 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let Some(destination) = destination else {
+        if destination.is_none() {
             return Ok(false);
-        };
+        }
         transaction.execute(
-            "UPDATE outbound SET next_attempt = ?3 WHERE sender = ?1 AND recipient = ?2
+            "UPDATE outbound SET next_attempt = ?2 WHERE sender = ?1 AND forward = 1
              AND bounce_pending = 0",
-            params![address, destination, now],
+            params![address, now],
         )?;
         audit(&transaction, now, ("forwarding_retry", "complete"))?;
         transaction.commit()?;
         Ok(true)
     }
+}
+
+/// The address whose queued copies a change stops: a removal, a disabled rule, or a rule now
+/// leading elsewhere.
+fn stops_copies(
+    connection: &Connection,
+    change: &RuleChange,
+) -> Result<Option<String>, StoreError> {
+    let (address, destination, enabled) = match change {
+        RuleChange::Remove(address) => return Ok(Some(address.clone())),
+        RuleChange::Save { rule, enabled } => {
+            (rule.address.as_str(), rule.destination.as_str(), *enabled)
+        }
+    };
+    let current: Option<String> = connection
+        .query_row(
+            "SELECT destination FROM forwarding_rules WHERE address = ?1",
+            [address],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let redirected = current.is_some_and(|current| current != destination);
+    Ok((!enabled || redirected).then(|| address.to_owned()))
 }
 
 fn revision(connection: &Connection) -> Result<i64, StoreError> {

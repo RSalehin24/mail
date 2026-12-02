@@ -65,12 +65,50 @@ impl Store {
         message: NewOutbound<'_>,
         now: i64,
     ) -> Result<Vec<OutboundId>, StoreError> {
+        self.enqueue_marked(message, now, false)
+    }
+
+    /// Queues a copy made by a forwarding rule, marked so that changing the rule can take it
+    /// back (`cancel_forwards`).
+    pub fn enqueue_forward(
+        &mut self,
+        message: NewOutbound<'_>,
+        now: i64,
+    ) -> Result<Vec<OutboundId>, StoreError> {
+        self.enqueue_marked(message, now, true)
+    }
+
+    /// Takes every queued forwarded copy from `address` off the queue (its rule was removed,
+    /// disabled or redirected, or its mailbox deleted). Bounces already due are left alone.
+    pub fn cancel_forwards(&mut self, address: &str) -> Result<(), StoreError> {
+        let ids: Vec<i64> = self
+            .connection
+            .prepare(
+                "SELECT id FROM outbound WHERE sender = ?1 AND forward = 1 AND bounce_pending = 0",
+            )?
+            .query_map([address], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in ids {
+            match self.dequeue(OutboundId(id)) {
+                Ok(()) | Err(StoreError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn enqueue_marked(
+        &mut self,
+        message: NewOutbound<'_>,
+        now: i64,
+        forward: bool,
+    ) -> Result<Vec<OutboundId>, StoreError> {
         if message.recipients.is_empty() {
             return Err(StoreError::NoRecipients);
         }
         let name = self.files.stage(message.bytes)?;
         self.files.publish_outbound(&name)?;
-        let recorded = self.record_outbound(&name, message, now);
+        let recorded = self.record_outbound(&name, message, (now, forward));
         if recorded.is_err() {
             self.discard_outbound(&name);
         }
@@ -81,7 +119,7 @@ impl Store {
         &mut self,
         name: &str,
         message: NewOutbound<'_>,
-        now: i64,
+        (now, forward): (i64, bool),
     ) -> Result<Vec<OutboundId>, StoreError> {
         let transaction = self
             .connection
@@ -90,9 +128,9 @@ impl Store {
         let mut ids = Vec::with_capacity(message.recipients.len());
         for recipient in message.recipients {
             transaction.execute(
-                "INSERT INTO outbound (file, sender, recipient, created, next_attempt)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![name, sender, recipient.as_str(), now],
+                "INSERT INTO outbound (file, sender, recipient, created, next_attempt, forward)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![name, sender, recipient.as_str(), now, forward],
             )?;
             ids.push(OutboundId(transaction.last_insert_rowid()));
         }
