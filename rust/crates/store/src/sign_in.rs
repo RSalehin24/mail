@@ -116,15 +116,29 @@ pub struct Reservation<'a> {
     pub now: i64,
 }
 
+/// The session a security change is made from: it must still exist and have re-authenticated
+/// after `since`, checked inside the change's own transaction.
+#[derive(Debug, Clone, Copy)]
+pub struct RecentSession<'a> {
+    /// Digest of the session.
+    pub digest: &'a str,
+    /// Its last full re-authentication must be later than this Unix time.
+    pub since: i64,
+}
+
 /// A replacement TOTP secret proved by a code, with the recovery codes that come with it.
 #[derive(Debug, Clone)]
 pub struct TotpReplacement {
     /// Sealed new secret.
     pub sealed_secret: String,
+    /// The sealed offer it was read from; a newer offer voids this replacement.
+    pub offered: String,
     /// Time step of the code that proved it.
     pub step: i64,
     /// Digest of the session that started the replacement.
     pub session: String,
+    /// The session's last full re-authentication must be later than this Unix time.
+    pub recent_since: i64,
     /// Digests of the new recovery codes.
     pub recovery_verifiers: Vec<String>,
     /// Unix time.
@@ -179,9 +193,12 @@ impl Store {
 
     /// Consumes the factor and, if it was valid, the challenge, opening the new session (sign-in)
     /// or marking the challenge's session recent (re-authentication). Audited either way.
+    ///
+    /// The challenge is checked again inside the transaction, so it is answered at most once
+    /// and never after it expired or a security change voided it; then nothing is consumed.
     pub fn answer_challenge(&mut self, answer: &Answer<'_>) -> Result<bool, StoreError> {
         let transaction = self.immediate()?;
-        let valid = consume(&transaction, answer.factor)?;
+        let valid = still_open(&transaction, answer)? && consume(&transaction, answer.factor)?;
         if valid {
             complete(&transaction, answer)?;
         }
@@ -234,7 +251,7 @@ impl Store {
     /// Reserves one unit of a rolling budget, or returns the seconds to wait when it is spent.
     pub fn reserve(&mut self, reservation: &Reservation<'_>) -> Result<Option<i64>, StoreError> {
         let transaction = self.immediate()?;
-        let since = reservation.now - reservation.limits.window;
+        let since = reservation.now.saturating_sub(reservation.limits.window);
         let all = reserved_times(&transaction, reservation.bucket, None, since)?;
         let mine = reserved_times(
             &transaction,
@@ -251,7 +268,7 @@ impl Store {
         .flatten()
         .max();
         if let Some(seconds) = wait {
-            return Ok(Some((seconds - reservation.now).max(1)));
+            return Ok(Some(seconds.saturating_sub(reservation.now).max(1)));
         }
         transaction.execute(
             "INSERT INTO auth_rate_limits (bucket, peer, reserved_at) VALUES (?1, ?2, ?3)",
@@ -265,9 +282,18 @@ impl Store {
         Ok(None)
     }
 
-    /// Sets a new dashboard password and ends every session and challenge.
-    pub fn change_admin_password(&mut self, hash: &str, now: i64) -> Result<(), StoreError> {
+    /// Sets a new dashboard password and ends every session and challenge; `false` (nothing
+    /// changed) if `session` is gone or no longer recent.
+    pub fn change_admin_password(
+        &mut self,
+        hash: &str,
+        session: &RecentSession<'_>,
+        now: i64,
+    ) -> Result<bool, StoreError> {
         let transaction = self.immediate()?;
+        if !recent(&transaction, session)? {
+            return Ok(false);
+        }
         invalidate(&transaction)?;
         transaction.execute(
             "UPDATE admin_auth SET password_hash = ?1 WHERE id = 1",
@@ -275,21 +301,26 @@ impl Store {
         )?;
         audit(&transaction, now, ("master-password", "changed"))?;
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Replaces the recovery codes and ends every session and challenge.
+    /// Replaces the recovery codes and ends every session and challenge; `false` (nothing
+    /// changed) if `session` is gone or no longer recent.
     pub fn renew_recovery_codes(
         &mut self,
         verifiers: &[String],
+        session: &RecentSession<'_>,
         now: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let transaction = self.immediate()?;
+        if !recent(&transaction, session)? {
+            return Ok(false);
+        }
         replace_recovery_codes(&transaction, verifiers)?;
         invalidate(&transaction)?;
         audit(&transaction, now, ("recovery-codes", "replaced"))?;
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Offers a replacement TOTP secret to the session that asked for it.
@@ -320,18 +351,28 @@ impl Store {
         Ok(offered)
     }
 
-    /// Puts the offered TOTP secret in place with new recovery codes, if it is still offered to
-    /// this session and the code is newer than the last one used. Ends every session.
+    /// Puts the offered TOTP secret in place with new recovery codes, if this very offer is
+    /// still open to this session, the session is still recent, and the code is newer than the
+    /// last one used. Ends every session.
     pub fn replace_totp(&mut self, replacement: &TotpReplacement) -> Result<bool, StoreError> {
         let transaction = self.immediate()?;
+        let session = RecentSession {
+            digest: &replacement.session,
+            since: replacement.recent_since,
+        };
+        if !recent(&transaction, &session)? {
+            return Ok(false);
+        }
         let changed = transaction.execute(
             "UPDATE admin_auth SET totp_secret = ?1, last_step = ?2 WHERE id = 1
-             AND pending_session = ?3 AND pending_expiry > ?4 AND last_step < ?2",
+             AND pending_session = ?3 AND pending_expiry > ?4 AND last_step < ?2
+             AND pending_secret = ?5",
             params![
                 replacement.sealed_secret,
                 replacement.step,
                 replacement.session,
-                replacement.now
+                replacement.now,
+                replacement.offered
             ],
         )?;
         if changed == 0 {
@@ -404,6 +445,28 @@ fn consume(connection: &Connection, factor: &Factor) -> Result<bool, StoreError>
     Ok(changed == 1)
 }
 
+/// Whether the challenge still exists unexpired under the current revision, with its session
+/// (re-authentication) still there.
+fn still_open(connection: &Connection, answer: &Answer<'_>) -> Result<bool, StoreError> {
+    let challenge = answer.challenge;
+    let open = connection
+        .query_row(
+            "SELECT 1 FROM auth_challenges WHERE token_hash = ?1 AND purpose = ?2 AND expiry > ?3
+             AND revision = (SELECT revision FROM admin_auth WHERE id = 1)
+             AND session_hash IS ?4
+             AND (session_hash IS NULL OR session_hash IN (SELECT token_hash FROM sessions))",
+            params![
+                challenge.digest,
+                challenge.purpose.as_str(),
+                answer.now,
+                challenge.session
+            ],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(open.is_some())
+}
+
 fn complete(connection: &Connection, answer: &Answer<'_>) -> Result<(), StoreError> {
     let challenge = answer.challenge;
     connection.execute(
@@ -439,6 +502,18 @@ fn insert_session(connection: &Connection, session: &Session) -> Result<(), Stor
     Ok(())
 }
 
+/// Whether the session exists and re-authenticated after `since`.
+fn recent(connection: &Connection, session: &RecentSession<'_>) -> Result<bool, StoreError> {
+    let found = connection
+        .query_row(
+            "SELECT 1 FROM sessions WHERE token_hash = ?1 AND recent_auth > ?2",
+            params![session.digest, session.since],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
 /// Ends every session, challenge and emailed code, voids offers, and raises the revision.
 fn invalidate(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -468,5 +543,7 @@ fn reserved_times(
 /// When a full window frees its oldest slot, or `None` while there is room.
 fn wait_for(times: &[i64], limit: usize, window: i64) -> Option<i64> {
     let first_counted = times.len().checked_sub(limit)?;
-    times.get(first_counted).map(|oldest| oldest + window)
+    times
+        .get(first_counted)
+        .map(|oldest| oldest.saturating_add(window))
 }

@@ -169,6 +169,12 @@ impl Authenticator {
         }
     }
 
+    /// The owner's address.
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
     /// The password step of sign-in: a challenge for the second factor.
     pub fn login(&self, credentials: &Credentials, now: i64) -> Result<Secret<String>, AuthError> {
         let admin = self.verified_password(credentials, now)?;
@@ -250,13 +256,13 @@ impl Authenticator {
         let session = store.session(&digest)?.ok_or(AuthError::Required)?;
         let live = session.revision == admin.revision
             && session.expires > now
-            && session.last_activity + IDLE_SECONDS > now;
+            && session.last_activity.saturating_add(IDLE_SECONDS) > now;
         if !live {
             return Err(AuthError::Required);
         }
         let recent = session
             .recent_auth
-            .is_some_and(|at| at + GRANT_SECONDS > now);
+            .is_some_and(|at| at.saturating_add(GRANT_SECONDS) > now);
         let granted = match need {
             Need::Session => Ok(()),
             Need::Recent if recent => Ok(()),
@@ -357,11 +363,11 @@ impl Authenticator {
         now: i64,
     ) -> Result<Secret<String>, AuthError> {
         let token = random_token()?;
-        let expires = now
-            + match purpose {
-                ChallengePurpose::Confirmation => GRANT_SECONDS,
-                ChallengePurpose::Login | ChallengePurpose::Reauth => CHALLENGE_SECONDS,
-            };
+        let lifetime = match purpose {
+            ChallengePurpose::Confirmation => GRANT_SECONDS,
+            ChallengePurpose::Login | ChallengePurpose::Reauth => CHALLENGE_SECONDS,
+        };
+        let expires = now.saturating_add(lifetime);
         self.lock()?.add_challenge(&Challenge {
             digest: self.keys.digest(token.expose(), CHALLENGE_PURPOSE),
             purpose,
@@ -410,7 +416,7 @@ impl Authenticator {
             revision: challenge.revision,
             created: now,
             last_activity: now,
-            expires: now + SESSION_SECONDS,
+            expires: now.saturating_add(SESSION_SECONDS),
             recent_auth: None,
         });
         let answer = Answer {

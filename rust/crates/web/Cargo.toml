@@ -17,6 +17,7 @@ axum = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 qrcodegen = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }

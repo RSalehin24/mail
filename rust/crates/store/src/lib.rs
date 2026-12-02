@@ -30,7 +30,7 @@ pub use messages::{Flags, Message, NewMessage, Uid};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
 pub use sign_in::{
-    Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, Reservation, Session,
+    Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
     TotpReplacement,
 };
 pub use store::{RepairReport, Store};

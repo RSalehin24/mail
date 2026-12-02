@@ -107,11 +107,27 @@ fn it_serves_the_dashboard_over_https() {
     let config = config(directory.path());
     let mut text = std::fs::read_to_string(&config).expect("config");
     text.push_str(&format!(
-        "[tls]\ncertificate = \"{}\"\nkey = \"{}\"\n[web]\nlisten = \"127.0.0.1:0\"\n",
+        "[tls]\ncertificate = \"{}\"\nkey = \"{}\"\n\
+         [web]\nlisten = \"127.0.0.1:0\"\nowner = \"owner@example.org\"\n",
         directory.path().join("chain.pem").display(),
         directory.path().join("key.pem").display()
     ));
     std::fs::write(&config, text).expect("config");
+    // Without the sealing keys the dashboard refuses to start; `bootstrap` makes them.
+    let refused = Command::new(PROGRAM)
+        .args(["serve", "--config"])
+        .arg(&config)
+        .output()
+        .expect("run");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("mailadmin bootstrap"));
+    let data = directory.path().join("data");
+    let bootstrap = Command::new(PROGRAM)
+        .arg("bootstrap")
+        .arg(&data)
+        .output()
+        .expect("bootstrap");
+    assert!(bootstrap.status.success(), "{bootstrap:?}");
     let server = Server::start(&config);
 
     let health = https_get(server.address("web"), &pair.chain, "/api/health");

@@ -16,7 +16,11 @@ use mailadmin_net::{
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
-use mailadmin_web::http::{Assets, Boundary, BoundaryLimits, HttpsServer, HttpsSettings, router};
+use mailadmin_web::SecretKeys;
+use mailadmin_web::http::{
+    Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
+};
+use mailadmin_web::sign_in::Authenticator;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -75,7 +79,15 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         submission: bind_optional(config.submission_listen).await?,
         web: bind_optional(config.web_listen).await?,
     };
-    let web = web_server(&config.hostname, listeners.web, tls.as_ref())?;
+    // One hasher for every listener: one password hash at a time (64 MiB each).
+    let hasher = Arc::new(PasswordHasher::new());
+    let web = match (listeners.web, &tls) {
+        (Some(listener), Some(tls)) => {
+            let shared = (Arc::clone(&store), Arc::clone(&hasher), Arc::clone(tls));
+            Some(web_server(&config, listener, shared)?)
+        }
+        _ => None,
+    };
     let changes = Changes::new();
     let worker = queue_worker(&config, &store, &changes)?;
     let delivery = LocalDelivery::new(
@@ -96,7 +108,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         tls.clone(),
     );
     // One sign-in for every listener: one throttle, and one password hash at a time.
-    let sign_in = SignIn::new(Arc::clone(&store), Arc::new(PasswordHasher::new()));
+    let sign_in = SignIn::new(Arc::clone(&store), hasher);
     let submission = match (listeners.submission, &tls) {
         (Some(listener), Some(tls)) => {
             let storage = Storage {
@@ -171,23 +183,32 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The dashboard; the web UI is embedded in a later step (7.13), until then client routes
-/// answer `503 frontend_unavailable`.
+/// The dashboard over the shared store, hasher and certificate. The web UI is embedded in a
+/// later step (7.13); until then client routes answer `503 frontend_unavailable`.
 fn web_server(
-    hostname: &str,
-    listener: Option<TcpListener>,
-    tls: Option<&Arc<TlsSource>>,
-) -> std::io::Result<Option<(HttpsServer, TcpListener)>> {
-    let (Some(listener), Some(tls)) = (listener, tls) else {
-        return Ok(None);
+    config: &Config,
+    listener: TcpListener,
+    (store, hasher, tls): (Arc<Mutex<Store>>, Arc<PasswordHasher>, Arc<TlsSource>),
+) -> Result<(HttpsServer, TcpListener), Box<dyn Error>> {
+    let owner = config
+        .web_owner
+        .as_ref()
+        .ok_or("[web] needs an owner address")?;
+    let keys = SecretKeys::load(&config.data_directory).map_err(|error| {
+        format!("[web] needs the sealing keys ({error}); run `mailadmin bootstrap` first")
+    })?;
+    let auth = Authenticator::new(store, Arc::new(keys), hasher, owner.as_str());
+    let dashboard = Dashboard {
+        assets: Assets::new([]),
+        auth,
     };
     let routes = router(
-        Boundary::new(hostname, BoundaryLimits::default()),
-        Assets::new([]),
+        Boundary::new(&config.hostname, BoundaryLimits::default()),
+        dashboard,
     );
-    let server = HttpsServer::new(HttpsSettings::default(), routes, Arc::clone(tls));
+    let server = HttpsServer::new(HttpsSettings::default(), routes, tls);
     announce("web", &listener)?;
-    Ok(Some((server, listener)))
+    Ok((server, listener))
 }
 
 fn announce(component: &str, listener: &TcpListener) -> std::io::Result<()> {

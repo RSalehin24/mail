@@ -3,6 +3,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use mailadmin_auth::PasswordHasher;
@@ -12,6 +14,7 @@ use mailadmin_web::sign_in::{
     AuthError, Authenticator, Credentials, FactorAttempt, FactorKind, Need, Setup,
 };
 use mailadmin_web::{SecretKeys, TotpSecret, issue_setup_token};
+use support::base32;
 
 const OWNER: &str = "owner@example.org";
 const PASSWORD: &str = "a long dashboard password";
@@ -26,25 +29,6 @@ struct Fixture {
 
 fn secret(text: &str) -> Secret<String> {
     Secret::new(text.to_owned())
-}
-
-/// Unpadded base32 to bytes, for the secret the setup offer shows.
-fn base32(text: &str) -> Vec<u8> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let (mut bytes, mut buffer, mut bits) = (Vec::new(), 0_u32, 0_u32);
-    for character in text.bytes() {
-        let value = ALPHABET
-            .iter()
-            .position(|&c| c == character)
-            .expect("digit");
-        buffer = (buffer << 5) | u32::try_from(value).expect("small");
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push(u8::try_from((buffer >> bits) & 0xff).expect("byte"));
-        }
-    }
-    bytes
 }
 
 fn code(secret: &TotpSecret, now: i64) -> Secret<String> {
@@ -426,4 +410,71 @@ fn the_csrf_token_belongs_to_its_session() {
     assert!(!fixture.auth.csrf_matches(&other, &token));
     assert!(!fixture.auth.csrf_matches(&session, ""));
     assert_ne!(token, *session.expose());
+}
+
+// Regression tests from the 2026-12-03 sign-in break-test.
+
+#[test]
+fn racing_answers_to_one_challenge_open_one_session() {
+    let fixture = fixture();
+    // Five rounds of four attempts stay under the total budget of 30 (setup used two).
+    for round in 0..5_i64 {
+        let now = NOW + 30 * (3 * round + 2);
+        let owner = credentials(PASSWORD, &format!("198.51.100.{round}"));
+        let challenge = fixture.auth.login(&owner, now).expect("login");
+        let barrier = std::sync::Barrier::new(3);
+        let opened = std::thread::scope(|scope| {
+            let threads: Vec<_> = [-30, 0, 30]
+                .into_iter()
+                .map(|offset| {
+                    let (auth, barrier) = (&fixture.auth, &barrier);
+                    let code = code(&fixture.secret, now + offset);
+                    let challenge = challenge.clone();
+                    scope.spawn(move || {
+                        let mut totp = attempt(&challenge, FactorKind::Totp, code);
+                        totp.peer = format!("203.0.113.{}", round * 3 + offset / 30 + 1);
+                        barrier.wait();
+                        auth.verify_login(&totp, now).is_ok()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().expect("thread"))
+                .filter(|opened| *opened)
+                .count()
+        });
+        assert_eq!(opened, 1, "round {round}");
+    }
+}
+
+#[test]
+fn extreme_times_are_refused_without_panicking() {
+    let fixture = fixture();
+    for now in [i64::MIN, i64::MAX] {
+        let _ = fixture.auth.login(&credentials(PASSWORD, "edge"), now);
+        let _ = fixture.auth.session(&secret("none"), Need::Session, now);
+    }
+    // The store is still usable: no lock was poisoned.
+    assert!(sign_in(&fixture, NOW + 30).is_ok());
+}
+
+#[test]
+fn a_closed_setup_refuses_before_hashing() {
+    let fixture = fixture();
+    let setup = Setup {
+        token: secret("0".repeat(64).as_str()),
+        peer: "192.0.2.99".into(),
+    };
+    let started = std::time::Instant::now();
+    let refused = fixture
+        .auth
+        .finish_setup(&setup, (&secret(PASSWORD), &secret("123456")), NOW);
+    assert_eq!(refused.map(drop), Err(AuthError::SetupDenied));
+    // An Argon2id hash takes tens of milliseconds; the refusal comes first.
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(20),
+        "{:?}",
+        started.elapsed()
+    );
 }

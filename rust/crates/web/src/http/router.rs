@@ -7,21 +7,24 @@ use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 
-use super::assets::{Assets, fallback};
+use super::assets::fallback;
+use super::auth_routes;
 use super::boundary::{Boundary, guard};
 use super::error::ApiError;
+use super::state::Dashboard;
 
 /// The whole dashboard: every request passes `boundary` first.
-pub fn router(boundary: Arc<Boundary>, assets: Arc<Assets>) -> Router {
+pub fn router(boundary: Arc<Boundary>, dashboard: Dashboard) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .merge(auth_routes::routes())
         .route("/api", any(api_not_found))
         // `{*rest}` needs at least one character, so the bare prefix is named too.
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(fallback)
-        .with_state(assets)
+        .with_state(dashboard)
         .layer(from_fn_with_state(boundary, guard))
 }
 

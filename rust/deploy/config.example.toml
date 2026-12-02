@@ -25,9 +25,11 @@ listen = "[::]:25"
 # [submission]
 # listen = "[::]:587"
 
-# The dashboard over HTTPS, at https://<hostname>. Needs [tls].
+# The dashboard over HTTPS, at https://<hostname>. Needs [tls]. `owner` is the address the
+# owner signs in with; first-run setup needs a token from `mailadmin bootstrap`.
 # [web]
 # listen = "[::]:443"
+# owner = "owner@example.org"
 
 # Where queued outbound mail goes. Its login and key are not here: secrets.toml holds
 # them as `username` and `key` in its own [relay] table.

@@ -1156,6 +1156,7 @@ dependencies = [
  "mailadmin-store",
  "qrcodegen",
  "rustls",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

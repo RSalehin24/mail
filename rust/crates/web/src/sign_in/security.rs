@@ -2,9 +2,9 @@
 //! TOTP secret. Each change after setup ends every session, so the UI signs in again.
 
 use mailadmin_core::Secret;
-use mailadmin_store::{Expiring, TotpReplacement};
+use mailadmin_store::{Expiring, RecentSession, TotpReplacement};
 
-use super::{AuthError, Authenticator, Need, RECOVERY_PURPOSE, TOTP_PURPOSE};
+use super::{AuthError, Authenticator, GRANT_SECONDS, Need, RECOVERY_PURPOSE, TOTP_PURPOSE};
 use crate::enrollment::{RECOVERY_BYTES, RECOVERY_CODES, random_hex};
 use crate::{Confirmation, Enrollment, SetupError, TotpOffer, TotpSecret, hash_master_password};
 
@@ -42,6 +42,13 @@ impl Authenticator {
         now: i64,
     ) -> Result<Vec<Secret<String>>, AuthError> {
         self.reserve(&setup.peer, now)?;
+        // The token first: nobody without it makes the server hash.
+        {
+            let mut store = self.lock()?;
+            Enrollment::new(&mut store, &self.keys)
+                .check(&setup.token, now)
+                .map_err(setup_error)?;
+        }
         let password_hash = self.new_password_hash(password)?;
         let request = Confirmation {
             token: setup.token.clone(),
@@ -61,12 +68,17 @@ impl Authenticator {
         password: &Secret<String>,
         now: i64,
     ) -> Result<(), AuthError> {
-        self.session(session, Need::Recent, now)?;
+        let digest = self.session(session, Need::Recent, now)?;
         let hash = self.new_password_hash(password)?;
-        // Checked again: the session may have ended while the password was hashed.
-        self.session(session, Need::Recent, now)?;
-        self.lock()?.change_admin_password(hash.expose(), now)?;
-        Ok(())
+        // Checked again in the change's transaction: the session may have ended meanwhile.
+        let changed =
+            self.lock()?
+                .change_admin_password(hash.expose(), &recent(&digest, now), now)?;
+        if changed {
+            Ok(())
+        } else {
+            Err(AuthError::RecentRequired)
+        }
     }
 
     /// Replaces the recovery codes; every session ends. Returns the new codes, shown once.
@@ -75,10 +87,16 @@ impl Authenticator {
         session: &Secret<String>,
         now: i64,
     ) -> Result<Vec<Secret<String>>, AuthError> {
-        self.session(session, Need::Recent, now)?;
+        let digest = self.session(session, Need::Recent, now)?;
         let (codes, verifiers) = self.recovery_codes()?;
-        self.lock()?.renew_recovery_codes(&verifiers, now)?;
-        Ok(codes)
+        let renewed = self
+            .lock()?
+            .renew_recovery_codes(&verifiers, &recent(&digest, now), now)?;
+        if renewed {
+            Ok(codes)
+        } else {
+            Err(AuthError::RecentRequired)
+        }
     }
 
     /// Offers a new TOTP secret to this session.
@@ -87,7 +105,7 @@ impl Authenticator {
         let secret = TotpSecret::generate().ok_or(AuthError::Internal)?;
         let offer = Expiring {
             value: Secret::new(self.keys.seal(secret.bytes(), REPLACEMENT_PURPOSE)?),
-            expires: now + REPLACEMENT_SECONDS,
+            expires: now.saturating_add(REPLACEMENT_SECONDS),
         };
         self.lock()?.offer_totp(&offer, &digest)?;
         self.offer(&secret)
@@ -103,14 +121,16 @@ impl Authenticator {
     ) -> Result<Vec<Secret<String>>, AuthError> {
         self.reserve(peer, now)?;
         let digest = self.session(session, Need::Recent, now)?;
-        let secret = self.offered_secret(&digest, now)?;
+        let (secret, offered) = self.offered_secret(&digest, now)?;
         let step = secret
             .matching_step(code.expose(), now)
             .ok_or(AuthError::Failed)?;
         let (codes, recovery_verifiers) = self.recovery_codes()?;
         let replacement = TotpReplacement {
             sealed_secret: self.keys.seal(secret.bytes(), TOTP_PURPOSE)?,
+            offered,
             step,
+            recent_since: now.saturating_sub(GRANT_SECONDS),
             session: digest,
             recovery_verifiers,
             now,
@@ -118,18 +138,20 @@ impl Authenticator {
         if self.lock()?.replace_totp(&replacement)? {
             Ok(codes)
         } else {
-            // The offer is still this session's, so the step was not newer than the last one.
+            // A newer offer, an ended session or a step not newer than the last one used.
             Err(AuthError::Failed)
         }
     }
 
-    fn offered_secret(&self, session: &str, now: i64) -> Result<TotpSecret, AuthError> {
+    /// The secret on offer to `session`, and its sealed form as stored.
+    fn offered_secret(&self, session: &str, now: i64) -> Result<(TotpSecret, String), AuthError> {
         let offered = self.lock()?.offered_totp()?;
         let (secret, _) = offered
             .filter(|(secret, owner)| secret.expires > now && owner == session)
             .ok_or(AuthError::ReplacementExpired)?;
-        let bytes = self.keys.open(secret.value.expose(), REPLACEMENT_PURPOSE)?;
-        Ok(TotpSecret::from_bytes(bytes))
+        let sealed = secret.value.expose().clone();
+        let bytes = self.keys.open(&sealed, REPLACEMENT_PURPOSE)?;
+        Ok((TotpSecret::from_bytes(bytes), sealed))
     }
 
     fn offer(&self, secret: &TotpSecret) -> Result<TotpOffer, AuthError> {
@@ -157,6 +179,14 @@ impl Authenticator {
             .map(|code| self.keys.digest(code.expose(), RECOVERY_PURPOSE))
             .collect();
         Ok((codes, verifiers))
+    }
+}
+
+/// The session a security change comes from, as the store checks it.
+fn recent(digest: &str, now: i64) -> RecentSession<'_> {
+    RecentSession {
+        digest,
+        since: now.saturating_sub(GRANT_SECONDS),
     }
 }
 

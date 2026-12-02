@@ -101,7 +101,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 |---|---|---|---|---|---|---|
 | 7.1 | ACME client with DNS-01 through Cloudflare, renewal, hot swap, staging tests | todo | 4.3 | 8 h 0 min | staging certificate issued and swapped without restart | ACME crate answered (D-190) |
 | 7.2 | HTTP server, TLS, security headers, work pools, admission (Host, Origin, JSON, 64 KiB), SPA fallback | done 2026-12-03 (`web::http`, `[web]`; break-test fixed, D-192) | 4.3 | 6 h 0 min | header tests, 01 section 7 | web crates |
-| 7.3 | Auth: password, TOTP, recovery codes, email code, sessions, rate limits, `__Host-mail_admin` cookie, CSRF token | in progress | 7.2, 3.6 | 12 h 30 min | `tests/integration` auth files pass | |
+| 7.3 | Auth: password, TOTP, recovery codes, email code, sessions, rate limits, `__Host-mail_admin` cookie, CSRF token | built 2026-12-03 (D-193; email codes with 7.5, Python auth suites in 7.14) | 7.2, 3.6 | 12 h 30 min | `tests/integration` auth files pass | |
 | 7.4 | Mailbox routes (create, refusing reserved names, password, delete with retention, restore, list), idempotency by `request_id` | todo | 7.3, 3.3 | 10 h 0 min | `test_api`, `test_mailbox_validation` pass | |
 | 7.5 | Relay settings, delivery test, quota (Brevo credits), history | todo | 7.3, 6.3 | 6 h 0 min | relay tests pass | |
 | 7.6 | Forwarding routes and Cloudflare Worker sync (full-address table) | todo | 7.3, 6.5 | 6 h 0 min | forwarding tests pass | Cloudflare token scope |

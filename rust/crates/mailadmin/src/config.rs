@@ -18,7 +18,7 @@ struct File {
     smtp: Listener,
     imap: Option<Listener>,
     submission: Option<Listener>,
-    web: Option<Listener>,
+    web: Option<Web>,
     relay: Option<Relay>,
     tls: Option<Tls>,
 }
@@ -27,6 +27,14 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Listener {
     listen: SocketAddr,
+}
+
+/// The dashboard listener and the owner who signs in to it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Web {
+    listen: SocketAddr,
+    owner: String,
 }
 
 /// Where outbound mail is handed over (Brevo). Its login and key are in the secrets file.
@@ -64,6 +72,8 @@ pub struct Config {
     /// The dashboard (HTTPS at `https://{hostname}`) is served only when this is set; it
     /// needs `tls`.
     pub web_listen: Option<SocketAddr>,
+    /// The address the owner signs in to the dashboard with.
+    pub web_owner: Option<Address>,
     /// Queued mail is sent only when this is set.
     pub relay: Option<Relay>,
     pub tls: Option<Tls>,
@@ -105,6 +115,12 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
     {
         return Err("[relay] host must be a domain name (its certificate is checked)".into());
     }
+    let web_owner = file
+        .web
+        .as_ref()
+        .map(|web| Address::parse(&web.owner))
+        .transpose()
+        .map_err(|_| "[web] owner must be an email address")?;
     if !file.data_directory.is_absolute() {
         return Err("data_directory must be an absolute path".into());
     }
@@ -117,6 +133,7 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         imap_listen: file.imap.map(|imap| imap.listen),
         submission_listen: file.submission.map(|submission| submission.listen),
         web_listen: file.web.map(|web| web.listen),
+        web_owner,
         relay: file.relay,
         tls: file.tls,
     })
@@ -149,7 +166,7 @@ mod tests {
         assert!(parse(&format!("{GOOD}{imap}")).is_err());
         let submission = "[submission]\nlisten = \"[::]:587\"\n";
         assert!(parse(&format!("{GOOD}{submission}")).is_err());
-        let web = "[web]\nlisten = \"[::]:443\"\n";
+        let web = "[web]\nlisten = \"[::]:443\"\nowner = \"owner@example.org\"\n";
         assert!(parse(&format!("{GOOD}{web}")).is_err());
         let relay = "[relay]\nhost = \"relay host\"\nport = 587\n";
         assert!(parse(&format!("{GOOD}{relay}")).is_err());

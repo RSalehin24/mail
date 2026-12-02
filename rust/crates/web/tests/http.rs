@@ -2,68 +2,23 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
 #[path = "../../net/tests/tls_support/mod.rs"]
 mod tls_support;
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use mailadmin_net::TlsSource;
 use mailadmin_web::http::{
-    Assets, Boundary, BoundaryLimits, ClientAddress, HttpsServer, HttpsSettings, router,
+    Assets, Boundary, BoundaryLimits, ClientAddress, Dashboard, HttpsServer, HttpsSettings, router,
     serve_connection,
 };
+use support::{HOST, ORIGIN, Reply, exchange_with, get, json_post, parse, post};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
-
-const HOST: &str = "mail.example.org";
-const ORIGIN: &str = "https://mail.example.org";
-
-struct Reply {
-    status: u16,
-    head: String,
-    body: String,
-}
-
-impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.head.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    }
-
-    fn json(&self) -> serde_json::Value {
-        serde_json::from_str(&self.body).expect("json body")
-    }
-
-    /// A refusal: JSON with the code, and the same id as `X-Request-Id`.
-    fn assert_error(&self, status: u16, code: &str) {
-        assert_eq!(self.status, status, "{}", self.head);
-        assert_eq!(self.header("content-type"), Some("application/json"));
-        let body = self.json();
-        assert_eq!(
-            body.get("error").and_then(serde_json::Value::as_str),
-            Some(code)
-        );
-        assert_eq!(
-            body.get("request_id").and_then(serde_json::Value::as_str),
-            self.header("x-request-id")
-        );
-    }
-}
-
-fn parse(raw: &[u8]) -> Reply {
-    let text = String::from_utf8_lossy(raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").expect("head");
-    let status = head.get(9..12).expect("status").parse().expect("number");
-    Reply {
-        status,
-        head: head.to_owned(),
-        body: body.to_owned(),
-    }
-}
 
 fn assets() -> Arc<Assets> {
     Assets::new([
@@ -72,47 +27,32 @@ fn assets() -> Arc<Assets> {
     ])
 }
 
-fn app(limits: BoundaryLimits) -> axum::Router {
-    router(Boundary::new(HOST, limits), assets())
+/// One store for the whole test binary: a store locks its directory, and these tests need no
+/// sign-in state of their own.
+fn shared() -> &'static Dashboard {
+    static SHARED: OnceLock<Dashboard> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-http");
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("directory");
+        support::dashboard(&directory, assets())
+    })
 }
 
-/// Sends `request` over one in-memory connection and reads the reply until it closes.
-async fn exchange_with(app: axum::Router, request: &[u8]) -> Reply {
-    let (mut client, server) = tokio::io::duplex(256 * 1024);
-    let (_stop, stopping) = watch::channel(false);
-    let address = ClientAddress("192.0.2.7".parse().expect("ip"));
-    let header_read = Duration::from_secs(5);
-    tokio::spawn(serve_connection(
-        server,
-        (app, address),
-        header_read,
-        stopping,
-    ));
-    client.write_all(request).await.expect("write");
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read");
-    parse(&raw)
+fn app_with(limits: BoundaryLimits, assets: Arc<Assets>) -> axum::Router {
+    let dashboard = Dashboard {
+        assets,
+        auth: shared().auth.clone(),
+    };
+    router(Boundary::new(HOST, limits), dashboard)
+}
+
+fn app(limits: BoundaryLimits) -> axum::Router {
+    app_with(limits, assets())
 }
 
 async fn exchange(request: &str) -> Reply {
     exchange_with(app(BoundaryLimits::default()), request.as_bytes()).await
-}
-
-fn get(path: &str) -> String {
-    format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")
-}
-
-fn post(path: &str, extra: &str, body: &str) -> String {
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n{extra}\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-fn json_post(path: &str, body: &str) -> String {
-    let extra = format!("Origin: {ORIGIN}\r\nContent-Type: application/json\r\n");
-    post(path, &extra, body)
 }
 
 #[tokio::test]
@@ -274,10 +214,7 @@ async fn client_routes_get_the_ui_and_unknown_files_do_not() {
 
 #[tokio::test]
 async fn a_binary_without_the_ui_says_so() {
-    let bare = router(
-        Boundary::new(HOST, BoundaryLimits::default()),
-        Assets::new([]),
-    );
+    let bare = app_with(BoundaryLimits::default(), Assets::new([]));
     let reply = exchange_with(bare, get("/settings").as_bytes()).await;
     reply.assert_error(503, "frontend_unavailable");
 }

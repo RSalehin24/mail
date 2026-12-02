@@ -86,7 +86,7 @@ pub fn issue_setup_token(
     let token = random_hex(TOKEN_BYTES)?;
     store.set_bootstrap(&Expiring {
         value: Secret::new(keys.digest(&token, TOKEN_PURPOSE)),
-        expires: now + TOKEN_SECONDS,
+        expires: now.saturating_add(TOKEN_SECONDS),
     })?;
     Ok(Secret::new(token))
 }
@@ -113,9 +113,14 @@ impl<'a> Enrollment<'a> {
         let secret = TotpSecret::generate().ok_or(SetupError::Random)?;
         self.store.set_enrollment(&Expiring {
             value: Secret::new(self.keys.seal(secret.bytes(), ENROLLMENT_PURPOSE)?),
-            expires: now + SECRET_SECONDS,
+            expires: now.saturating_add(SECRET_SECONDS),
         })?;
         Ok(secret)
+    }
+
+    /// Whether `token` currently opens setup; checked before the slow password hash.
+    pub fn check(&self, token: &Secret<String>, now: i64) -> Result<(), SetupError> {
+        self.admitted(token, now).map(drop)
     }
 
     /// Completes setup and returns the recovery codes, which are never shown again.

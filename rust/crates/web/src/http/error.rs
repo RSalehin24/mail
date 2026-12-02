@@ -63,6 +63,16 @@ impl ApiError {
     /// Every request slot is taken; the UI retries a GET once after a second.
     pub const WORK_OVERLOADED: Self =
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "work_overloaded").retry_after(1);
+    /// The body does not fit the route's closed schema.
+    pub const INVALID_REQUEST: Self =
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request");
+    /// No valid session; the UI ends its session view.
+    pub const AUTHENTICATION_REQUIRED: Self =
+        Self::new(StatusCode::UNAUTHORIZED, "authentication_required");
+    /// A state change without the session's CSRF token (D-155).
+    pub const INVALID_CSRF_TOKEN: Self = Self::new(StatusCode::FORBIDDEN, "invalid_csrf_token");
+    /// The connection's client address is unknown.
+    pub const PEER_UNAVAILABLE: Self = Self::new(StatusCode::BAD_REQUEST, "peer_unavailable");
     /// Something failed that the client cannot fix.
     pub const INTERNAL_ERROR: Self = Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 }
