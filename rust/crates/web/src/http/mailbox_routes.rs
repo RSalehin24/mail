@@ -2,8 +2,9 @@
 //! mail client settings. Deletion and restore arrive with the archive (7.10).
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use mailadmin_core::Secret;
@@ -12,16 +13,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::error::ApiError;
-use super::state::{Body, Dashboard, authorized, now, within};
+use super::state::{Body, Dashboard, EmailPath, authorized, now, require_session, within};
 use crate::mailboxes::{
-    Creation, MailboxError, check_details, check_request_id, mailbox_address, new_mailbox_address,
+    Creation, MailboxError, check_details, check_mailbox_password, check_request_id,
+    mailbox_address, new_mailbox_address,
 };
 use crate::sign_in::Need;
 
 const PASSWORD_WARNING: &str = "Existing IMAP sessions may remain active.";
 
 /// The mailbox routes, below `/api`.
-pub(crate) fn routes() -> Router<Dashboard> {
+pub(crate) fn routes(dashboard: &Dashboard) -> Router<Dashboard> {
     Router::new()
         .route("/api/accounts", get(list))
         .route("/api/accounts/create", post(create))
@@ -29,6 +31,7 @@ pub(crate) fn routes() -> Router<Dashboard> {
         .route("/api/accounts/{email}/password", post(reset_password))
         .route("/api/accounts/{email}/metadata", patch(set_details))
         .route("/api/accounts/{email}/config", get(client_settings))
+        .route_layer(from_fn_with_state(dashboard.clone(), require_session))
 }
 
 type Reply = Result<Response, ApiError>;
@@ -98,7 +101,7 @@ async fn list(State(dashboard): State<Dashboard>, headers: HeaderMap) -> Reply {
 async fn details(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
-    Path(email): Path<String>,
+    EmailPath(email): EmailPath,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Session, false)).await?;
     let address = mailbox_address(&email).map_err(refusal)?;
@@ -171,7 +174,7 @@ struct PasswordRequest {
 async fn reset_password(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
-    Path(email): Path<String>,
+    EmailPath(email): EmailPath,
     body: Body<PasswordRequest>,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Confirmed, true)).await?;
@@ -180,6 +183,7 @@ async fn reset_password(
     within(&request.password, 72)?;
     let address = mailbox_address(&email).map_err(refusal)?;
     check_request_id(&request.request_id).map_err(refusal)?;
+    check_mailbox_password(&request.password).map_err(refusal)?;
     let (request_id, password) = (request.request_id, Secret::new(request.password));
     let mailboxes = dashboard.mailboxes.clone();
     let id = request_id.clone();
@@ -197,7 +201,7 @@ struct DetailsRequest {
 async fn set_details(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
-    Path(email): Path<String>,
+    EmailPath(email): EmailPath,
     body: Body<DetailsRequest>,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Confirmed, true)).await?;
@@ -220,7 +224,7 @@ async fn set_details(
 async fn client_settings(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
-    Path(email): Path<String>,
+    EmailPath(email): EmailPath,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Session, false)).await?;
     let address = mailbox_address(&email).map_err(refusal)?;

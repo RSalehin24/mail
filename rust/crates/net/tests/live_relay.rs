@@ -76,7 +76,7 @@ async fn one_message_goes_out_through_the_relay() {
     };
     let worker = QueueWorker::new(Sending {
         store: Arc::clone(&store),
-        relay,
+        relay: Arc::new(relay),
         hostname: HOSTNAME.to_owned(),
         changes: Changes::new(),
     });

@@ -10,9 +10,8 @@ use std::time::Duration;
 use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
     Changes, ConnectionLimits, DeliverySettings, ImapBackend, ImapServer, ImapSettings,
-    LocalDelivery, QueueWorker, RateLimits, RelaySettings, RelayTimeouts, Sending, SignIn,
-    SmtpServer, SmtpSettings, Storage, Submission, SubmissionSettings, Timeouts, TlsSource,
-    trusted_roots,
+    LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer, SmtpSettings, Storage,
+    Submission, SubmissionSettings, Timeouts, TlsSource, trusted_roots,
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
@@ -21,13 +20,13 @@ use mailadmin_web::http::{
     Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
 };
 use mailadmin_web::mailboxes::Mailboxes;
+use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::sign_in::Authenticator;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::config::{self, Config, Tls};
-use crate::secrets;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -82,15 +81,25 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     };
     // One hasher for every listener: one password hash at a time (64 MiB each).
     let hasher = Arc::new(PasswordHasher::new());
+    // Made by `mailadmin bootstrap`; the dashboard needs them, the queue uses them if there.
+    let keys = SecretKeys::load(&config.data_directory).map(Arc::new);
     let web = match (listeners.web, &tls) {
         (Some(listener), Some(tls)) => {
-            let shared = (Arc::clone(&store), Arc::clone(&hasher), Arc::clone(tls));
+            let keys = keys.as_ref().map_err(|error| {
+                format!("[web] needs the sealing keys ({error}); run `mailadmin bootstrap` first")
+            })?;
+            let shared = Shared {
+                store: Arc::clone(&store),
+                hasher: Arc::clone(&hasher),
+                keys: Arc::clone(keys),
+                tls: Arc::clone(tls),
+            };
             Some(web_server(&config, listener, shared)?)
         }
         _ => None,
     };
     let changes = Changes::new();
-    let worker = queue_worker(&config, &store, &changes)?;
+    let worker = queue_worker(&config, (&store, keys.as_ref().ok()), &changes)?;
     let delivery = LocalDelivery::new(
         Storage {
             store: Arc::clone(&store),
@@ -184,23 +193,34 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// What the dashboard shares with the mail listeners.
+struct Shared {
+    store: Arc<Mutex<Store>>,
+    hasher: Arc<PasswordHasher>,
+    keys: Arc<SecretKeys>,
+    tls: Arc<TlsSource>,
+}
+
 /// The dashboard over the shared store, hasher and certificate. The web UI is embedded in a
 /// later step (7.13); until then client routes answer `503 frontend_unavailable`.
 fn web_server(
     config: &Config,
     listener: TcpListener,
-    (store, hasher, tls): (Arc<Mutex<Store>>, Arc<PasswordHasher>, Arc<TlsSource>),
+    shared: Shared,
 ) -> Result<(HttpsServer, TcpListener), Box<dyn Error>> {
     let owner = config
         .web_owner
         .as_ref()
         .ok_or("[web] needs an owner address")?;
-    let keys = SecretKeys::load(&config.data_directory).map_err(|error| {
-        format!("[web] needs the sealing keys ({error}); run `mailadmin bootstrap` first")
-    })?;
+    let Shared {
+        store,
+        hasher,
+        keys,
+        tls,
+    } = shared;
     let auth = Authenticator::new(
         Arc::clone(&store),
-        Arc::new(keys),
+        keys,
         Arc::clone(&hasher),
         owner.as_str(),
     );
@@ -271,33 +291,29 @@ fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
     Ok(Arc::new(TlsSource::from_pem(&chain, &key)?))
 }
 
-/// The worker that sends the queue through `[relay]`, signed in with the secrets file's
-/// login; `None` when no relay is configured (mail then waits in the queue).
+/// The worker that sends the queue through the relay saved in the dashboard (D-195);
+/// `None` without the sealing keys, which `mailadmin bootstrap` creates (mail then waits in
+/// the queue).
 fn queue_worker(
     config: &Config,
-    store: &Arc<Mutex<Store>>,
+    (store, keys): (&Arc<Mutex<Store>>, Option<&Arc<SecretKeys>>),
     changes: &Changes,
 ) -> Result<Option<QueueWorker>, Box<dyn Error>> {
-    let Some(relay) = &config.relay else {
+    let Some(keys) = keys else {
+        tracing::warn!(
+            component = "queue",
+            "no sealing keys: outbound mail waits until `mailadmin bootstrap` has run"
+        );
         return Ok(None);
     };
-    let path = secrets::path().ok_or("[relay] needs the secrets file (systemd credential)")?;
-    let login = secrets::load(&path)?
-        .relay
-        .ok_or("[relay] needs a [relay] login in the secrets file")?;
-    let settings = RelaySettings {
-        host: relay.host.clone(),
-        port: relay.port,
-        hello: config.hostname.clone(),
-        username: login.username,
-        password: login.key,
-        tls: trusted_roots()?,
-        timeouts: RelayTimeouts::default(),
-    };
-    tracing::info!(component = "queue", "sending through the relay");
+    let relay = SavedRelaySource::new(
+        Arc::clone(store),
+        Arc::clone(keys),
+        (&config.hostname, trusted_roots()?),
+    );
     Ok(Some(QueueWorker::new(Sending {
         store: Arc::clone(store),
-        relay: settings,
+        relay: Arc::new(relay),
         hostname: config.hostname.clone(),
         changes: changes.clone(),
     })))

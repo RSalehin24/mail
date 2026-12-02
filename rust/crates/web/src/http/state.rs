@@ -3,8 +3,10 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{FromRef, FromRequest, Json, Request};
+use axum::extract::{FromRef, FromRequest, FromRequestParts, Json, Path, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mailadmin_core::Secret;
 use serde::de::DeserializeOwned;
@@ -54,6 +56,38 @@ where
             .await
             .map(|Json(value)| Self(value))
             .map_err(|_| ApiError::INVALID_REQUEST)
+    }
+}
+
+/// A mailbox address from the path, percent-decoded; a path that cannot be decoded is a JSON
+/// `400 invalid_address`, never axum's plain-text refusal.
+#[derive(Debug)]
+pub(crate) struct EmailPath(pub(crate) String);
+
+impl<S> FromRequestParts<S> for EmailPath
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Path::<String>::from_request_parts(parts, state)
+            .await
+            .map(|Path(email)| Self(email))
+            .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid_address"))
+    }
+}
+
+/// Route layer of every protected route: no session, no further look at the request, as the
+/// old dashboard's dependency ran before its body checks.
+pub(crate) async fn require_session(
+    State(dashboard): State<Dashboard>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match authorized(&dashboard, request.headers(), (Need::Session, false)).await {
+        Ok(_) => next.run(request).await,
+        Err(error) => error.into_response(),
     }
 }
 

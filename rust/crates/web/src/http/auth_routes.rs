@@ -3,6 +3,7 @@
 use axum::Router;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use mailadmin_core::Secret;
@@ -12,7 +13,8 @@ use serde_json::{Value, json};
 use super::error::ApiError;
 use super::server::ClientAddress;
 use super::state::{
-    Body, Dashboard, authorized, blocking, clearing_cookie, now, peer, with_cookie, within,
+    Body, Dashboard, authorized, blocking, clearing_cookie, now, peer, require_session,
+    with_cookie, within,
 };
 use crate::TotpOffer;
 use crate::sign_in::{Credentials, FactorAttempt, FactorKind, GRANT_SECONDS, Need, Setup};
@@ -21,13 +23,15 @@ use crate::sign_in::{Credentials, FactorAttempt, FactorKind, GRANT_SECONDS, Need
 const CODE_SENDER: &str = "mail@rsalehin24.me";
 
 /// The sign-in and security routes, below `/api`.
-pub(crate) fn routes() -> Router<Dashboard> {
-    Router::new()
+pub(crate) fn routes(dashboard: &Dashboard) -> Router<Dashboard> {
+    let public = Router::new()
         .route("/api/status", get(status))
         .route("/api/setup", post(setup))
         .route("/api/login", post(login))
         .route("/api/2fa/verify", post(verify_login))
-        .route("/api/2fa/send-otp", post(send_code))
+        // Its re-authentication purpose checks the session itself.
+        .route("/api/2fa/send-otp", post(send_code));
+    let protected = Router::new()
         .route("/api/session", get(session))
         .route("/api/logout", post(logout))
         .route("/api/security/confirm", post(confirm))
@@ -40,6 +44,8 @@ pub(crate) fn routes() -> Router<Dashboard> {
             "/api/security/email-authentication",
             get(email_status).put(save_email),
         )
+        .route_layer(from_fn_with_state(dashboard.clone(), require_session));
+    public.merge(protected)
 }
 
 type Client = Option<Extension<ClientAddress>>;

@@ -19,7 +19,6 @@ struct File {
     imap: Option<Listener>,
     submission: Option<Listener>,
     web: Option<Web>,
-    relay: Option<Relay>,
     tls: Option<Tls>,
 }
 
@@ -35,16 +34,6 @@ struct Listener {
 struct Web {
     listen: SocketAddr,
     owner: String,
-}
-
-/// Where outbound mail is handed over (Brevo). Its login and key are in the secrets file.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Relay {
-    /// Host name; its certificate must carry it.
-    pub host: String,
-    /// Usually 587.
-    pub port: u16,
 }
 
 /// PEM files of the certificate `STARTTLS` presents (ACME replaces this in R5).
@@ -74,8 +63,6 @@ pub struct Config {
     pub web_listen: Option<SocketAddr>,
     /// The address the owner signs in to the dashboard with.
     pub web_owner: Option<Address>,
-    /// Queued mail is sent only when this is set.
-    pub relay: Option<Relay>,
     pub tls: Option<Tls>,
 }
 
@@ -108,13 +95,6 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
                 .into(),
         );
     }
-    if file
-        .relay
-        .as_ref()
-        .is_some_and(|relay| !is_domain(&relay.host))
-    {
-        return Err("[relay] host must be a domain name (its certificate is checked)".into());
-    }
     let web_owner = file
         .web
         .as_ref()
@@ -134,7 +114,6 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         submission_listen: file.submission.map(|submission| submission.listen),
         web_listen: file.web.map(|web| web.listen),
         web_owner,
-        relay: file.relay,
         tls: file.tls,
     })
 }
@@ -168,7 +147,8 @@ mod tests {
         assert!(parse(&format!("{GOOD}{submission}")).is_err());
         let web = "[web]\nlisten = \"[::]:443\"\nowner = \"owner@example.org\"\n";
         assert!(parse(&format!("{GOOD}{web}")).is_err());
-        let relay = "[relay]\nhost = \"relay host\"\nport = 587\n";
+        // The relay is saved in the dashboard now (D-195), not in this file.
+        let relay = "[relay]\nhost = \"smtp-relay.brevo.com\"\nport = 587\n";
         assert!(parse(&format!("{GOOD}{relay}")).is_err());
     }
 
@@ -193,7 +173,6 @@ mod tests {
             config.submission_listen.map(|address| address.port()),
             Some(587)
         );
-        assert_eq!(config.relay.map(|relay| relay.port), Some(587));
         assert_eq!(config.web_listen.map(|address| address.port()), Some(443));
     }
 

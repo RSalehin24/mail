@@ -17,6 +17,7 @@ mod messages;
 mod outbound;
 mod quarantine;
 mod recipients;
+mod relay;
 mod reserve;
 mod schema;
 mod sign_in;
@@ -31,6 +32,7 @@ pub use mailboxes::{Mailbox, NewMailbox, Operation, Outcome};
 pub use messages::{Flags, Message, NewMessage, Uid};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
+pub use relay::{RelayChange, RelayTest, SavedRelay, TestPage};
 pub use sign_in::{
     Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
     TotpReplacement,
@@ -45,6 +47,8 @@ mod mailbox_tests;
 mod outbound_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod sign_in_tests;
 #[cfg(test)]

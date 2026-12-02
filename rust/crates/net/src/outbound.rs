@@ -20,13 +20,27 @@ const ROUND_EVERY: Duration = Duration::from_secs(30);
 /// How long a bounce that could not be stored waits before it is tried again.
 const BOUNCE_RETRY: i64 = 60 * 60;
 
+/// Where the relay is and how to sign in, as it is saved at the moment of asking: the owner
+/// can change it in the dashboard while the worker runs (D-195).
+pub trait RelaySource: std::fmt::Debug + Send + Sync {
+    /// The current settings, or `None` while no relay is saved (mail then waits in the queue).
+    fn current(&self) -> Option<RelaySettings>;
+}
+
+/// Fixed settings, for tests and tools.
+impl RelaySource for RelaySettings {
+    fn current(&self) -> Option<RelaySettings> {
+        Some(self.clone())
+    }
+}
+
 /// What the worker needs.
 #[derive(Debug)]
 pub struct Sending {
     /// The open store.
     pub store: Arc<Mutex<Store>>,
     /// Where the relay is.
-    pub relay: RelaySettings,
+    pub relay: Arc<dyn RelaySource>,
     /// This server's name, for bounces.
     pub hostname: String,
     /// Raised when a bounce is put into a mailbox.
@@ -95,6 +109,11 @@ impl QueueWorker {
     /// Sends what is due at `now` and records the outcome. Returns how many recipients it
     /// handled.
     pub async fn round(&self, now: i64) -> Result<usize, StoreError> {
+        let source = Arc::clone(&self.0.relay);
+        let Ok(Some(relay)) = spawn_blocking(move || source.current()).await else {
+            // Nothing is tried, so no attempt is counted against the queued mail.
+            return Ok(0);
+        };
         let due = self
             .blocking(move |store| store.due_outbound(now, BATCH))
             .await?;
@@ -114,7 +133,7 @@ impl QueueWorker {
         let mut settled = if to_send.is_empty() {
             Settled::default()
         } else {
-            self.send(by_file(to_send, |row| &row.file)).await?
+            self.send(&relay, by_file(to_send, |row| &row.file)).await?
         };
         settled.pending = pending
             .into_iter()
@@ -137,9 +156,13 @@ impl QueueWorker {
 
     /// Hands each message to the relay. A failed connection leaves everything not yet sent
     /// to be tried again.
-    async fn send(&self, messages: Vec<Vec<Outbound>>) -> Result<Settled, StoreError> {
+    async fn send(
+        &self,
+        relay: &RelaySettings,
+        messages: Vec<Vec<Outbound>>,
+    ) -> Result<Settled, StoreError> {
         let mut settled = Settled::default();
-        let mut connection = match RelayConnection::open(&self.0.relay).await {
+        let mut connection = match RelayConnection::open(relay).await {
             Ok(connection) => connection,
             Err(error) => {
                 tracing::warn!(component = "queue", %error, "relay unavailable");

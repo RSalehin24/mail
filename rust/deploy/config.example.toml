@@ -31,8 +31,5 @@ listen = "[::]:25"
 # listen = "[::]:443"
 # owner = "owner@example.org"
 
-# Where queued outbound mail goes. Its login and key are not here: secrets.toml holds
-# them as `username` and `key` in its own [relay] table.
-# [relay]
-# host = "smtp-relay.brevo.com"
-# port = 587
+# The relay that sends outbound mail (Brevo) is saved in the dashboard, under Settings >
+# Outgoing mail provider; its login is sealed in the database (D-195).

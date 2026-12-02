@@ -17,8 +17,8 @@ use super::{auth_routes, mailbox_routes};
 pub fn router(boundary: Arc<Boundary>, dashboard: Dashboard) -> Router {
     Router::new()
         .route("/api/health", get(health))
-        .merge(auth_routes::routes())
-        .merge(mailbox_routes::routes())
+        .merge(auth_routes::routes(&dashboard))
+        .merge(mailbox_routes::routes(&dashboard))
         .route("/api", any(api_not_found))
         // `{*rest}` needs at least one character, so the bare prefix is named too.
         .route("/api/", any(api_not_found))

@@ -8,7 +8,7 @@ mod relay_support;
 use std::sync::{Arc, Mutex};
 
 use mailadmin_core::Address;
-use mailadmin_net::{Changes, QueueWorker, RelaySettings, Sending};
+use mailadmin_net::{Changes, QueueWorker, RelaySettings, RelaySource, Sending};
 use mailadmin_queue::LIFETIME;
 use mailadmin_store::{NewOutbound, Store};
 use relay_support::{Script, relay};
@@ -61,7 +61,7 @@ impl Queue {
     fn worker(&self, relay: RelaySettings) -> QueueWorker {
         QueueWorker::new(Sending {
             store: Arc::clone(&self.store),
-            relay,
+            relay: Arc::new(relay),
             hostname: "mail.rsalehin24.me".to_owned(),
             changes: Changes::new(),
         })
@@ -245,4 +245,28 @@ async fn a_bounce_that_cannot_be_stored_waits_and_is_never_sent_again() {
     let inbox = queue.inbox();
     assert_eq!(inbox.len(), 1);
     assert!(inbox[0].contains("gone@example.com"), "{}", inbox[0]);
+}
+
+/// No relay saved yet (D-195): the dashboard has not been given a login.
+#[derive(Debug)]
+struct Unsaved;
+
+impl RelaySource for Unsaved {
+    fn current(&self) -> Option<RelaySettings> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn with_no_relay_saved_nothing_is_tried_or_counted() {
+    let queue = Queue::new();
+    queue.enqueue(Some("mail@rsalehin24.me"), &["a@example.com"], NOW);
+    let worker = QueueWorker::new(Sending {
+        store: Arc::clone(&queue.store),
+        relay: Arc::new(Unsaved),
+        hostname: "mail.rsalehin24.me".to_owned(),
+        changes: Changes::new(),
+    });
+    assert_eq!(worker.round(NOW).await.expect("round"), 0);
+    assert_eq!(queue.waiting(NOW), [("a@example.com".to_owned(), 0)]);
 }

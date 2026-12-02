@@ -262,3 +262,53 @@ async fn every_mailbox_route_needs_a_session() {
         .await;
     anonymous.assert_error(401, "authentication_required");
 }
+
+// Regression tests from the 2026-12-03 mailbox break-test.
+
+#[tokio::test]
+async fn an_undecodable_path_is_a_json_refusal() {
+    let (client, session, _) = signed_in().await;
+    let reply = client
+        .get_in(&session, "/api/accounts/%FF%40rsalehin24.me")
+        .await;
+    reply.assert_error(400, "invalid_address");
+}
+
+#[tokio::test]
+async fn without_a_session_nothing_else_of_the_request_is_looked_at() {
+    let (client, _, _) = signed_in().await;
+    let bogus = client
+        .post("/api/accounts/create", json!({ "bogus": 1 }))
+        .await;
+    bogus.assert_error(401, "authentication_required");
+    let path = client.post("/api/accounts/%FF/password", json!({})).await;
+    path.assert_error(401, "authentication_required");
+    let typed = client
+        .send(
+            "PATCH",
+            "/api/accounts/a@rsalehin24.me/metadata",
+            "",
+            &json!({ "display_name": 1 }),
+        )
+        .await;
+    typed.assert_error(401, "authentication_required");
+    let security = client
+        .post("/api/security/password", json!({ "unknown": true }))
+        .await;
+    security.assert_error(401, "authentication_required");
+}
+
+#[tokio::test]
+async fn a_weak_reset_password_is_refused_before_the_mailbox_is_looked_up() {
+    let (client, session, codes) = signed_in().await;
+    reauth(&client, &session, codes.get(1).expect("code")).await;
+    let weak = json!({ "request_id": ID_1, "password": "x" });
+    let reply = client
+        .post_in(
+            &session,
+            "/api/accounts/nobody@rsalehin24.me/password",
+            weak,
+        )
+        .await;
+    reply.assert_error(400, "invalid_mailbox_password");
+}

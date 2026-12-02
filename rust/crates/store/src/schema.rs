@@ -11,6 +11,7 @@ const MIGRATIONS: &[&str] = &[
     FORWARDING_SCHEMA,
     SIGN_IN_SCHEMA,
     OPERATIONS_SCHEMA,
+    RELAY_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -174,6 +175,36 @@ CREATE TABLE operations (
 );
 ";
 
+/// Relay settings edited in the dashboard (7.5, D-195), with the login and API key sealed by
+/// the caller; delivery tests by sender; and the owner's choice of emailed sign-in codes.
+const RELAY_SCHEMA: &str = "
+CREATE TABLE relay_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    api_key TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    readiness_test TEXT
+);
+CREATE TABLE relay_tests (
+    id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    connection_ok INTEGER NOT NULL DEFAULT 0 CHECK (connection_ok IN (0, 1)),
+    accepted INTEGER NOT NULL DEFAULT 0 CHECK (accepted IN (0, 1)),
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+    created INTEGER NOT NULL
+);
+CREATE INDEX relay_tests_by_sender ON relay_tests (sender, created);
+CREATE TABLE security_preferences (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL CHECK (value IN (0, 1))
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -219,7 +250,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 6);
+        assert_eq!(read("PRAGMA user_version"), 7);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
