@@ -8,16 +8,18 @@ use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use mailadmin_core::Secret;
-use mailadmin_store::Mailbox;
+use mailadmin_store::{Mailbox, RelayTest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::error::ApiError;
+use super::relay_routes::test_json;
 use super::state::{Body, Dashboard, EmailPath, authorized, now, require_session, within};
 use crate::mailboxes::{
     Creation, MailboxError, check_details, check_mailbox_password, check_request_id,
     mailbox_address, new_mailbox_address,
 };
+use crate::relay_desk::RelayDesk;
 use crate::sign_in::Need;
 
 const PASSWORD_WARNING: &str = "Existing IMAP sessions may remain active.";
@@ -48,7 +50,7 @@ where
     }
 }
 
-fn refusal(error: MailboxError) -> ApiError {
+pub(crate) fn refusal(error: MailboxError) -> ApiError {
     let (status, code) = match error {
         MailboxError::InvalidAddress => (StatusCode::BAD_REQUEST, "invalid_address"),
         MailboxError::ReservedAddress => (StatusCode::BAD_REQUEST, "reserved_address"),
@@ -63,9 +65,8 @@ fn refusal(error: MailboxError) -> ApiError {
     ApiError::new(status, code)
 }
 
-/// A mailbox in the shape the UI reads. Sender tests and outbound readiness arrive with the
-/// relay settings (7.5); until then every mailbox is `unverified`.
-fn mailbox_json(mailbox: &Mailbox) -> Value {
+/// A mailbox in the shape the UI reads, with whether mail from it is proved to arrive.
+fn mailbox_json(mailbox: &Mailbox, (readiness, tests): &(&str, Vec<RelayTest>)) -> Value {
     let status = if mailbox.has_password && mailbox.status == "active" {
         "ready"
     } else {
@@ -80,9 +81,15 @@ fn mailbox_json(mailbox: &Mailbox) -> Value {
         "updated": mailbox.updated,
         "credentials_present": mailbox.has_password,
         "storage_present": true,
-        "outbound_readiness": "unverified",
-        "sender_tests": [],
+        "outbound_readiness": readiness,
+        "sender_tests": tests.iter().map(test_json).collect::<Vec<_>>(),
     })
+}
+
+/// Outbound readiness of a mailbox; a relay that cannot be read shows as `unverified`.
+fn readiness_of(desk: &RelayDesk, address: &str) -> (&'static str, Vec<RelayTest>) {
+    desk.readiness(address)
+        .unwrap_or_else(|_| ("unverified", Vec::new()))
 }
 
 fn outcome_json(request_id: &str, warning: &str) -> Response {
@@ -92,9 +99,15 @@ fn outcome_json(request_id: &str, warning: &str) -> Response {
 
 async fn list(State(dashboard): State<Dashboard>, headers: HeaderMap) -> Reply {
     authorized(&dashboard, &headers, (Need::Session, false)).await?;
-    let mailboxes = dashboard.mailboxes.clone();
-    let listed = blocking(move || mailboxes.list()).await?;
-    let body: Vec<Value> = listed.iter().map(mailbox_json).collect();
+    let (mailboxes, desk) = (dashboard.mailboxes.clone(), dashboard.relay.clone());
+    let body = blocking(move || {
+        let listed = mailboxes.list()?;
+        Ok(listed
+            .iter()
+            .map(|mailbox| mailbox_json(mailbox, &readiness_of(&desk, &mailbox.address)))
+            .collect::<Vec<Value>>())
+    })
+    .await?;
     Ok(axum::Json(body).into_response())
 }
 
@@ -105,13 +118,27 @@ async fn details(
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Session, false)).await?;
     let address = mailbox_address(&email).map_err(refusal)?;
-    let mailboxes = dashboard.mailboxes.clone();
-    let mailbox = blocking(move || mailboxes.get(&address)).await?;
-    let mut body = mailbox_json(&mailbox);
-    if let Some(fields) = body.as_object_mut() {
-        fields.insert("current_relay_revision".into(), json!(0));
-        fields.insert("sender_history".into(), json!([]));
-    }
+    let (mailboxes, desk) = (dashboard.mailboxes.clone(), dashboard.relay.clone());
+    let body = blocking(move || {
+        let mailbox = mailboxes.get(&address)?;
+        let mut body = mailbox_json(&mailbox, &readiness_of(&desk, &mailbox.address));
+        let revision = desk
+            .view()
+            .ok()
+            .and_then(|view| view.saved)
+            .map_or(0, |saved| saved.revision);
+        let history = desk
+            .history(&address, (1, 20))
+            .map(|page| page.items)
+            .unwrap_or_default();
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("current_relay_revision".into(), json!(revision));
+            let history: Vec<Value> = history.iter().map(test_json).collect();
+            fields.insert("sender_history".into(), json!(history));
+        }
+        Ok(body)
+    })
+    .await?;
     Ok(axum::Json(body).into_response())
 }
 

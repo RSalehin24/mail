@@ -16,6 +16,8 @@ aws-lc-rs = { workspace = true }
 axum = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+mail-builder = { workspace = true }
 qrcodegen = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }

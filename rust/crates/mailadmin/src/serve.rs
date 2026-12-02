@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
-    Changes, ConnectionLimits, DeliverySettings, ImapBackend, ImapServer, ImapSettings,
-    LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer, SmtpSettings, Storage,
-    Submission, SubmissionSettings, Timeouts, TlsSource, trusted_roots,
+    Changes, ConnectionLimits, DeliverySettings, HttpsClient, HttpsLimits, ImapBackend, ImapServer,
+    ImapSettings, LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer,
+    SmtpSettings, Storage, Submission, SubmissionSettings, Timeouts, TlsSource, trusted_roots,
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
@@ -21,6 +21,7 @@ use mailadmin_web::http::{
 };
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::relay::SavedRelaySource;
+use mailadmin_web::relay_desk::{DeskParts, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -220,14 +221,30 @@ fn web_server(
     } = shared;
     let auth = Authenticator::new(
         Arc::clone(&store),
-        keys,
+        Arc::clone(&keys),
         Arc::clone(&hasher),
         owner.as_str(),
     );
+    let roots = trusted_roots()?;
+    let source = SavedRelaySource::new(
+        Arc::clone(&store),
+        Arc::clone(&keys),
+        (&config.hostname, Arc::clone(&roots)),
+    );
+    let relay = RelayDesk::new(DeskParts {
+        source,
+        store: Arc::clone(&store),
+        keys,
+        https: HttpsClient::new(&roots, HttpsLimits::default()),
+        owner: owner.as_str().to_owned(),
+        code_sender: config.postmaster.as_str().to_owned(),
+        hostname: config.hostname.clone(),
+    });
     let dashboard = Dashboard {
         assets: Assets::new([]),
         auth,
         mailboxes: Mailboxes::new(store, hasher),
+        relay,
         hostname: config.hostname.clone(),
     };
     let routes = router(

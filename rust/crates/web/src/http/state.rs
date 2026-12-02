@@ -15,6 +15,7 @@ use super::assets::Assets;
 use super::error::ApiError;
 use super::server::ClientAddress;
 use crate::mailboxes::Mailboxes;
+use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
 
 /// The session cookie (01-FRONTEND section 2.1): host-only, HTTPS-only, never readable by JS.
@@ -30,6 +31,8 @@ pub struct Dashboard {
     pub auth: Authenticator,
     /// Mailbox work.
     pub mailboxes: Mailboxes,
+    /// Relay settings, tests and quota.
+    pub relay: RelayDesk,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
 }

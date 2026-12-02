@@ -1174,8 +1174,10 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
+ "http-body-util",
  "hyper",
  "hyper-util",
+ "mail-builder",
  "mailadmin-auth",
  "mailadmin-core",
  "mailadmin-net",

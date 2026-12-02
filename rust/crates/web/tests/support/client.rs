@@ -4,23 +4,42 @@ use mailadmin_web::TotpSecret;
 use mailadmin_web::http::{Assets, Boundary, BoundaryLimits, router};
 use serde_json::{Value, json};
 
-use super::{HOST, ORIGIN, OWNER, Reply, awaiting_setup, base32, exchange_with, get};
+use std::sync::{Arc, Mutex};
+
+use mailadmin_store::Store;
+use mailadmin_web::SecretKeys;
+use rustls::ClientConfig;
+
+use super::{HOST, ORIGIN, OWNER, Reply, awaiting_setup_with, base32, exchange_with, get};
 
 pub const PASSWORD: &str = "a long dashboard password";
 
 pub struct Client {
     _directory: tempfile::TempDir,
     pub app: axum::Router,
+    pub store: Arc<Mutex<Store>>,
+    pub keys: Arc<SecretKeys>,
 }
 
 impl Client {
     pub fn new() -> (Self, String) {
+        let roots = mailadmin_net::trusted_roots().expect("roots");
+        Self::trusting(roots)
+    }
+
+    /// A dashboard whose relay client trusts `roots` (a test relay's certificate).
+    pub fn trusting(roots: Arc<ClientConfig>) -> (Self, String) {
         let directory = tempfile::tempdir().expect("directory");
-        let (dashboard, token) = awaiting_setup(directory.path(), Assets::new([]));
-        let app = router(Boundary::new(HOST, BoundaryLimits::default()), dashboard);
+        let (parts, token) = awaiting_setup_with(directory.path(), (Assets::new([]), roots));
+        let app = router(
+            Boundary::new(HOST, BoundaryLimits::default()),
+            parts.dashboard,
+        );
         let client = Self {
             _directory: directory,
             app,
+            store: parts.store,
+            keys: parts.keys,
         };
         (client, token.expose().clone())
     }

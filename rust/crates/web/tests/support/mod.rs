@@ -10,25 +10,49 @@ use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
+use mailadmin_net::{HttpsClient, HttpsLimits};
 use mailadmin_store::Store;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
+use mailadmin_web::relay::SavedRelaySource;
+use mailadmin_web::relay_desk::{DeskParts, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
 use mailadmin_web::{SecretKeys, issue_setup_token};
+use rustls::ClientConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 pub const OWNER: &str = "owner@example.org";
 
+/// A dashboard with the store and keys behind it, for tests that reach past the routes.
+pub struct Parts {
+    pub dashboard: Dashboard,
+    pub store: Arc<Mutex<Store>>,
+    pub keys: Arc<SecretKeys>,
+}
+
 /// A dashboard over a new store in `directory`, with its sealing keys.
 pub fn dashboard(directory: &Path, assets: Arc<Assets>) -> Dashboard {
     let store = Store::open(directory).expect("store");
     let keys = SecretKeys::load_or_create(directory).expect("keys");
-    over(store, keys, assets)
+    over(store, keys, (assets, real_roots())).dashboard
+}
+
+fn real_roots() -> Arc<ClientConfig> {
+    mailadmin_net::trusted_roots().expect("roots")
 }
 
 /// A dashboard waiting for first-run setup, and its setup token.
 pub fn awaiting_setup(directory: &Path, assets: Arc<Assets>) -> (Dashboard, Secret<String>) {
+    let (parts, token) = awaiting_setup_with(directory, (assets, real_roots()));
+    (parts.dashboard, token)
+}
+
+/// The same, with the roots the relay client trusts.
+pub fn awaiting_setup_with(
+    directory: &Path,
+    (assets, roots): (Arc<Assets>, Arc<ClientConfig>),
+) -> (Parts, Secret<String>) {
     let mut store = Store::open(directory).expect("store");
     let now = i64::try_from(
         std::time::SystemTime::now()
@@ -39,7 +63,7 @@ pub fn awaiting_setup(directory: &Path, assets: Arc<Assets>) -> (Dashboard, Secr
     .expect("time");
     let token = issue_setup_token(&mut store, directory, now).expect("token");
     let keys = SecretKeys::load(directory).expect("keys");
-    (over(store, keys, assets), token)
+    (over(store, keys, (assets, roots)), token)
 }
 
 /// Unpadded base32 to bytes, for the secret a setup offer shows.
@@ -64,21 +88,46 @@ pub fn base32(text: &str) -> Vec<u8> {
 /// The primary domain the tests create mailboxes in, as `serve` adds it at start.
 pub const DOMAIN: &str = "rsalehin24.me";
 
-fn over(mut store: Store, keys: SecretKeys, assets: Arc<Assets>) -> Dashboard {
+fn over(
+    mut store: Store,
+    keys: SecretKeys,
+    (assets, roots): (Arc<Assets>, Arc<ClientConfig>),
+) -> Parts {
     store.ensure_primary_domain(DOMAIN, 1).expect("domain");
     let store = Arc::new(Mutex::new(store));
+    let keys = Arc::new(keys);
     let hasher = Arc::new(PasswordHasher::new());
     let auth = Authenticator::new(
         Arc::clone(&store),
-        Arc::new(keys),
+        Arc::clone(&keys),
         Arc::clone(&hasher),
         OWNER,
     );
-    Dashboard {
+    let source = SavedRelaySource::new(
+        Arc::clone(&store),
+        Arc::clone(&keys),
+        (HOST, Arc::clone(&roots)),
+    );
+    let relay = RelayDesk::new(DeskParts {
+        source,
+        store: Arc::clone(&store),
+        keys: Arc::clone(&keys),
+        https: HttpsClient::new(&roots, HttpsLimits::default()),
+        owner: OWNER.to_owned(),
+        code_sender: format!("mail@{DOMAIN}"),
+        hostname: HOST.to_owned(),
+    });
+    let dashboard = Dashboard {
         assets,
         auth,
-        mailboxes: Mailboxes::new(store, hasher),
+        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
+        relay,
         hostname: HOST.to_owned(),
+    };
+    Parts {
+        dashboard,
+        store,
+        keys,
     }
 }
 

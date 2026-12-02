@@ -4,8 +4,10 @@ mod enrollment;
 pub mod http;
 mod keys;
 pub mod mailboxes;
+pub mod notices;
 mod offer;
 pub mod relay;
+pub mod relay_desk;
 pub mod sign_in;
 mod totp;
 

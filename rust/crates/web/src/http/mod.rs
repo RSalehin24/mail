@@ -5,6 +5,7 @@ mod auth_routes;
 mod boundary;
 mod error;
 mod mailbox_routes;
+mod relay_routes;
 mod router;
 mod server;
 mod state;
