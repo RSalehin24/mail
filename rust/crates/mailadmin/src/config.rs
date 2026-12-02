@@ -18,6 +18,7 @@ struct File {
     smtp: Listener,
     imap: Option<Listener>,
     submission: Option<Listener>,
+    web: Option<Listener>,
     relay: Option<Relay>,
     tls: Option<Tls>,
 }
@@ -60,6 +61,9 @@ pub struct Config {
     pub imap_listen: Option<SocketAddr>,
     /// Submission is served only when this is set; it needs `tls`.
     pub submission_listen: Option<SocketAddr>,
+    /// The dashboard (HTTPS at `https://{hostname}`) is served only when this is set; it
+    /// needs `tls`.
+    pub web_listen: Option<SocketAddr>,
     /// Queued mail is sent only when this is set.
     pub relay: Option<Relay>,
     pub tls: Option<Tls>,
@@ -87,9 +91,11 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
             "postmaster must be a mailbox of the primary domain, not a reserved name".into(),
         );
     }
-    if (file.imap.is_some() || file.submission.is_some()) && file.tls.is_none() {
+    let needs_tls = file.imap.is_some() || file.submission.is_some() || file.web.is_some();
+    if needs_tls && file.tls.is_none() {
         return Err(
-            "[imap] and [submission] need [tls]: passwords are never taken in clear text".into(),
+            "[imap], [submission] and [web] need [tls]: passwords are never taken in clear text"
+                .into(),
         );
     }
     if file
@@ -110,6 +116,7 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         smtp_listen: file.smtp.listen,
         imap_listen: file.imap.map(|imap| imap.listen),
         submission_listen: file.submission.map(|submission| submission.listen),
+        web_listen: file.web.map(|web| web.listen),
         relay: file.relay,
         tls: file.tls,
     })
@@ -142,6 +149,8 @@ mod tests {
         assert!(parse(&format!("{GOOD}{imap}")).is_err());
         let submission = "[submission]\nlisten = \"[::]:587\"\n";
         assert!(parse(&format!("{GOOD}{submission}")).is_err());
+        let web = "[web]\nlisten = \"[::]:443\"\n";
+        assert!(parse(&format!("{GOOD}{web}")).is_err());
         let relay = "[relay]\nhost = \"relay host\"\nport = 587\n";
         assert!(parse(&format!("{GOOD}{relay}")).is_err());
     }
@@ -168,6 +177,7 @@ mod tests {
             Some(587)
         );
         assert_eq!(config.relay.map(|relay| relay.port), Some(587));
+        assert_eq!(config.web_listen.map(|address| address.port()), Some(443));
     }
 
     #[test]

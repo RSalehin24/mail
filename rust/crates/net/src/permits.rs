@@ -28,14 +28,17 @@ struct Counts {
     clients: HashMap<IpAddr, usize>,
 }
 
+/// Connection slots of one listener.
 #[derive(Debug)]
-pub(crate) struct Permits {
+pub struct Permits {
     limits: ConnectionLimits,
     counts: Mutex<Counts>,
 }
 
 impl Permits {
-    pub(crate) fn new(limits: ConnectionLimits) -> Arc<Self> {
+    /// Slots for `limits`.
+    #[must_use]
+    pub fn new(limits: ConnectionLimits) -> Arc<Self> {
         Arc::new(Self {
             limits,
             counts: Mutex::default(),
@@ -43,7 +46,8 @@ impl Permits {
     }
 
     /// A slot for a connection from `peer`, held until the permit is dropped.
-    pub(crate) fn acquire(self: &Arc<Self>, peer: IpAddr) -> Option<Permit> {
+    #[must_use]
+    pub fn acquire(self: &Arc<Self>, peer: IpAddr) -> Option<Permit> {
         let client = client_of(peer);
         let mut counts = self.counts();
         let held = counts.clients.get(&client).copied().unwrap_or(0);
@@ -75,8 +79,9 @@ impl Permits {
     }
 }
 
+/// One held slot; dropping it frees the slot.
 #[derive(Debug)]
-pub(crate) struct Permit {
+pub struct Permit {
     permits: Arc<Permits>,
     client: IpAddr,
 }

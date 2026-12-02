@@ -1,5 +1,5 @@
 //! `mailadmin serve`: the running server. It receives mail on port 25, serves it over IMAP,
-//! takes mail to send on 587 and hands it to the relay; the dashboard joins in a later stage.
+//! takes mail to send on 587 and hands it to the relay, and serves the dashboard on 443.
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -16,6 +16,7 @@ use mailadmin_net::{
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
+use mailadmin_web::http::{Assets, Boundary, BoundaryLimits, HttpsServer, HttpsSettings, router};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -49,6 +50,7 @@ struct Listeners {
     smtp: TcpListener,
     imap: Option<TcpListener>,
     submission: Option<TcpListener>,
+    web: Option<TcpListener>,
 }
 
 async fn bind_optional(address: Option<SocketAddr>) -> Result<Option<TcpListener>, Box<dyn Error>> {
@@ -71,7 +73,9 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         smtp: bind(config.smtp_listen).await?,
         imap: bind_optional(config.imap_listen).await?,
         submission: bind_optional(config.submission_listen).await?,
+        web: bind_optional(config.web_listen).await?,
     };
+    let web = web_server(&config.hostname, listeners.web, tls.as_ref())?;
     let changes = Changes::new();
     let worker = queue_worker(&config, &store, &changes)?;
     let delivery = LocalDelivery::new(
@@ -122,6 +126,11 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         shutdown.await;
         stop.send_replace(true);
     });
+    let web = async {
+        if let Some((server, listener)) = web {
+            server.serve(listener, requested(stopped.clone())).await;
+        }
+    };
     let imap = match (listeners.imap, tls) {
         (Some(listener), Some(tls)) => {
             let backend = ImapBackend {
@@ -155,10 +164,30 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         smtp.serve(listeners.smtp, requested(stopped.clone())),
         imap,
         submission,
-        queue
+        queue,
+        web
     );
     tracing::info!("stopped");
     Ok(())
+}
+
+/// The dashboard; the web UI is embedded in a later step (7.13), until then client routes
+/// answer `503 frontend_unavailable`.
+fn web_server(
+    hostname: &str,
+    listener: Option<TcpListener>,
+    tls: Option<&Arc<TlsSource>>,
+) -> std::io::Result<Option<(HttpsServer, TcpListener)>> {
+    let (Some(listener), Some(tls)) = (listener, tls) else {
+        return Ok(None);
+    };
+    let routes = router(
+        Boundary::new(hostname, BoundaryLimits::default()),
+        Assets::new([]),
+    );
+    let server = HttpsServer::new(HttpsSettings::default(), routes, Arc::clone(tls));
+    announce("web", &listener)?;
+    Ok(Some((server, listener)))
 }
 
 fn announce(component: &str, listener: &TcpListener) -> std::io::Result<()> {

@@ -1,8 +1,8 @@
 # Rewrite state
 
-Last updated: 2026-12-02.
+Last updated: 2026-12-03.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-189).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-190).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -21,12 +21,14 @@ Last updated: 2026-12-02.
 - **R3 repeat done (2026-12-02):** own IMAP parser, encoder and framing (D-167, D-168); `imaptest`, 10 min fuzz of the three IMAP targets and a break-test clean after fixes (D-169).
 - **R4 done (2026-12-02):** outbound queue in the store (migration 3, `queue/`), `queue` crate (retry schedule, RFC 3464 bounces), relay client and queue worker in `net`, submission on 587 (`[submission]`), forwarding rules (migration 4, D-175, D-177), `serve` wiring (`[relay]` plus the relay login in `secrets.toml`). Queue `kill -9` test 1,000 cycles clean (7 min 33 s) and a full-disk test on a user-namespace tmpfs. Three break-tests (outbound, submission, forwarding; D-172, D-176, D-178); findings fixed with regression tests (D-172, D-176). The old Maddy submission scenarios are covered by the session, submission, relay and worker tests.
 
+- **R5 started (2026-12-03):** crates approved (D-190: axum, hyper, hyper-util, http-body-util, serde_json, instant-acme, rcgen, hyper-rustls; no cargo-vet). 7.2 built: `web::http` (request guard with the old codes, JSON errors with `request_id`, security headers, SPA fallback with ETag/304, HTTPS listener with per-client limits, header and body timeouts, graceful stop) and `[web] listen` in `serve`. The UI is not embedded yet (7.13): client routes answer `503 frontend_unavailable`.
+
 ## Approved to run without asking again (D-153)
 Stages R1, R2 (without the live real-sender test) and R3 (without real-client tests) with their listed crates and tools; local commits.
 
 ## Next action
 1. R4 complete (2026-12-02): 6.6 sent through Brevo, SPF, DKIM and DMARC pass at Gmail (D-188).
-2. R5 is approved (D-180): start with the plan in `PLAN-TREE.md` section 7; new crates are asked per D-148.
+2. R5 is approved (D-180, crates D-190): 7.2 built (verify the HTTP break-test report and fix findings); next 7.3 auth, then 7.4 onward. 7.1 staging needs a live Cloudflare DNS-01 run: ask before it.
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
 ## How to check

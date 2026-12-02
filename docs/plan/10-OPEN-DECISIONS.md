@@ -53,7 +53,7 @@ Each item is worded to go straight into AskUserQuestion: one decision, 2 to 4 op
 |---|---|---|---|
 
 ## G. From the crate research (05-DEPENDENCIES section 28; ask before R0)
-Answered: Q1, Q3 (D-148); Q4, Q5 (D-153); Q2 skipped and Q6 reset and Q9 rotate and remove (D-142). Open: Q7 (axum or hyper alone), Q10 (budgets), Q11 (vendoring).
+Answered: Q1, Q3 (D-148); Q4, Q5 (D-153); Q2 skipped and Q6 reset and Q9 rotate and remove (D-142). Q7 axum and Q8 without cargo-vet (D-190). Open: Q10 (budgets), Q11 (vendoring).
 
 ## F. Facts not yet verified (to check during the work, not decisions)
 - Brevo free tier: number of authenticated sending domains allowed.

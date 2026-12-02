@@ -3,11 +3,14 @@
 
 #![allow(clippy::expect_used)]
 
+#[path = "../../net/tests/certificates/mod.rs"]
+mod certificates;
 mod support;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use support::{PROGRAM, Server, config};
@@ -65,4 +68,57 @@ fn a_missing_or_wrong_configuration_is_reported() {
         .expect("run");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read"));
+}
+
+/// Sends one request to the dashboard over TLS, trusting only `chain`, and returns the reply.
+fn https_get(address: std::net::SocketAddr, chain: &[u8], path: &str) -> String {
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(chain) {
+        roots.add(certificate.expect("certificate")).expect("root");
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("mail.rsalehin24.me").expect("name");
+    let connection = rustls::ClientConnection::new(Arc::new(config), name).expect("client");
+    let socket = TcpStream::connect(address).expect("connect");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let mut stream = rustls::StreamOwned::new(connection, socket);
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: mail.rsalehin24.me\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).expect("request");
+    let mut reply = Vec::new();
+    // The server may close without close_notify; what arrived is the reply.
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+#[test]
+fn it_serves_the_dashboard_over_https() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let pair = certificates::certificate(directory.path(), "mail.rsalehin24.me");
+    assert!(!pair.key.is_empty());
+    let config = config(directory.path());
+    let mut text = std::fs::read_to_string(&config).expect("config");
+    text.push_str(&format!(
+        "[tls]\ncertificate = \"{}\"\nkey = \"{}\"\n[web]\nlisten = \"127.0.0.1:0\"\n",
+        directory.path().join("chain.pem").display(),
+        directory.path().join("key.pem").display()
+    ));
+    std::fs::write(&config, text).expect("config");
+    let server = Server::start(&config);
+
+    let health = https_get(server.address("web"), &pair.chain, "/api/health");
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    assert!(health.ends_with(r#"{"status":"ok"}"#), "{health}");
+    // The UI is not embedded yet (7.13): client routes say so in JSON.
+    let settings = https_get(server.address("web"), &pair.chain, "/settings");
+    assert!(settings.starts_with("HTTP/1.1 503"), "{settings}");
+    assert!(settings.contains("frontend_unavailable"), "{settings}");
 }

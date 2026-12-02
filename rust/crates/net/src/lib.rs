@@ -27,7 +27,7 @@ pub use imap_server::{ImapBackend, ImapServer, ImapSettings};
 pub use judge::Judge;
 pub use local_delivery::{DeliverySettings, LocalDelivery, Receiving, Storage};
 pub use outbound::{QueueWorker, Sending};
-pub use permits::ConnectionLimits;
+pub use permits::{ConnectionLimits, Permit, Permits};
 pub use relay::{
     Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,
 };

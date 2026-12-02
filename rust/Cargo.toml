@@ -19,7 +19,7 @@ rust-version = "1.100"
 publish = false
 license = "UNLICENSED"
 
-# Dependencies are pinned exactly: every crate and version is approved in docs/archive/DECISIONS.md (D-148).
+# Dependencies are pinned exactly: every crate and version is approved in docs/archive/DECISIONS.md (D-148, D-190).
 [workspace.dependencies]
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "macros", "signal"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -40,6 +40,11 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 mail-auth = { version = "=0.16.1", default-features = false, features = ["aws-lc-rs"] }
 time = { version = "=0.3.55", default-features = false, features = ["std", "formatting"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+# R5 HTTP stack (D-190).
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
+hyper = { version = "=1.13.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "service"] }
+serde_json = { version = "=1.0.154" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

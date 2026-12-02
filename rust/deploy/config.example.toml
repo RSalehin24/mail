@@ -25,6 +25,10 @@ listen = "[::]:25"
 # [submission]
 # listen = "[::]:587"
 
+# The dashboard over HTTPS, at https://<hostname>. Needs [tls].
+# [web]
+# listen = "[::]:443"
+
 # Where queued outbound mail goes. Its login and key are not here: secrets.toml holds
 # them as `username` and `key` in its own [relay] table.
 # [relay]

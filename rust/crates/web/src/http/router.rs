@@ -1,0 +1,37 @@
+//! Routing order (01-FRONTEND section 7.2): API routes, then the UI's files and client routes.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::middleware::from_fn_with_state;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+
+use super::assets::{Assets, fallback};
+use super::boundary::{Boundary, guard};
+use super::error::ApiError;
+
+/// The whole dashboard: every request passes `boundary` first.
+pub fn router(boundary: Arc<Boundary>, assets: Arc<Assets>) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+        .method_not_allowed_fallback(method_not_allowed)
+        .fallback(fallback)
+        .with_state(assets)
+        .layer(from_fn_with_state(boundary, guard))
+}
+
+async fn health() -> Response {
+    axum::Json(serde_json::json!({ "status": "ok" })).into_response()
+}
+
+/// Unknown API paths answer in JSON, never with the UI's HTML.
+async fn api_not_found() -> ApiError {
+    ApiError::API_NOT_FOUND
+}
+
+async fn method_not_allowed() -> ApiError {
+    ApiError::METHOD_NOT_ALLOWED
+}

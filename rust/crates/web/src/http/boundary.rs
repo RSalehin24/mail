@@ -1,0 +1,202 @@
+//! The request guard every request passes before routing (01-FRONTEND sections 2.1 and 7):
+//! admission, `Host`, `Origin` and JSON for state changes, the body limit, and the headers
+//! every response carries.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+
+use super::error::{ApiError, RequestId, error_body};
+
+/// The largest request body taken, as the old dashboard (`shared/validation.py`).
+pub const BODY_LIMIT: usize = 65_536;
+
+/// The policy of today's dashboard (01-FRONTEND section 7.4); `data:` images carry the TOTP QR.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; \
+    style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; \
+    frame-ancestors 'none'; form-action 'self'";
+/// One year; no `includeSubDomains`, because mail hosts of other domains are not ours to pin.
+const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
+
+/// What the guard checks against.
+#[derive(Debug)]
+pub struct Boundary {
+    host: String,
+    origin: String,
+    admission: Arc<Semaphore>,
+    body_timeout: Duration,
+}
+
+/// Limits of the guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundaryLimits {
+    /// Requests handled at once; more are refused with `503 work_overloaded`.
+    pub concurrent_requests: usize,
+    /// How long a request body may take to arrive.
+    pub body_timeout: Duration,
+}
+
+impl Default for BoundaryLimits {
+    fn default() -> Self {
+        Self {
+            concurrent_requests: 32,
+            body_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Boundary {
+    /// A guard for the dashboard at `https://{host}`.
+    #[must_use]
+    pub fn new(host: &str, limits: BoundaryLimits) -> Arc<Self> {
+        Arc::new(Self {
+            host: host.to_owned(),
+            origin: format!("https://{host}"),
+            admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
+            body_timeout: limits.body_timeout,
+        })
+    }
+
+    /// Checks a request and reads its body whole, so handlers never wait on the client.
+    async fn admit(&self, request: Request, id: &RequestId) -> Result<Request, ApiError> {
+        self.check_host(&request)?;
+        if changes_state(request.method()) {
+            self.check_origin(request.headers())?;
+            check_json(request.headers())?;
+        }
+        let (mut parts, body) = request.into_parts();
+        let bytes = timeout(self.body_timeout, to_bytes(body, BODY_LIMIT))
+            .await
+            .map_err(|_| ApiError::REQUEST_TIMEOUT)?
+            .map_err(|_| ApiError::BODY_LIMIT_EXCEEDED)?;
+        parts.extensions.insert(id.clone());
+        Ok(Request::from_parts(parts, Body::from(bytes)))
+    }
+
+    fn check_host(&self, request: &Request) -> Result<(), ApiError> {
+        let host = request.headers().get(header::HOST);
+        let authority = request
+            .uri()
+            .authority()
+            .map(|authority| authority.as_str());
+        let named = host.is_some_and(|host| host.as_bytes() == self.host.as_bytes());
+        if named && authority.is_none_or(|authority| authority == self.host) {
+            Ok(())
+        } else {
+            Err(ApiError::INVALID_HOST)
+        }
+    }
+
+    fn check_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        let origin = headers.get(header::ORIGIN);
+        if origin.is_some_and(|origin| origin.as_bytes() == self.origin.as_bytes()) {
+            Ok(())
+        } else {
+            Err(ApiError::INVALID_ORIGIN)
+        }
+    }
+}
+
+fn changes_state(method: &Method) -> bool {
+    [Method::POST, Method::PUT, Method::PATCH, Method::DELETE].contains(method)
+}
+
+fn check_json(headers: &HeaderMap) -> Result<(), ApiError> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if media_type.eq_ignore_ascii_case("application/json") {
+        Ok(())
+    } else {
+        Err(ApiError::JSON_REQUIRED)
+    }
+}
+
+/// The middleware: admits the request, runs it, and finishes the response.
+pub async fn guard(
+    State(boundary): State<Arc<Boundary>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(id) = RequestId::generate() else {
+        return ApiError::INTERNAL_ERROR.into_response();
+    };
+    let api = is_api(request.uri().path());
+    // Held until the response is built; streaming bodies are small and in memory.
+    let Ok(_slot) = Arc::clone(&boundary.admission).try_acquire_owned() else {
+        return finish(ApiError::WORK_OVERLOADED.into_response(), &id, api);
+    };
+    let response = match boundary.admit(request, &id).await {
+        Ok(request) => next.run(request).await,
+        Err(error) => error.into_response(),
+    };
+    finish(response, &id, api)
+}
+
+fn is_api(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+/// Adds the headers every response carries and writes the body of a refusal.
+fn finish(mut response: Response, id: &RequestId, api: bool) -> Response {
+    if let Some(error) = response.extensions().get::<ApiError>().copied() {
+        let headers = std::mem::take(response.headers_mut());
+        response = (response.status(), error_body(error, id)).into_response();
+        response.headers_mut().extend(headers);
+        let json = HeaderValue::from_static("application/json");
+        response.headers_mut().insert(header::CONTENT_TYPE, json);
+    }
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(id.as_str()) {
+        headers.insert("x-request-id", value);
+    }
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::STRICT_TRANSPORT_SECURITY, STRICT_TRANSPORT_SECURITY),
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    if api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_is_recognised_with_parameters_and_any_case() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(check_json(&headers), Err(ApiError::JSON_REQUIRED));
+        for (value, accepted) in [
+            ("application/json", true),
+            ("Application/JSON; charset=utf-8", true),
+            ("text/plain", false),
+            ("application/jsonx", false),
+            ("multipart/form-data; boundary=x", false),
+        ] {
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
+            assert_eq!(check_json(&headers).is_ok(), accepted, "{value}");
+        }
+    }
+
+    #[test]
+    fn only_the_api_prefix_counts_as_api() {
+        assert!(is_api("/api") && is_api("/api/health") && is_api("/api/"));
+        assert!(!is_api("/apis") && !is_api("/") && !is_api("/mailboxes/api"));
+    }
+}
