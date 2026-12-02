@@ -24,6 +24,7 @@ license = "UNLICENSED"
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "macros", "signal"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+webpki-roots = "=1.0.12"
 aws-lc-rs = { version = "=1.19.0" }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }

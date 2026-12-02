@@ -17,6 +17,8 @@ allow = [
   "CC0-1.0",
   "Unicode-3.0",
   "Zlib",
+  # webpki-roots (the Mozilla root list), approved D-164.
+  "CDLA-Permissive-2.0",
 ]
 
 [licenses.private]

@@ -10,6 +10,7 @@ mod imap_server;
 mod judge;
 mod local_delivery;
 mod permits;
+mod relay;
 mod smtp_server;
 mod spool;
 mod tls;
@@ -23,5 +24,8 @@ pub use imap_server::{ImapBackend, ImapServer, ImapSettings};
 pub use judge::Judge;
 pub use local_delivery::{DeliverySettings, LocalDelivery, Receiving, Storage};
 pub use permits::ConnectionLimits;
+pub use relay::{
+    Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,
+};
 pub use smtp_server::{SmtpServer, SmtpSettings};
 pub use tls::{TlsError, TlsSource};

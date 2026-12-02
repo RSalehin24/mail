@@ -27,6 +27,31 @@ pub fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     (unused == 0).then_some(bytes)
 }
 
+/// `bytes` in canonical base64, as `decode_base64` reads it back.
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = Vec::new();
+    for group in bytes.chunks(3) {
+        let mut padded = [0_u8; 4];
+        padded
+            .iter_mut()
+            .skip(1)
+            .zip(group)
+            .for_each(|(to, from)| *to = *from);
+        let bits = u32::from_be_bytes(padded);
+        for position in 0..4 {
+            let digit = (bits >> (18 - 6 * position)) & 0x3f;
+            text.push(if position > group.len() {
+                b'='
+            } else {
+                ALPHABET.get(digit as usize).copied().unwrap_or(b'?')
+            });
+        }
+    }
+    text
+}
+
 fn value(digit: u8) -> Option<u8> {
     match digit {
         b'A'..=b'Z' => Some(digit - b'A'),
@@ -42,30 +67,6 @@ fn value(digit: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
-    /// The encoding the property test checks the decoder against.
-    fn encode(bytes: &[u8]) -> Vec<u8> {
-        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut text = Vec::new();
-        for group in bytes.chunks(3) {
-            let mut padded = [0_u8; 4];
-            padded
-                .iter_mut()
-                .skip(1)
-                .zip(group)
-                .for_each(|(to, from)| *to = *from);
-            let bits = u32::from_be_bytes(padded);
-            for position in 0..4 {
-                let digit = (bits >> (18 - 6 * position)) & 0x3f;
-                text.push(if position > group.len() {
-                    b'='
-                } else {
-                    ALPHABET.get(digit as usize).copied().unwrap_or(b'?')
-                });
-            }
-        }
-        text
-    }
 
     #[test]
     fn the_rfc_4648_examples() {
@@ -110,13 +111,13 @@ mod tests {
     proptest! {
         #[test]
         fn what_is_encoded_is_read_back(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
-            prop_assert_eq!(decode_base64(&encode(&bytes)), Some(bytes));
+            prop_assert_eq!(decode_base64(&encode_base64(&bytes)), Some(bytes));
         }
 
         #[test]
         fn whatever_is_read_has_one_spelling(text in "[A-Za-z0-9+/=]{0,40}") {
             if let Some(bytes) = decode_base64(text.as_bytes()) {
-                prop_assert_eq!(encode(&bytes), text.into_bytes());
+                prop_assert_eq!(encode_base64(&bytes), text.into_bytes());
             }
         }
     }

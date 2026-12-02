@@ -89,7 +89,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 |---|---|---|---|---|---|---|
 | 6.1 | Submission listener (587): STARTTLS, AUTH PLAIN and LOGIN, From and Sender must match | todo | 4.3, 3.4 | 5 h 0 min | ports `tests/maddy/test_submission.py` scenarios | |
 | 6.2 | Outbound queue (files plus rows), retry schedule, expiry | in progress (records, repair and schedule built 2026-12-02; the worker comes with 6.3) | 3.2 | 6 h 0 min | crash tests, schedule table tests | |
-| 6.3 | Relay client to Brevo (STARTTLS, AUTH, verified TLS, timeouts 15 s, 30 s, 2 min) | todo | 6.2 | 5 h 0 min | fake-relay tests, TLS failure tests | |
+| 6.3 | Relay client to Brevo (STARTTLS, AUTH, verified TLS, timeouts 15 s, 30 s, 2 min) | in progress (client and fake-relay tests built 2026-12-02; queue worker next) | 6.2 | 5 h 0 min | fake-relay tests, TLS failure tests | |
 | 6.4 | Bounces (DSN) to local senders, drop for non-local | todo | 6.2 | 3 h 0 min | backscatter tests | |
 | 6.5 | Native forwarding (outside address) with loop limit | todo | 6.2, 4.4 | 4 h 0 min | forwarding scenarios | |
 | 6.6 | Real send and receive through Brevo to a test address | todo | 6.3 | 2 h 0 min | headers show SPF, DKIM, DMARC pass | owner approval; Brevo key from the restore point (D-141) |
