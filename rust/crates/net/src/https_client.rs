@@ -75,6 +75,19 @@ impl HttpsClient {
         Self { client, limits }
     }
 
+    /// A client that also speaks plain HTTP, only for the link-local metadata server, which
+    /// answers on nothing else.
+    #[must_use]
+    pub fn metadata(tls: &ClientConfig, limits: HttpsLimits) -> Self {
+        let connector = HttpsConnectorBuilder::new()
+            .with_tls_config(tls.clone())
+            .https_or_http()
+            .enable_http1()
+            .build();
+        let client = Client::builder(TokioExecutor::new()).build(connector);
+        Self { client, limits }
+    }
+
     /// Sends `request` and reads the whole reply within the limits.
     pub async fn send(
         &self,

@@ -1130,6 +1130,7 @@ dependencies = [
  "mailadmin-smtp",
  "mailadmin-store",
  "rustls",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

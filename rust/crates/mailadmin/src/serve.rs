@@ -32,6 +32,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::config::{self, Config, Tls};
+use crate::dns_update::Updater;
+use crate::secrets;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -76,6 +78,11 @@ async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {
 }
 
 async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
+    // Only what needs a secret reads the secrets file, so a server without it starts as before.
+    let address_update = match &config.dns_update {
+        Some(_) => Updater::from(&config, &secrets::load(&secrets::service_path())?)?,
+        None => None,
+    };
     let store = Arc::new(Mutex::new(open_store(&config)?));
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
     let listeners = Listeners {
@@ -191,7 +198,16 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             worker.run(requested(stopped.clone())).await;
         }
     };
+    let address_update = async {
+        if let Some(updater) = address_update {
+            tokio::select! {
+                () = updater.at_start() => {}
+                () = requested(stopped.clone()) => {}
+            }
+        }
+    };
     tokio::join!(
+        address_update,
         smtp.serve(listeners.smtp, requested(stopped.clone())),
         imap,
         submission,

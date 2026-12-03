@@ -33,3 +33,9 @@ listen = "[::]:25"
 
 # The relay that sends outbound mail (Brevo) is saved in the dashboard, under Settings >
 # Outgoing mail provider; its login is sealed in the database (D-195).
+
+# Points the hostname's A record in Cloudflare at the VM's external address at every start
+# (the address changes at each stop and start). Needs `cloudflare_dns_token` in secrets.toml.
+# Check with `mailadmin dns-update --config FILE --secrets FILE --dry-run`.
+# [dns_update]
+# zone_id = "0123456789abcdef0123456789abcdef"

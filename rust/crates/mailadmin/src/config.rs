@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use mailadmin_core::{Address, is_domain};
+use mailadmin_net::is_cloudflare_id;
 use serde::Deserialize;
 
 /// What the file says, as written.
@@ -20,6 +21,25 @@ struct File {
     submission: Option<Listener>,
     web: Option<Web>,
     tls: Option<Tls>,
+    dns_update: Option<DnsUpdateFile>,
+}
+
+/// The boot address update as written: the Cloudflare zone and, if not the hostname, the
+/// record's name.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DnsUpdateFile {
+    zone_id: String,
+    record_name: Option<String>,
+}
+
+/// Which A record the server keeps pointed at its address (7.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsUpdate {
+    /// Cloudflare's zone identifier.
+    pub zone_id: String,
+    /// The record, normally the hostname.
+    pub record_name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +84,8 @@ pub struct Config {
     /// The address the owner signs in to the dashboard with.
     pub web_owner: Option<Address>,
     pub tls: Option<Tls>,
+    /// The boot address update; it needs `cloudflare_dns_token` in the secrets file.
+    pub dns_update: Option<DnsUpdate>,
 }
 
 pub fn load(path: &Path) -> Result<Config, Box<dyn Error>> {
@@ -104,6 +126,10 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
     if !file.data_directory.is_absolute() {
         return Err("data_directory must be an absolute path".into());
     }
+    let dns_update = file
+        .dns_update
+        .map(|update| dns_update(update, &file.hostname))
+        .transpose()?;
     Ok(Config {
         hostname: file.hostname,
         primary_domain: file.primary_domain,
@@ -115,6 +141,21 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         web_listen: file.web.map(|web| web.listen),
         web_owner,
         tls: file.tls,
+        dns_update,
+    })
+}
+
+fn dns_update(file: DnsUpdateFile, hostname: &str) -> Result<DnsUpdate, Box<dyn Error>> {
+    if !is_cloudflare_id(&file.zone_id) {
+        return Err("[dns_update] zone_id must be Cloudflare's 32 hex digits".into());
+    }
+    let record_name = file.record_name.unwrap_or_else(|| hostname.to_owned());
+    if !is_domain(&record_name) || record_name != record_name.to_ascii_lowercase() {
+        return Err("[dns_update] record_name must be a lower-case domain name".into());
+    }
+    Ok(DnsUpdate {
+        zone_id: file.zone_id,
+        record_name,
     })
 }
 
@@ -174,6 +215,30 @@ mod tests {
             Some(587)
         );
         assert_eq!(config.web_listen.map(|address| address.port()), Some(443));
+        let update = config.dns_update.expect("dns update");
+        assert_eq!(update.record_name, "mail.rsalehin24.me");
+    }
+
+    #[test]
+    fn the_address_update_needs_a_zone_and_a_proper_name() {
+        let zone = "0123456789abcdef0123456789abcdef";
+        let good = format!("{GOOD}[dns_update]\nzone_id = \"{zone}\"\n");
+        let update = parse(&good).expect("config").dns_update.expect("update");
+        assert_eq!(update.record_name, "mail.rsalehin24.me");
+        let named = format!("{good}record_name = \"imap.rsalehin24.me\"\n");
+        let update = parse(&named).expect("config").dns_update.expect("update");
+        assert_eq!(update.record_name, "imap.rsalehin24.me");
+        for bad in [
+            format!(
+                "{GOOD}[dns_update]\nzone_id = \"{}\"\n",
+                zone.to_uppercase()
+            ),
+            format!("{GOOD}[dns_update]\nzone_id = \"../x\"\n"),
+            format!("{good}record_name = \"Mail.rsalehin24.me\"\n"),
+            format!("{good}token = \"x\"\n"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

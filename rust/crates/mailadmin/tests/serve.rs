@@ -70,6 +70,40 @@ fn a_missing_or_wrong_configuration_is_reported() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read"));
 }
 
+#[test]
+fn the_address_update_needs_its_token_before_anything_starts() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let config = config(directory.path());
+    let mut text = std::fs::read_to_string(&config).expect("config");
+    text.push_str("[dns_update]\nzone_id = \"0123456789abcdef0123456789abcdef\"\n");
+    std::fs::write(&config, text).expect("write");
+    let credentials = directory.path().join("credentials");
+    std::fs::create_dir(&credentials).expect("credentials");
+    let serve = |expected: &str| {
+        let output = Command::new(PROGRAM)
+            .args(["serve", "--config"])
+            .arg(&config)
+            .env("CREDENTIALS_DIRECTORY", &credentials)
+            .output()
+            .expect("run");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    serve("secrets.toml");
+    std::fs::write(credentials.join("secrets.toml"), "").expect("secrets");
+    serve("needs cloudflare_dns_token");
+    let dry_run = Command::new(PROGRAM)
+        .args(["dns-update", "--config"])
+        .arg(&config)
+        .args(["--dry-run", "--secrets"])
+        .arg(credentials.join("secrets.toml"))
+        .output()
+        .expect("run");
+    assert!(!dry_run.status.success());
+    assert!(String::from_utf8_lossy(&dry_run.stderr).contains("needs cloudflare_dns_token"));
+}
+
 /// Sends one request to the dashboard over TLS, trusting only `chain`, and returns the reply.
 fn https_get(address: std::net::SocketAddr, chain: &[u8], path: &str) -> String {
     use rustls::pki_types::pem::PemObject;

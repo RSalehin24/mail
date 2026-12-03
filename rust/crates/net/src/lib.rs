@@ -3,6 +3,7 @@
 
 mod certificate;
 mod changes;
+mod cloudflare;
 mod connection;
 mod delivery;
 mod domain_dns;
@@ -14,6 +15,7 @@ mod judge;
 mod local_delivery;
 mod outbound;
 mod permits;
+mod public_address;
 mod relay;
 mod sending_rate;
 mod smtp_server;
@@ -23,6 +25,7 @@ mod tls;
 
 pub use certificate::not_after;
 pub use changes::Changes;
+pub use cloudflare::{ARecord, CloudflareDns, CloudflareError, is_cloudflare_id};
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};
 pub use domain_dns::{Answer, DomainDns, Lookup, SystemDns};
@@ -34,6 +37,10 @@ pub use judge::Judge;
 pub use local_delivery::{DeliverySettings, LocalDelivery, Receiving, Storage};
 pub use outbound::{QueueWorker, RelaySource, Sending};
 pub use permits::{ConnectionLimits, Permit, Permits};
+pub use public_address::{
+    AddressRecords, ExternalAddress, GoogleMetadata, METADATA_LIMITS, Pending, UpdateError,
+    Updated, update_at_start, update_record,
+};
 pub use relay::{
     Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,
 };
