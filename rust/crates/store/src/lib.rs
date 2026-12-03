@@ -16,6 +16,7 @@ mod forwarding_admin;
 mod mailbox_ops;
 mod mailboxes;
 mod messages;
+mod monitoring;
 mod outbound;
 mod quarantine;
 mod recipients;
@@ -34,6 +35,7 @@ pub use forwarding::Forwarding;
 pub use forwarding_admin::{RuleChange, RuleRow};
 pub use mailboxes::{Mailbox, NewMailbox, Operation, Outcome};
 pub use messages::{Flags, Message, NewMessage, Uid};
+pub use monitoring::{AlertEvent, Event, PendingAlert, QueueHealth};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
 pub use relay::{RelayChange, RelayTest, SavedRelay, TestPage};
@@ -51,6 +53,8 @@ mod folder_tests;
 mod forwarding_admin_tests;
 #[cfg(test)]
 mod mailbox_tests;
+#[cfg(test)]
+mod monitoring_tests;
 #[cfg(test)]
 mod outbound_tests;
 #[cfg(test)]

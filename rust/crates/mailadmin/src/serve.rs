@@ -23,6 +23,7 @@ use mailadmin_web::http::{
     Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
 };
 use mailadmin_web::mailboxes::Mailboxes;
+use mailadmin_web::monitor::{Monitor, MonitorParts, run_monitors};
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
@@ -153,10 +154,11 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         stop.send_replace(true);
     });
     let web = async {
-        if let Some((server, listener, domains)) = web {
+        if let Some(web) = web {
             tokio::join!(
-                server.serve(listener, requested(stopped.clone())),
-                refresh_checks(domains, requested(stopped.clone()))
+                web.server.serve(web.listener, requested(stopped.clone())),
+                refresh_checks(web.domains, requested(stopped.clone())),
+                run_monitors(web.monitor, requested(stopped.clone()))
             );
         }
     };
@@ -208,13 +210,21 @@ struct Shared {
     tls: Arc<TlsSource>,
 }
 
+/// The dashboard and the background work that belongs to it.
+struct Web {
+    server: HttpsServer,
+    listener: TcpListener,
+    domains: DomainsDesk,
+    monitor: Monitor,
+}
+
 /// The dashboard over the shared store, hasher and certificate. The web UI is embedded in a
 /// later step (7.13); until then client routes answer `503 frontend_unavailable`.
 fn web_server(
     config: &Config,
     listener: TcpListener,
     shared: Shared,
-) -> Result<(HttpsServer, TcpListener, DomainsDesk), Box<dyn Error>> {
+) -> Result<Web, Box<dyn Error>> {
     let owner = config
         .web_owner
         .as_ref()
@@ -252,6 +262,12 @@ fn web_server(
         code_sender: config.postmaster.as_str().to_owned(),
         hostname: config.hostname.clone(),
     });
+    let monitor = Monitor::new(MonitorParts {
+        store: Arc::clone(&store),
+        relay: relay.clone(),
+        tls: Arc::clone(&tls),
+        data_directory: config.data_directory.clone(),
+    });
     let dashboard = Dashboard {
         assets: Assets::new([]),
         auth,
@@ -259,6 +275,7 @@ fn web_server(
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
+        monitor: monitor.clone(),
         hostname: config.hostname.clone(),
     };
     let routes = router(
@@ -267,7 +284,12 @@ fn web_server(
     );
     let server = HttpsServer::new(HttpsSettings::default(), routes, tls);
     announce("web", &listener)?;
-    Ok((server, listener, domains))
+    Ok(Web {
+        server,
+        listener,
+        domains,
+        monitor,
+    })
 }
 
 fn announce(component: &str, listener: &TcpListener) -> std::io::Result<()> {

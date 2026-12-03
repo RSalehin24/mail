@@ -2,18 +2,20 @@
 
 #![allow(dead_code)]
 
-#[path = "../certificates/mod.rs"]
-mod certificates;
+// The TLS helpers load the certificates, so a test crate that has both loads them once.
+#[allow(dead_code)]
+#[path = "../tls_support/mod.rs"]
+pub mod tls_support;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use certificates::certificate;
 use mailadmin_core::Secret;
 use mailadmin_net::{RelaySettings, RelayTimeouts, TlsSource};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::{ClientConfig, RootCertStore};
+use tls_support::certificate;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;

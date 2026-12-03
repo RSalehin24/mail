@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 pub mod client;
+#[path = "../../../net/tests/relay_support/mod.rs"]
+pub mod relay_support;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,12 +13,14 @@ use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
+use mailadmin_net::TlsSource;
 use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
-use mailadmin_store::Store;
+use mailadmin_store::{RelayChange, Store};
 use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
+use mailadmin_web::monitor::{Monitor, MonitorParts};
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
@@ -96,7 +100,7 @@ pub struct Parts {
 pub fn dashboard(directory: &Path, assets: Arc<Assets>) -> Dashboard {
     let store = Store::open(directory).expect("store");
     let keys = SecretKeys::load_or_create(directory).expect("keys");
-    over(store, keys, (assets, real_roots())).dashboard
+    over((store, directory), keys, (assets, real_roots())).dashboard
 }
 
 fn real_roots() -> Arc<ClientConfig> {
@@ -124,7 +128,7 @@ pub fn awaiting_setup_with(
     .expect("time");
     let token = issue_setup_token(&mut store, directory, now).expect("token");
     let keys = SecretKeys::load(directory).expect("keys");
-    (over(store, keys, (assets, roots)), token)
+    (over((store, directory), keys, (assets, roots)), token)
 }
 
 /// Unpadded base32 to bytes, for the secret a setup offer shows.
@@ -150,7 +154,7 @@ pub fn base32(text: &str) -> Vec<u8> {
 pub const DOMAIN: &str = "rsalehin24.me";
 
 fn over(
-    mut store: Store,
+    (mut store, directory): (Store, &Path),
     keys: SecretKeys,
     (assets, roots): (Arc<Assets>, Arc<ClientConfig>),
 ) -> Parts {
@@ -180,6 +184,14 @@ fn over(
         code_sender: format!("mail@{DOMAIN}"),
         hostname: HOST.to_owned(),
     });
+    let certificate = relay_support::tls_support::certificate(directory, HOST);
+    let tls = TlsSource::from_pem(&certificate.chain, &certificate.key).expect("tls");
+    let monitor = Monitor::new(MonitorParts {
+        store: Arc::clone(&store),
+        relay: relay.clone(),
+        tls: Arc::new(tls),
+        data_directory: directory.to_owned(),
+    });
     let dashboard = Dashboard {
         assets,
         auth,
@@ -191,6 +203,7 @@ fn over(
             Arc::clone(&dns) as Arc<dyn DomainDns>,
             (DOMAIN, HOST),
         ),
+        monitor,
         hostname: HOST.to_owned(),
     };
     Parts {
@@ -282,4 +295,29 @@ pub fn post(path: &str, extra: &str, body: &str) -> String {
 pub fn json_post(path: &str, body: &str) -> String {
     let extra = format!("Origin: {ORIGIN}\r\nContent-Type: application/json\r\n");
     post(path, &extra, body)
+}
+
+/// Saves `relay` straight into the store: the routes accept only Brevo's host.
+pub fn point_at(client: &client::Client, relay: &relay_support::Relay) {
+    let sealed = client
+        .keys
+        .seal(
+            relay.settings.password.expose().as_bytes(),
+            "relay-credential",
+        )
+        .expect("seal");
+    let api_key = client.keys.seal(b"", "relay-api").expect("seal");
+    let change = RelayChange {
+        host: &relay.settings.host,
+        port: relay.settings.port,
+        username: &relay.settings.username,
+        credential: &sealed,
+        api_key: &api_key,
+    };
+    client
+        .store
+        .lock()
+        .expect("store")
+        .save_relay(&change, 1)
+        .expect("save");
 }

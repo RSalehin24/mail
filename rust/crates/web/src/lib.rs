@@ -6,6 +6,7 @@ pub mod forwarding;
 pub mod http;
 mod keys;
 pub mod mailboxes;
+pub mod monitor;
 pub mod notices;
 mod offer;
 pub mod relay;

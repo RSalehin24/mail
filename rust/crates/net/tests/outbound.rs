@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use mailadmin_core::Address;
 use mailadmin_net::{Changes, QueueWorker, RelaySettings, RelaySource, Sending};
 use mailadmin_queue::LIFETIME;
-use mailadmin_store::{NewOutbound, Store};
+use mailadmin_store::{Event, NewOutbound, Store};
 use relay_support::{Script, relay};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -65,6 +65,12 @@ impl Queue {
             hostname: "mail.rsalehin24.me".to_owned(),
             changes: Changes::new(),
         })
+    }
+
+    /// Relay refusals counted for the monitors.
+    fn refusals(&self) -> i64 {
+        let store = self.store.lock().unwrap();
+        store.events_since(Event::RelayRefusal, 0).expect("events")
     }
 
     /// Everything due by `now`, as (recipient, attempts).
@@ -132,6 +138,25 @@ async fn sent_recipients_leave_and_a_refused_one_is_bounced_to_the_sender() {
     assert!(inbox[0].contains("Subject: out"), "{}", inbox[0]);
     let transcript = relay.done.await.expect("relay");
     assert_eq!(transcript.data.len(), 1);
+    // One refused recipient is not a refusal of our login or sender.
+    assert_eq!(queue.refusals(), 0);
+}
+
+#[tokio::test]
+async fn a_message_the_relay_refuses_whole_is_counted_for_the_monitors() {
+    let queue = Queue::new();
+    queue.enqueue(Some("mail@rsalehin24.me"), &["ok@example.com"], NOW);
+    let script = Script {
+        refuse_data: true,
+        ..Script::default()
+    };
+    let relay = relay(script, "localhost").await;
+    queue
+        .worker(relay.settings)
+        .round(NOW)
+        .await
+        .expect("round");
+    assert_eq!(queue.refusals(), 1);
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@ use super::server::ClientAddress;
 use crate::domains::DomainsDesk;
 use crate::forwarding::ForwardingDesk;
 use crate::mailboxes::Mailboxes;
+use crate::monitor::Monitor;
 use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
 
@@ -39,6 +40,8 @@ pub struct Dashboard {
     pub forwarding: ForwardingDesk,
     /// Domains and their checks.
     pub domains: DomainsDesk,
+    /// Host numbers and alerts.
+    pub monitor: Monitor,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
 }

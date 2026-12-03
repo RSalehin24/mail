@@ -3,14 +3,12 @@
 
 #![allow(clippy::expect_used)]
 
-#[path = "../../net/tests/relay_support/mod.rs"]
-mod relay_support;
 mod support;
 
 use mailadmin_store::RelayChange;
-use relay_support::{Relay, Script, relay};
 use serde_json::{Value, json};
 use support::client::{Client, PASSWORD, Session, text};
+use support::relay_support::{self, Script, relay};
 use support::{OWNER, exchange_with, get};
 
 /// Signs in and re-authenticates (recovery codes 1 and 2), so settings may change.
@@ -28,31 +26,6 @@ async fn recent_session(client: &Client, token: &str) -> Session {
         .await;
     assert_eq!(verified.status, 200, "{}", verified.body);
     session
-}
-
-/// Saves `relay` straight into the store: the routes accept only Brevo's host.
-fn point_at(client: &Client, relay: &Relay) {
-    let sealed = client
-        .keys
-        .seal(
-            relay.settings.password.expose().as_bytes(),
-            "relay-credential",
-        )
-        .expect("seal");
-    let api_key = client.keys.seal(b"", "relay-api").expect("seal");
-    let change = RelayChange {
-        host: &relay.settings.host,
-        port: relay.settings.port,
-        username: &relay.settings.username,
-        credential: &sealed,
-        api_key: &api_key,
-    };
-    client
-        .store
-        .lock()
-        .expect("store")
-        .save_relay(&change, 1)
-        .expect("save");
 }
 
 fn brevo(credential: Option<&str>) -> Value {
@@ -142,7 +115,7 @@ async fn a_delivery_test_reaches_the_relay_and_its_receipt_makes_codes_ready() {
         )
         .await;
     none.assert_error(409, "relay_not_configured");
-    point_at(&client, &fake);
+    support::point_at(&client, &fake);
 
     let tested = client
         .post_in(
@@ -209,7 +182,7 @@ async fn a_mailbox_test_shows_on_the_mailbox_and_a_dead_relay_is_a_failed_connec
     let fake = relay(Script::default(), "localhost").await;
     let (client, token) = Client::trusting(std::sync::Arc::clone(&fake.settings.tls));
     let session = recent_session(&client, &token).await;
-    point_at(&client, &fake);
+    support::point_at(&client, &fake);
     let create = json!({
         "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
         "email": "box@rsalehin24.me", "password": "a mailbox password!",
@@ -366,7 +339,7 @@ async fn an_emailed_code_signs_in_once_and_resends_wait_a_minute() {
         .send("PUT", path, &cookie, &json!({ "enabled": true }))
         .await;
     early.assert_error(409, "email_delivery_confirmation_required");
-    point_at(&client, &fake);
+    support::point_at(&client, &fake);
     let tested = client
         .post_in(
             &session,
@@ -436,7 +409,7 @@ async fn a_send_refused_by_the_budget_keeps_the_code_already_sent() {
         "Cookie: {}\r\nX-CSRF-Token: {}\r\n",
         session.cookie, session.csrf
     );
-    point_at(&client, &fake);
+    support::point_at(&client, &fake);
     let tested = client
         .post_in(
             &session,

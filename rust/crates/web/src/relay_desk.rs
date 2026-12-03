@@ -10,11 +10,11 @@ use hyper::body::Bytes;
 use mailadmin_core::{Address, Secret};
 use mailadmin_net::{Envelope, HttpsClient, Outcome, RelayConnection};
 use mailadmin_store::{
-    BudgetLimits, RelayChange, RelayTest, Reservation, SavedRelay, Store, TestPage,
+    AlertEvent, BudgetLimits, RelayChange, RelayTest, Reservation, SavedRelay, Store, TestPage,
 };
 use serde_json::Value;
 
-use crate::notices::{Notice, delivery_test, sign_in_code};
+use crate::notices::{Notice, alert, delivery_test, sign_in_code};
 use crate::relay::{CREDENTIAL_PURPOSE, SavedRelaySource};
 use crate::{SecretKeys, http::RequestId};
 
@@ -294,10 +294,27 @@ impl RelayDesk {
     /// Mails an emailed sign-in code to the owner from the code sender. The caller spends the
     /// send budget first (`reserve_send`), before a new code replaces the one already sent.
     pub async fn send_code(&self, code: &Secret<String>, now: i64) -> Result<(), DeskError> {
+        self.mail_owner(("code", now), |notice| sign_in_code(notice, code.expose()))
+            .await
+    }
+
+    /// Mails an alert to the owner from the code sender (7.9, D-204), through the saved relay
+    /// so that it never depends on the mail server it reports on.
+    pub async fn send_alert(&self, event: &AlertEvent, now: i64) -> Result<(), DeskError> {
+        self.mail_owner(("alert", now), |notice| alert(notice, event))
+            .await
+    }
+
+    /// Sends what `compose` writes from the code sender to the owner through the saved relay.
+    async fn mail_owner(
+        &self,
+        (kind, now): (&str, i64),
+        compose: impl FnOnce(&Notice<'_>) -> std::io::Result<Vec<u8>>,
+    ) -> Result<(), DeskError> {
         let saved = self.lock()?.relay()?.ok_or(DeskError::NotConfigured)?;
         let settings = self.source.settings(&saved).ok_or(DeskError::Internal)?;
         let sender = Address::parse(&self.code_sender).map_err(|_| DeskError::Internal)?;
-        let unique = format!("code.{}", random_hex()?);
+        let unique = format!("{kind}.{}", random_hex()?);
         let notice = Notice {
             from: sender.as_str(),
             to: &self.owner,
@@ -305,7 +322,7 @@ impl RelayDesk {
             now,
             unique: &unique,
         };
-        let message = sign_in_code(&notice, code.expose()).map_err(|_| DeskError::Internal)?;
+        let message = compose(&notice).map_err(|_| DeskError::Internal)?;
         match attempt(&settings, (&sender, &self.owner), Some(message)).await {
             (_, true) => Ok(()),
             _ => Err(DeskError::DeliveryFailed),

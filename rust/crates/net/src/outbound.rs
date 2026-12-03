@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use mailadmin_core::Address;
 use mailadmin_queue::{Failure, Notice, bounce, next_attempt};
-use mailadmin_store::{Flags, NewMessage, Outbound, OutboundId, Store, StoreError};
+use mailadmin_store::{Event, Flags, NewMessage, Outbound, OutboundId, Store, StoreError};
 use tokio::task::spawn_blocking;
 
-use crate::{Changes, Envelope, Outcome, RelayConnection, RelaySettings};
+use crate::{Changes, Envelope, Outcome, RelayConnection, RelayError, RelaySettings};
 
 /// Recipients sent in one round, over one relay connection.
 const BATCH: usize = 50;
@@ -58,6 +58,8 @@ struct Settled {
     failed: Vec<(Outbound, Outcome)>,
     /// Given up in an earlier round; only their bounce is left.
     pending: Vec<(Outbound, String)>,
+    /// Times the relay refused our login or a whole message (counted for the monitors).
+    refusals: usize,
 }
 
 impl Settled {
@@ -165,6 +167,9 @@ impl QueueWorker {
         let mut connection = match RelayConnection::open(relay).await {
             Ok(connection) => connection,
             Err(error) => {
+                if matches!(error, RelayError::Refused(_) | RelayError::NoAuthPlain) {
+                    settled.refusals += 1;
+                }
                 tracing::warn!(component = "queue", %error, "relay unavailable");
                 settled.retry_all(messages.into_iter().flatten(), &error.to_string());
                 return Ok(settled);
@@ -184,7 +189,16 @@ impl QueueWorker {
                 message: &bytes,
             };
             match connection.send(envelope).await {
-                Ok(outcomes) => settled.add(rows, outcomes),
+                Ok(outcomes) => {
+                    // The sender's refusal (`MAIL FROM`) reaches every recipient alike.
+                    let all_refused = outcomes
+                        .iter()
+                        .all(|outcome| matches!(outcome, Outcome::Refused(_)));
+                    if all_refused && !outcomes.is_empty() {
+                        settled.refusals += 1;
+                    }
+                    settled.add(rows, outcomes);
+                }
                 Err(error) => {
                     tracing::warn!(component = "queue", %error, "relay connection failed");
                     let unsent = rows.into_iter().chain(remaining.flatten());
@@ -257,6 +271,9 @@ struct Round<'a> {
 /// Takes sent recipients off the queue, postpones those that may still go, and bounces the
 /// rest. Sent ones go first, so a bounce still finds the message file.
 fn record(store: &mut Store, round: &Round<'_>, settled: Settled) -> Result<(), StoreError> {
+    for _ in 0..settled.refusals {
+        store.note_event(Event::RelayRefusal, round.now)?;
+    }
     for id in settled.sent {
         store.dequeue(id)?;
     }

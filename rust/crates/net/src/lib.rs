@@ -1,6 +1,7 @@
 //! All network I/O: listeners, TLS, connection limits and timeouts. The protocol rules live in
 //! pure crates; this one only moves bytes and carries out what they ask for.
 
+mod certificate;
 mod changes;
 mod connection;
 mod delivery;
@@ -20,6 +21,7 @@ mod spool;
 mod submission;
 mod tls;
 
+pub use certificate::not_after;
 pub use changes::Changes;
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};

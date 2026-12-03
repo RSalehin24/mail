@@ -14,8 +14,8 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::{Secret, hex};
 use mailadmin_store::{
-    Admin, Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, Reservation, Session, Store,
-    StoreError,
+    Admin, Answer, BudgetLimits, Challenge, ChallengePurpose, Event, Factor, Reservation, Session,
+    Store, StoreError,
 };
 
 use crate::{KeyError, SecretKeys, TotpSecret};
@@ -337,7 +337,18 @@ impl Authenticator {
         if matched && known && after.revision == before.revision {
             Ok(after)
         } else {
+            self.count_failure(now);
             Err(AuthError::Failed)
+        }
+    }
+
+    /// Counts a failed sign-in for the monitors (7.9); a store failure only costs the count.
+    fn count_failure(&self, now: i64) {
+        let noted = self
+            .lock()
+            .and_then(|mut store| Ok(store.note_event(Event::SignInFailure, now)?));
+        if noted.is_err() {
+            tracing::warn!(component = "auth", "a failed sign-in was not counted");
         }
     }
 
@@ -414,6 +425,7 @@ impl Authenticator {
         if self.lock()?.answer_challenge(&answer)? {
             Ok(())
         } else {
+            self.count_failure(now);
             Err(AuthError::Failed)
         }
     }

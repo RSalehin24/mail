@@ -14,7 +14,7 @@ use mailadmin_net::{
     Changes, ConnectionLimits, ImapBackend, ImapServer, ImapSettings, ImapTimeouts, SignIn,
     TlsSource,
 };
-use mailadmin_store::{Flags, NewMessage, Store};
+use mailadmin_store::{Event, Flags, NewMessage, Store};
 use tls_support::{certificate, connector};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -207,6 +207,13 @@ async fn a_client_signs_in_reads_a_message_and_leaves() {
         .command(&format!("LOGIN nobody@rsalehin24.me \"{PASSWORD}\""))
         .await;
     assert!(unknown.contains("NO [AUTHENTICATIONFAILED]"), "{unknown}");
+    let failures = server
+        .store
+        .lock()
+        .expect("store")
+        .events_since(Event::SignInFailure, 0)
+        .expect("events");
+    assert_eq!(failures, 2);
     assert!(client.command("SELECT INBOX").await.contains(" BAD "));
     let signed_in = client
         .command(&format!("LOGIN {MAILBOX} \"{PASSWORD}\""))

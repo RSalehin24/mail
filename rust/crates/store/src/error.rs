@@ -75,6 +75,9 @@ pub enum StoreError {
     /// A mailbox or rule still uses the domain.
     #[error("domain in use")]
     DomainInUse,
+    /// Too many alert mails wait already (256); the condition is looked at again next round.
+    #[error("notification outbox full")]
+    AlertOutboxFull,
     /// The rules changed since the client read them.
     #[error("settings changed")]
     RevisionChanged,

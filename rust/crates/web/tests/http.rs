@@ -3,8 +3,8 @@
 #![allow(clippy::expect_used)]
 
 mod support;
-#[path = "../../net/tests/tls_support/mod.rs"]
-mod tls_support;
+
+use support::relay_support::tls_support;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};

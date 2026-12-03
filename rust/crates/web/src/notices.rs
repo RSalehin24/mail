@@ -1,7 +1,9 @@
-//! Messages the dashboard sends the owner through the relay: the delivery test (7.5) and the
-//! emailed sign-in code. Plain text, as short as the old templates' facts.
+//! Messages the dashboard sends the owner through the relay: the delivery test (7.5), the
+//! emailed sign-in code and alerts (7.9). Plain text, as short as the old templates' facts.
 
 use mail_builder::MessageBuilder;
+use mailadmin_store::AlertEvent;
+use time::OffsetDateTime;
 
 /// Who sends a notice to whom, from which server, and when.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +39,65 @@ pub fn sign_in_code(notice: &Notice<'_>, code: &str) -> std::io::Result<Vec<u8>>
          Code: {code}\r\n"
     );
     compose(notice, "[Mail Admin] Your verification code", body)
+}
+
+/// An alert: what changed, when, and what to do about it.
+pub fn alert(notice: &Notice<'_>, event: &AlertEvent) -> std::io::Result<Vec<u8>> {
+    let (check, status) = (readable(&event.name), readable(&event.condition));
+    let body = format!(
+        "{}\r\n\r\nStatus:    {status}\r\nCheck:     {check}\r\nService:   {}\r\n\
+         Observed:  {}\r\nReference: {}\r\n",
+        hint(&event.name, &event.condition),
+        notice.hostname,
+        utc(event.observed_at),
+        event.id
+    );
+    compose(notice, &format!("[Mail Admin] {check}: {status}"), body)
+}
+
+/// `host_capacity` as "Host capacity".
+fn readable(code: &str) -> String {
+    let spaced = code.replace('_', " ");
+    let mut letters = spaced.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+/// What the owner should do; a recovery needs nothing.
+fn hint(name: &str, condition: &str) -> &'static str {
+    if condition == "recovered" {
+        return "The check passes again; nothing needs doing.";
+    }
+    match name {
+        "host_capacity" => "Free disk space or inodes on the server before mail stops arriving.",
+        "external_tls_993" | "external_tls_443" => {
+            "The certificate was not renewed in time. Check the renewal in the server log."
+        }
+        "sign_in_failures" => "Many sign-ins failed in the last hour. Check who is guessing.",
+        "outbound_queue" => "Outgoing mail is waiting. Check the relay and its sending limits.",
+        "relay_refusal" => "The relay refused our login or a message. Check the relay settings.",
+        _ => "Look at the server status in Mail Admin.",
+    }
+}
+
+/// `2026-12-03 10:00:00 UTC`.
+fn utc(unix: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(unix).map_or_else(
+        |_| unix.to_string(),
+        |moment| {
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                moment.year(),
+                u8::from(moment.month()),
+                moment.day(),
+                moment.hour(),
+                moment.minute(),
+                moment.second()
+            )
+        },
+    )
 }
 
 fn compose(notice: &Notice<'_>, subject: &str, body: String) -> std::io::Result<Vec<u8>> {
@@ -88,5 +149,25 @@ mod tests {
             String::from_utf8(sign_in_code(&NOTICE, "123456").expect("message")).expect("text");
         assert!(message.contains("Code: 123456"));
         assert!(message.contains("Subject: [Mail Admin] Your verification code"));
+    }
+
+    #[test]
+    fn an_alert_reads_as_facts_and_a_hint() {
+        let event = AlertEvent {
+            id: "ref-1".to_owned(),
+            name: "host_capacity".to_owned(),
+            condition: "low".to_owned(),
+            observed_at: 1_764_756_000,
+        };
+        let message = String::from_utf8(alert(&NOTICE, &event).expect("message")).expect("text");
+        for expected in [
+            "Subject: [Mail Admin] Host capacity: Low",
+            "Status:    Low",
+            "Observed:  2025-12-03 10:00:00 UTC",
+            "Reference: ref-1",
+            "Free disk space",
+        ] {
+            assert!(message.contains(expected), "{expected}\n{message}");
+        }
     }
 }

@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     OPERATIONS_SCHEMA,
     RELAY_SCHEMA,
     FORWARD_FLAG_SCHEMA,
+    MONITOR_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -213,6 +214,30 @@ ALTER TABLE outbound ADD COLUMN forward INTEGER NOT NULL DEFAULT 0 CHECK (forwar
 CREATE INDEX outbound_forwards ON outbound (sender) WHERE forward = 1;
 ";
 
+/// Monitors and alerts (7.9, D-204): events counted over a window, the last condition of each
+/// alert (an alert mail goes only when it changes), and the outbox of alert mails.
+const MONITOR_SCHEMA: &str = "
+CREATE TABLE monitor_events (
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX monitor_events_by_kind ON monitor_events (kind, at);
+CREATE TABLE alert_state (
+    name TEXT PRIMARY KEY,
+    condition TEXT NOT NULL,
+    observed_at INTEGER NOT NULL
+);
+CREATE TABLE alert_outbox (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    condition TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER NOT NULL
+);
+CREATE INDEX alert_outbox_due ON alert_outbox (next_attempt);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -258,7 +283,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 8);
+        assert_eq!(read("PRAGMA user_version"), 9);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

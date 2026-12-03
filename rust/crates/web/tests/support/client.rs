@@ -21,6 +21,7 @@ pub struct Client {
     pub keys: Arc<SecretKeys>,
     pub dns: Arc<super::FakeDns>,
     pub domains: mailadmin_web::domains::DomainsDesk,
+    pub monitor: mailadmin_web::monitor::Monitor,
 }
 
 impl Client {
@@ -34,6 +35,7 @@ impl Client {
         let directory = tempfile::tempdir().expect("directory");
         let (parts, token) = awaiting_setup_with(directory.path(), (Assets::new([]), roots));
         let domains = parts.dashboard.domains.clone();
+        let monitor = parts.dashboard.monitor.clone();
         let app = router(
             Boundary::new(HOST, BoundaryLimits::default()),
             parts.dashboard,
@@ -45,6 +47,7 @@ impl Client {
             keys: parts.keys,
             dns: parts.dns,
             domains,
+            monitor,
         };
         (client, token.expose().clone())
     }

@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use mailadmin_auth::{PasswordHasher, Subject, Throttle};
 use mailadmin_core::{Address, Secret};
-use mailadmin_store::{AccountId, Store};
+use mailadmin_store::{AccountId, Event, Store};
 use tokio::task::spawn_blocking;
 
+use crate::local_delivery::unix_time;
 use crate::permits::client_of;
 
 /// Connections one account may hold at once (03-PROTOCOLS section 8).
@@ -99,12 +100,15 @@ impl SignIn {
             return Err(Refusal::Wait);
         }
         let account = self.verify(address, password).await?;
-        let mut shared = lock(&self.shared);
         let Some(account) = account else {
-            shared.throttle.failed(&subjects, Instant::now());
+            lock(&self.shared)
+                .throttle
+                .failed(&subjects, Instant::now());
             tracing::warn!(component = "auth", "a sign-in failed");
+            self.count_failure().await;
             return Err(Refusal::Wrong);
         };
+        let mut shared = lock(&self.shared);
         shared.throttle.succeeded(&subjects);
         let held = shared.connections.entry(account).or_default();
         if *held >= PER_ACCOUNT {
@@ -115,6 +119,17 @@ impl SignIn {
             account,
             shared: Arc::clone(&self.shared),
         })
+    }
+
+    /// Counts a failed sign-in for the monitors (7.9); a store failure only costs the count.
+    async fn count_failure(&self) {
+        let store = Arc::clone(&self.store);
+        let noted =
+            spawn_blocking(move || lock(&store).note_event(Event::SignInFailure, unix_time()))
+                .await;
+        if !matches!(noted, Ok(Ok(()))) {
+            tracing::warn!(component = "auth", "a failed sign-in was not counted");
+        }
     }
 
     /// The account, if the password is right. An unknown address costs the same time.
