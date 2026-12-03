@@ -17,6 +17,7 @@ mod outbound;
 mod permits;
 mod public_address;
 mod relay;
+mod s3;
 mod sending_rate;
 mod smtp_server;
 mod spool;
@@ -44,6 +45,7 @@ pub use public_address::{
 pub use relay::{
     Envelope, Outcome, RelayConnection, RelayError, RelaySettings, RelayTimeouts, trusted_roots,
 };
+pub use s3::{Bucket, BucketAddress, Listed, S3Credentials, S3Error};
 pub use sending_rate::RateLimits;
 pub use smtp_server::{SmtpServer, SmtpSettings};
 pub use submission::{Submission, SubmissionSettings, Submitting};
