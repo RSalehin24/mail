@@ -58,7 +58,8 @@ struct Settled {
     failed: Vec<(Outbound, Outcome)>,
     /// Given up in an earlier round; only their bounce is left.
     pending: Vec<(Outbound, String)>,
-    /// Times the relay refused our login or a whole message (counted for the monitors).
+    /// Times the relay refused our login or a sender (counted for the monitors); a refused
+    /// recipient is an ordinary bounce and is not counted.
     refusals: usize,
 }
 
@@ -189,17 +190,9 @@ impl QueueWorker {
                 message: &bytes,
             };
             match connection.send(envelope).await {
-                Ok(outcomes) => {
-                    // The sender's refusal (`MAIL FROM`) reaches every recipient alike.
-                    let all_refused = outcomes
-                        .iter()
-                        .all(|outcome| matches!(outcome, Outcome::Refused(_)));
-                    if all_refused && !outcomes.is_empty() {
-                        settled.refusals += 1;
-                    }
-                    settled.add(rows, outcomes);
-                }
+                Ok(outcomes) => settled.add(rows, outcomes),
                 Err(error) => {
+                    settled.refusals += connection.senders_refused();
                     tracing::warn!(component = "queue", %error, "relay connection failed");
                     let unsent = rows.into_iter().chain(remaining.flatten());
                     settled.retry_all(unsent, &error.to_string());
@@ -207,6 +200,7 @@ impl QueueWorker {
                 }
             }
         }
+        settled.refusals += connection.senders_refused();
         connection.close().await;
         Ok(settled)
     }

@@ -152,6 +152,8 @@ where
             "250-relay.test\r\n550 AUTH PLAIN\r\n"
         } else if upper.starts_with("EHLO") {
             "250-relay.test\r\n250 AUTH LOGIN PLAIN\r\n"
+        } else if upper.starts_with("MAIL") && command.contains("<refused@") {
+            "550 5.7.1 sender not allowed\r\n"
         } else if upper.starts_with("RCPT") && command.contains("<temp@") {
             "451 4.3.0 try later\r\n"
         } else if upper.starts_with("RCPT") && command.contains("<gone@") {

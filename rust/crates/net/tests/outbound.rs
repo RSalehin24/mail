@@ -143,16 +143,33 @@ async fn sent_recipients_leave_and_a_refused_one_is_bounced_to_the_sender() {
 }
 
 #[tokio::test]
-async fn a_message_the_relay_refuses_whole_is_counted_for_the_monitors() {
+async fn only_a_refused_sender_is_counted_for_the_monitors() {
     let queue = Queue::new();
-    queue.enqueue(Some("mail@rsalehin24.me"), &["ok@example.com"], NOW);
+    // A refused recipient and a refused message body are ordinary bounces.
+    queue.enqueue(Some("mail@rsalehin24.me"), &["gone@example.com"], NOW);
+    let bounced = relay(Script::default(), "localhost").await;
+    queue
+        .worker(bounced.settings)
+        .round(NOW)
+        .await
+        .expect("round");
     let script = Script {
         refuse_data: true,
         ..Script::default()
     };
-    let relay = relay(script, "localhost").await;
+    queue.enqueue(Some("mail@rsalehin24.me"), &["ok@example.com"], NOW);
+    let refused_data = relay(script, "localhost").await;
     queue
-        .worker(relay.settings)
+        .worker(refused_data.settings)
+        .round(NOW)
+        .await
+        .expect("round");
+    assert_eq!(queue.refusals(), 0);
+
+    queue.enqueue(Some("refused@rsalehin24.me"), &["ok@example.com"], NOW);
+    let refused_sender = relay(Script::default(), "localhost").await;
+    queue
+        .worker(refused_sender.settings)
         .round(NOW)
         .await
         .expect("round");

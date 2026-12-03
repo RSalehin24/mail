@@ -14,7 +14,7 @@ use std::time::Duration;
 use mailadmin_net::TlsSource;
 use mailadmin_store::{AlertEvent, Event, Store, StoreError};
 
-use self::checks::{Condition, Facts, RECOVERED, WINDOW_SECONDS, conditions};
+use self::checks::{Condition, Facts, WINDOW_SECONDS, conditions};
 use self::host::HostProbe;
 use crate::http::RequestId;
 use crate::relay_desk::RelayDesk;
@@ -23,6 +23,8 @@ use crate::relay_desk::RelayDesk;
 const ROUND_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The first round after start, as the old timer's `OnBootSec`.
 const FIRST_ROUND: Duration = Duration::from_secs(2 * 60);
+/// The outcome of a round whose checks ran.
+const CHECKS_COMPLETED: &str = "checks_completed";
 /// Alert mails sent in one round at most.
 const DELIVERY_BATCH: usize = 16;
 /// The longest wait before an alert mail is tried again.
@@ -51,7 +53,7 @@ struct Inner {
     relay: RelayDesk,
     tls: Arc<TlsSource>,
     host: HostProbe,
-    /// When the last round ran and how it ended (`recovered` or `failed_or_deferred`).
+    /// When the last round ran and how it ended (`checks_completed` or `failed_or_deferred`).
     last_round: Mutex<Option<(i64, &'static str)>>,
 }
 
@@ -71,9 +73,10 @@ impl Monitor {
     /// One round at `now`: look, record what changed, then send the alert mails that are due.
     pub async fn round(&self, now: i64) {
         let monitor = self.clone();
+        // The outcome says whether the checks ran, as the old monitor's `checks_completed`;
+        // what they found goes out as alerts.
         let outcome = match tokio::task::spawn_blocking(move || monitor.check(now)).await {
-            Ok(Ok(true)) => RECOVERED,
-            Ok(Ok(false)) => "failed_or_deferred",
+            Ok(Ok(())) => CHECKS_COMPLETED,
             Ok(Err(error)) => {
                 tracing::error!(component = "monitor", %error, "monitor round failed");
                 "failed_or_deferred"
@@ -84,16 +87,24 @@ impl Monitor {
         self.deliver(now).await;
     }
 
-    /// Records every condition; returns whether all are healthy.
-    fn check(&self, now: i64) -> Result<bool, StoreError> {
+    /// Records every condition. A full outbox skips that condition, which is looked at again
+    /// next round; the others are still recorded.
+    fn check(&self, now: i64) -> Result<(), StoreError> {
         let facts = self.facts(now)?;
-        let found = conditions(&facts);
         let mut store = lock(&self.0.store);
-        store.prune_events(now - WINDOW_SECONDS)?;
-        for condition in &found {
-            record(&mut store, *condition, now)?;
+        for condition in conditions(&facts) {
+            match record(&mut store, condition, now) {
+                Err(StoreError::AlertOutboxFull) => {
+                    tracing::error!(
+                        component = "monitor",
+                        alert = condition.name,
+                        "alert outbox full"
+                    );
+                }
+                other => other?,
+            }
         }
-        Ok(found.iter().all(|condition| condition.healthy()))
+        Ok(())
     }
 
     fn facts(&self, now: i64) -> Result<Facts, StoreError> {
@@ -174,7 +185,12 @@ pub async fn run_monitors(monitor: Monitor, shutdown: impl std::future::Future<O
             () = &mut shutdown => return,
             () = tokio::time::sleep(pause) => {}
         }
-        monitor.round(crate::http::now()).await;
+        // A round may wait on a slow relay; stopping does not wait for it. An alert mail cut
+        // off before it was marked sent goes again next start.
+        tokio::select! {
+            () = &mut shutdown => return,
+            () = monitor.round(crate::http::now()) => {}
+        }
         pause = ROUND_EVERY;
     }
 }

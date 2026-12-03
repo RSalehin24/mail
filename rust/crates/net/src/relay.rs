@@ -129,6 +129,8 @@ pub struct Envelope<'a> {
 pub struct RelayConnection {
     conversation: Conversation<tokio_rustls::client::TlsStream<TcpStream>>,
     timeouts: RelayTimeouts,
+    /// Messages whose sender (`MAIL FROM`) the relay refused for good.
+    senders_refused: usize,
 }
 
 impl RelayConnection {
@@ -162,6 +164,7 @@ impl RelayConnection {
         Ok(Self {
             conversation,
             timeouts,
+            senders_refused: 0,
         })
     }
 
@@ -173,8 +176,12 @@ impl RelayConnection {
             .command(&format!("MAIL FROM:<{sender}>"))
             .await?;
         if !reply.is_positive() {
+            let outcome = reply.outcome();
+            if matches!(outcome, Outcome::Refused(_)) {
+                self.senders_refused += 1;
+            }
             self.reset().await?;
-            return Ok(vec![reply.outcome(); envelope.recipients.len()]);
+            return Ok(vec![outcome; envelope.recipients.len()]);
         }
         let mut outcomes = Vec::with_capacity(envelope.recipients.len());
         for recipient in envelope.recipients {
@@ -218,6 +225,13 @@ impl RelayConnection {
     /// Clears the envelope after a message that was not sent.
     async fn reset(&mut self) -> Result<(), RelayError> {
         self.conversation.command("RSET").await?.require(250)
+    }
+
+    /// How many messages on this connection had their sender refused for good (`5xx` to
+    /// `MAIL FROM`), which the monitors count apart from refused recipients.
+    #[must_use]
+    pub const fn senders_refused(&self) -> usize {
+        self.senders_refused
     }
 
     /// Says goodbye; the batch is over whatever the relay answers.

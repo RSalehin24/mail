@@ -8,6 +8,9 @@ use crate::{Store, StoreError};
 
 /// Alert mails that may wait at once (00-INVENTORY 8.3).
 const OUTBOX_LIMIT: i64 = 256;
+/// Events are kept one hour, the longest window the monitors look back over; each new event
+/// takes the old ones away, so the table stays small whether or not a monitor runs.
+pub const EVENT_RETENTION_SECONDS: i64 = 3600;
 
 /// Something the monitors count over a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +62,18 @@ pub struct QueueHealth {
 }
 
 impl Store {
-    /// Counts one event at `at`.
+    /// Counts one event at `at`, forgetting those of its kind older than the retention.
     pub fn note_event(&mut self, event: Event, at: i64) -> Result<(), StoreError> {
-        self.connection.execute(
+        let transaction = self.immediate()?;
+        transaction.execute(
+            "DELETE FROM monitor_events WHERE kind = ?1 AND at < ?2",
+            params![event.kind(), at - EVENT_RETENTION_SECONDS],
+        )?;
+        transaction.execute(
             "INSERT INTO monitor_events (kind, at) VALUES (?1, ?2)",
             params![event.kind(), at],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -75,13 +84,6 @@ impl Store {
             params![event.kind(), since],
             |row| row.get(0),
         )?)
-    }
-
-    /// Forgets events before `before`; the monitors only look back one window.
-    pub fn prune_events(&mut self, before: i64) -> Result<(), StoreError> {
-        self.connection
-            .execute("DELETE FROM monitor_events WHERE at < ?1", [before])?;
-        Ok(())
     }
 
     /// Recipients waiting in the outbound queue and the age of the oldest.

@@ -107,7 +107,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.6 | Forwarding routes and Cloudflare Worker sync (full-address table) | built 2026-12-03 (D-200: direct MX, no Worker sync; D-201) | 7.3, 6.5 | 6 h 0 min | forwarding tests pass | answered (D-200) |
 | 7.7 | Domains: table, API, checks, background refresh (04) | built 2026-12-03 (D-203; break-test fixed, D-205) | 7.3 | 8 h 0 min | domain golden JSON, DNS checks with fake resolver | |
 | 7.8 | Native backup (02 section 11): consistent capture, content-addressed encrypted chunks, S3 client with SigV4 for R2, 7 daily snapshots, verify by restore; backup routes; restore command | todo | 7.3, 3.1 | 30 h 0 min | backup and restore test, scratch server starts on restored data, `GET /api/backups` shape kept | answered (D-142) |
-| 7.9 | Monitors, alert mail, telemetry, TLS observation tasks | built 2026-12-03 (D-204, D-206, D-207) | 7.3 | 6 h 0 min | monitor and alert tests pass | |
+| 7.9 | Monitors, alert mail, telemetry, TLS observation tasks | built 2026-12-03 (D-204, D-206, D-207; break-test fixed, D-209) | 7.3 | 6 h 0 min | monitor and alert tests pass | |
 | 7.10 | Deleted-mailbox archive (AES-GCM), expiry task, restore | todo | 7.4 | 5 h 0 min | recovery tests pass | archive key custody |
 | 7.11 | Boot-time DNS update (task or unit) | built 2026-12-03 (D-208; live run with 7.1 or the deploy) | 7.2 | 2 h 0 min | IP-change test | |
 | 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6), CSRF header in `api.ts` (01 section 7.5) | todo | 7.7 | 9 h 30 min | lint, typecheck, `make reads`, `make browser` | |

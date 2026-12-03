@@ -33,12 +33,14 @@ impl Monitor {
     /// The Server and Overview pages' diagnostics at `now`.
     #[must_use]
     pub fn diagnostics(&self, now: i64) -> Value {
+        // The host numbers first: `/proc` and `statvfs` need no store.
+        let summary = self.summary(now);
         let store = lock(&self.0.store);
         let sender = self.0.relay.code_sender();
         json!({
             "host": {
                 "protocol": 1,
-                "summary": self.summary(now),
+                "summary": summary,
                 "maddy": inventory(&store, now).unwrap_or_else(|_| unknown_at("store_unavailable", now)),
                 "unresolved": [],
             },

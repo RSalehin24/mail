@@ -13,7 +13,7 @@ fn event(name: &str, condition: &str, at: i64) -> AlertEvent {
 }
 
 #[test]
-fn events_are_counted_per_kind_over_a_window_and_pruned() {
+fn events_are_counted_per_kind_and_old_ones_go_with_each_new_one() {
     let mut fixture = fixture();
     let store = &mut fixture.store;
     for at in [NOW - 4000, NOW - 10, NOW] {
@@ -30,7 +30,7 @@ fn events_are_counted_per_kind_over_a_window_and_pruned() {
         store.events_since(Event::RelayRefusal, NOW).expect("count"),
         1
     );
-    store.prune_events(NOW - 3600).expect("prune");
+    // The event at NOW - 4000 went when the one at NOW came.
     assert_eq!(
         store.events_since(Event::SignInFailure, 0).expect("count"),
         2

@@ -72,6 +72,9 @@ fn hint(name: &str, condition: &str) -> &'static str {
     }
     match name {
         "host_capacity" => "Free disk space or inodes on the server before mail stops arriving.",
+        "external_tls_993" | "external_tls_443" if condition == "unknown" => {
+            "The served certificate could not be read. Check the certificate in the server log."
+        }
         "external_tls_993" | "external_tls_443" => {
             "The certificate was not renewed in time. Check the renewal in the server log."
         }

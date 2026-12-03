@@ -323,6 +323,7 @@ impl Authenticator {
     fn verified_password(&self, credentials: &Credentials, now: i64) -> Result<Admin, AuthError> {
         self.reserve(&credentials.peer, now)?;
         if mailadmin_auth::check_master_password(&credentials.password).is_err() {
+            self.count_failure(now);
             return Err(AuthError::InvalidPassword);
         }
         let before = self.admin()?;

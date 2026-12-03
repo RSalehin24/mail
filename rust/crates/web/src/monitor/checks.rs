@@ -14,8 +14,9 @@ pub(crate) const INODE_FREE_MINIMUM: u64 = 10_000;
 const DAY: i64 = 86_400;
 const CERTIFICATE_WARNING_DAYS: i64 = 21;
 const CERTIFICATE_CRITICAL_DAYS: i64 = 7;
-/// The window failed sign-ins and relay refusals are counted over.
-pub(crate) const WINDOW_SECONDS: i64 = 3600;
+/// The window failed sign-ins and relay refusals are counted over: as long as the store keeps
+/// them.
+pub(crate) const WINDOW_SECONDS: i64 = mailadmin_store::EVENT_RETENTION_SECONDS;
 const SIGN_IN_FAILURE_LIMIT: i64 = 20;
 const QUEUE_WAITING_LIMIT: i64 = 100;
 const QUEUE_AGE_LIMIT: i64 = 3600;

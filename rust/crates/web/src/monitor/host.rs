@@ -33,16 +33,22 @@ pub(crate) struct Disk {
 struct CpuReading {
     total: u64,
     idle: u64,
-    logical: usize,
     at: Instant,
     unix: f64,
 }
 
-/// Reads the host's numbers, remembering the last CPU reading to compare against.
+/// The last CPU reading and the fields made from it.
+#[derive(Debug)]
+struct CpuSample {
+    reading: CpuReading,
+    fields: Map<String, Value>,
+}
+
+/// Reads the host's numbers, remembering the last CPU sample to compare against.
 #[derive(Debug)]
 pub(crate) struct HostProbe {
     data_directory: PathBuf,
-    last: Mutex<Option<CpuReading>>,
+    last: Mutex<Option<CpuSample>>,
 }
 
 impl HostProbe {
@@ -92,33 +98,34 @@ impl HostProbe {
         fields
     }
 
-    /// CPU ticks, with the utilisation since the last reading when it is 1 to 3 s old.
+    /// CPU ticks, with the utilisation since the last reading when it is 1 to 3 s old. A
+    /// sample younger than 1 s is given again whole, utilisation included (00-INVENTORY 8.1).
     fn cpu(&self, unix: f64) -> Option<Map<String, Value>> {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        let reading = match *last {
-            Some(previous) if now.duration_since(previous.at) < SAMPLE_MIN => previous,
-            _ => {
-                let (total, idle, logical) = cpu_ticks(&read("/proc/stat")?)?;
-                CpuReading {
-                    total,
-                    idle,
-                    logical,
-                    at: now,
-                    unix,
-                }
-            }
+        if let Some(sample) = last.as_ref()
+            && now.duration_since(sample.reading.at) < SAMPLE_MIN
+        {
+            return Some(sample.fields.clone());
+        }
+        let (total, idle, logical) = cpu_ticks(&read("/proc/stat")?)?;
+        let reading = CpuReading {
+            total,
+            idle,
+            at: now,
+            unix,
         };
         let mut fields = Map::new();
-        fields.insert("cpu_total_ticks".into(), json!(reading.total));
-        fields.insert("cpu_idle_ticks".into(), json!(reading.idle));
-        fields.insert("cpu_logical_count".into(), json!(reading.logical));
-        if let Some(previous) = *last {
-            utilisation(&mut fields, (previous, reading));
+        fields.insert("cpu_total_ticks".into(), json!(total));
+        fields.insert("cpu_idle_ticks".into(), json!(idle));
+        fields.insert("cpu_logical_count".into(), json!(logical));
+        if let Some(previous) = last.as_ref() {
+            utilisation(&mut fields, (previous.reading, reading));
         }
-        if last.is_none_or(|previous| previous.at != reading.at) {
-            *last = Some(reading);
-        }
+        *last = Some(CpuSample {
+            reading,
+            fields: fields.clone(),
+        });
         Some(fields)
     }
 }
@@ -205,7 +212,6 @@ mod tests {
         let reading = |total, idle, after| CpuReading {
             total,
             idle,
-            logical: 1,
             at: start + Duration::from_millis(after),
             unix: 0.0,
         };
@@ -221,6 +227,18 @@ mod tests {
             (reading(100, 50, 0), reading(200, 125, 4000)),
         );
         assert!(too_late.is_empty());
+    }
+
+    #[test]
+    fn a_sample_younger_than_a_second_is_given_again_whole() {
+        let probe = HostProbe::new(std::env::temp_dir());
+        let first = probe.cpu(1.0).expect("cpu");
+        std::thread::sleep(Duration::from_millis(1100));
+        let second = probe.cpu(2.1).expect("cpu");
+        let again = probe.cpu(2.5).expect("cpu");
+        assert_eq!(second, again);
+        assert!(second.contains_key("cpu_utilization_percent"));
+        assert!(!first.contains_key("cpu_utilization_percent"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub use forwarding::Forwarding;
 pub use forwarding_admin::{RuleChange, RuleRow};
 pub use mailboxes::{Mailbox, NewMailbox, Operation, Outcome};
 pub use messages::{Flags, Message, NewMessage, Uid};
-pub use monitoring::{AlertEvent, Event, PendingAlert, QueueHealth};
+pub use monitoring::{AlertEvent, EVENT_RETENTION_SECONDS, Event, PendingAlert, QueueHealth};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
 pub use relay::{RelayChange, RelayTest, SavedRelay, TestPage};
