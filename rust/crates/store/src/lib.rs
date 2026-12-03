@@ -25,6 +25,7 @@ mod relay;
 mod reserve;
 mod schema;
 mod sign_in;
+mod snapshot;
 mod store;
 
 pub use accounts::AccountId;
@@ -45,6 +46,7 @@ pub use sign_in::{
     Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
     TotpReplacement,
 };
+pub use snapshot::{DATABASE_FILE, referenced_files};
 pub use store::{RepairReport, Store};
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use mailadmin_core::hex;
+use mailadmin_core::{from_hex, hex};
 
 const FILE_NAME: &str = "keys";
 const KEY_BYTES: usize = 32;
@@ -170,16 +170,6 @@ fn create(data_directory: &Path) -> Result<(), KeyError> {
     fs::rename(&staged, data_directory.join(FILE_NAME))?;
     File::open(data_directory)?.sync_all()?;
     Ok(())
-}
-
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|start| u8::from_str_radix(text.get(start..start + 2)?, 16).ok())
-        .collect()
 }
 
 #[cfg(test)]

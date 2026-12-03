@@ -1095,6 +1095,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailadmin-backup"
+version = "0.0.1"
+dependencies = [
+ "argon2",
+ "aws-lc-rs",
+ "mailadmin-core",
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "mailadmin-core"
 version = "0.0.1"
 dependencies = [

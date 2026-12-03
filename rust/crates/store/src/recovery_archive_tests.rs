@@ -172,3 +172,27 @@ fn the_policy_changes_only_from_its_current_revision() {
         Err(StoreError::RevisionChanged)
     ));
 }
+
+#[test]
+fn a_snapshot_lists_exactly_the_files_its_database_refers_to() {
+    let mut fixture = fixture();
+    let mailbox = address("mail@rsalehin24.me");
+    let store = &mut fixture.store;
+    store
+        .deliver(fixture.inbox, message(b"Subject: one\r\n\r\nfirst\r\n"))
+        .expect("deliver");
+    let copy = fixture.directory.path().join("copy.db");
+    let files = store.snapshot_to(&copy).expect("snapshot");
+    assert_eq!(files.len(), 1);
+    let file = files.first().expect("file");
+    assert!(file.starts_with("mail/mail@rsalehin24.me/"), "{file}");
+    assert!(fixture.directory.path().join(file).is_file());
+    let plain = store.export_mailbox(&mailbox, ID).expect("export");
+    store
+        .delete_to_archive(&deletion(&mailbox, ID), &plain)
+        .expect("delete");
+    let files = store
+        .snapshot_to(&fixture.directory.path().join("again.db"))
+        .expect("snapshot");
+    assert_eq!(files, [format!("archive/{ID}.enc")]);
+}

@@ -13,7 +13,7 @@ use crate::{StoreError, reserve, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const PRIVATE_FILE: u32 = 0o600;
-const DATABASE: &str = "mailadmin.db";
+use crate::snapshot::DATABASE_FILE as DATABASE;
 
 /// The mail store of one data directory. Holds an exclusive lock for as long as it lives, so
 /// repair can never run beside another process's delivery.
