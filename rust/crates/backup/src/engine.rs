@@ -325,15 +325,20 @@ impl Engine {
         Ok((removed, deleted))
     }
 
-    /// The newest snapshot's id, if any.
-    pub async fn latest(&self) -> Result<Option<String>, BackupError> {
+    /// The snapshots in the bucket, oldest first.
+    pub async fn snapshot_ids(&self) -> Result<Vec<String>, BackupError> {
         Ok(self
             .objects
             .list(SNAPSHOTS)
             .await?
             .into_iter()
             .filter_map(|item| item.key.strip_prefix(SNAPSHOTS).map(str::to_owned))
-            .max())
+            .collect())
+    }
+
+    /// The newest snapshot's id, if any.
+    pub async fn latest(&self) -> Result<Option<String>, BackupError> {
+        Ok(self.snapshot_ids().await?.into_iter().max())
     }
 }
 

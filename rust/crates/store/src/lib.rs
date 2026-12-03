@@ -7,6 +7,7 @@
 
 mod accounts;
 mod admin;
+mod backups;
 mod domains;
 mod error;
 mod files;
@@ -30,6 +31,7 @@ mod store;
 
 pub use accounts::AccountId;
 pub use admin::{Admin, Expiring, Initialization};
+pub use backups::{BackupRun, SnapshotRow};
 pub use domains::DomainRow;
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
@@ -49,6 +51,8 @@ pub use sign_in::{
 pub use snapshot::{DATABASE_FILE, referenced_files};
 pub use store::{RepairReport, Store};
 
+#[cfg(test)]
+mod backup_catalog_tests;
 #[cfg(test)]
 mod domain_tests;
 #[cfg(test)]

@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     FORWARD_FLAG_SCHEMA,
     MONITOR_SCHEMA,
     RECOVERY_SCHEMA,
+    BACKUP_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -266,6 +267,28 @@ CREATE TABLE recovery_records (
 CREATE INDEX recovery_records_by_time ON recovery_records (deleted_at);
 ";
 
+/// Backups (7.8): one row per run (the old `jobs`) and one per snapshot in the bucket (the
+/// old catalog), for `GET /api/backups`, the Server page and the backup alert.
+const BACKUP_SCHEMA: &str = "
+CREATE TABLE backup_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    snapshot TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE backup_snapshots (
+    id TEXT PRIMARY KEY,
+    cutoff INTEGER NOT NULL,
+    observed INTEGER NOT NULL,
+    verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+    files INTEGER NOT NULL,
+    missing INTEGER NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -311,7 +334,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 10);
+        assert_eq!(read("PRAGMA user_version"), 11);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

@@ -266,7 +266,7 @@ fn require_account(connection: &Connection, account: AccountId) -> Result<(), St
 
 /// UIDVALIDITY values only ever increase, so a folder recreated within the same second
 /// still gets a new value.
-fn next_uidvalidity(transaction: &Transaction<'_>, now: i64) -> Result<u32, StoreError> {
+pub(crate) fn next_uidvalidity(transaction: &Transaction<'_>, now: i64) -> Result<u32, StoreError> {
     let last: Option<i64> = transaction
         .query_row(
             "SELECT value FROM meta WHERE key = 'uidvalidity'",
