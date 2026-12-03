@@ -68,11 +68,21 @@ impl Client {
 
     /// A state change inside a session: cookie and CSRF token.
     pub async fn post_in(&self, session: &Session, path: &str, body: Value) -> Reply {
+        self.send_in(session, ("POST", path), body).await
+    }
+
+    /// A request with the session cookie and CSRF token.
+    pub async fn send_in(
+        &self,
+        session: &Session,
+        (method, path): (&str, &str),
+        body: Value,
+    ) -> Reply {
         let headers = format!(
             "Cookie: {}\r\nX-CSRF-Token: {}\r\n",
             session.cookie, session.csrf
         );
-        self.send("POST", path, &headers, &body).await
+        self.send(method, path, &headers, &body).await
     }
 
     pub async fn get_in(&self, session: &Session, path: &str) -> Reply {

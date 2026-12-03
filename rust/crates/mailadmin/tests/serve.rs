@@ -106,6 +106,26 @@ fn the_address_update_needs_its_token_before_anything_starts() {
     assert!(String::from_utf8_lossy(&dry_run.stderr).contains("needs cloudflare_dns_token"));
 }
 
+#[test]
+fn restore_mailbox_needs_an_existing_store_and_an_id() {
+    let usage = Command::new(PROGRAM)
+        .args(["restore-mailbox", "/nonexistent"])
+        .output()
+        .expect("run");
+    assert!(!usage.status.success());
+    assert!(String::from_utf8_lossy(&usage.stderr).contains("usage: restore-mailbox"));
+    let missing = Command::new(PROGRAM)
+        .args([
+            "restore-mailbox",
+            "/nonexistent",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+        ])
+        .output()
+        .expect("run");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no mail store"));
+}
+
 /// Sends one request to the dashboard over TLS, trusting only `chain`, and returns the reply.
 fn https_get(address: std::net::SocketAddr, chain: &[u8], path: &str) -> String {
     use rustls::pki_types::pem::PemObject;

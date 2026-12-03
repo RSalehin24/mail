@@ -317,7 +317,7 @@ impl Store {
 }
 
 /// Writes one message row, which takes the folder's next UID.
-fn insert(
+pub(crate) fn insert(
     transaction: &Transaction<'_>,
     (folder, file): (FolderId, &str),
     message: NewMessage<'_>,

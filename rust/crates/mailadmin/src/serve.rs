@@ -24,6 +24,7 @@ use mailadmin_web::http::{
 };
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::monitor::{Monitor, MonitorParts, run_monitors};
+use mailadmin_web::recovery::RecoveryDesk;
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
@@ -269,6 +270,7 @@ fn web_server(
         Arc::clone(&keys),
         (&config.hostname, Arc::clone(&roots)),
     );
+    let recovery = RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys));
     let relay = RelayDesk::new(DeskParts {
         source,
         store: Arc::clone(&store),
@@ -292,6 +294,7 @@ fn web_server(
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
         monitor: monitor.clone(),
+        recovery,
         hostname: config.hostname.clone(),
     };
     let routes = router(

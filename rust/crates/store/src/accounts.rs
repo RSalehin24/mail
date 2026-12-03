@@ -145,7 +145,7 @@ fn require_domain(transaction: &Transaction<'_>, domain: &str) -> Result<(), Sto
     found.map(|_| ()).ok_or(StoreError::UnknownDomain)
 }
 
-fn find(
+pub(crate) fn find(
     connection: &rusqlite::Connection,
     address: &Address,
 ) -> Result<Option<AccountId>, StoreError> {

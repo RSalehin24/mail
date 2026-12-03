@@ -169,7 +169,7 @@ fn mailbox_from(row: &Row<'_>) -> rusqlite::Result<Mailbox> {
 }
 
 /// Whether this request ran before; the same id for another action or mailbox is a conflict.
-fn repeated(
+pub(crate) fn repeated(
     connection: &Connection,
     operation: &Operation<'_>,
     action: &str,
@@ -191,7 +191,7 @@ fn repeated(
 }
 
 /// Records the request and its audit line, and commits.
-fn finish(
+pub(crate) fn finish(
     transaction: Transaction<'_>,
     operation: &Operation<'_>,
     action: &str,

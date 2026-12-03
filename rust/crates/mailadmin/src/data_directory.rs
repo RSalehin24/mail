@@ -8,6 +8,15 @@ use mailadmin_store::{Store, StoreError};
 
 /// Opens the store in an existing directory. A command run as another user (say with `sudo`)
 /// would leave files the server cannot read, so only the directory's owner may do this.
+/// Opens a store that must exist already: `Store::open` creates what is missing, and a
+/// mistyped path must not create an empty store.
+pub fn open_existing(directory: &str) -> Result<Store, Box<dyn Error>> {
+    if !Path::new(directory).join("mailadmin.db").is_file() {
+        return Err(format!("no mail store in {directory}").into());
+    }
+    open(directory)
+}
+
 pub fn open(directory: &str) -> Result<Store, Box<dyn Error>> {
     let path = Path::new(directory);
     let owner = std::fs::metadata(path)

@@ -9,6 +9,7 @@ pub mod mailboxes;
 pub mod monitor;
 pub mod notices;
 mod offer;
+pub mod recovery;
 pub mod relay;
 pub mod relay_desk;
 pub mod sign_in;

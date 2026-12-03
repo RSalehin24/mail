@@ -99,6 +99,32 @@ impl SecretKeys {
             .map_err(|_| KeyError::Unreadable)
     }
 
+    /// Encrypts bytes for one purpose: the nonce, then the ciphertext and tag (deleted-mailbox
+    /// archives, D-191, which would double in size as text).
+    pub fn seal_bytes(&self, value: &[u8], purpose: &str) -> Result<Vec<u8>, KeyError> {
+        let mut data = value.to_vec();
+        let nonce = self
+            .sealing
+            .seal_in_place_append_tag(Aad::from(purpose.as_bytes()), &mut data)
+            .map_err(|_| KeyError::Crypto)?;
+        let mut sealed = nonce.as_ref().to_vec();
+        sealed.append(&mut data);
+        Ok(sealed)
+    }
+
+    /// Reverses `seal_bytes` for the same purpose.
+    pub fn open_bytes(&self, sealed: &[u8], purpose: &str) -> Result<Vec<u8>, KeyError> {
+        let (nonce, ciphertext) = sealed
+            .split_at_checked(NONCE_LEN)
+            .ok_or(KeyError::Unreadable)?;
+        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| KeyError::Unreadable)?;
+        let mut ciphertext = ciphertext.to_vec();
+        self.sealing
+            .open_in_place(nonce, Aad::from(purpose.as_bytes()), &mut ciphertext)
+            .map(|plain| plain.to_vec())
+            .map_err(|_| KeyError::Unreadable)
+    }
+
     /// A keyed digest of `value` that differs for every purpose.
     #[must_use]
     pub fn digest(&self, value: &str, purpose: &str) -> String {
@@ -176,6 +202,25 @@ mod tests {
             keys.open(&sealed, "enrollment"),
             Err(KeyError::Unreadable)
         ));
+    }
+
+    #[test]
+    fn sealed_bytes_open_only_for_their_purpose_and_unaltered() {
+        let (_directory, keys) = keys();
+        let sealed = keys
+            .seal_bytes(b"archive", "deleted-mailbox:1")
+            .expect("seal");
+        assert_eq!(
+            keys.open_bytes(&sealed, "deleted-mailbox:1").expect("open"),
+            b"archive"
+        );
+        assert!(keys.open_bytes(&sealed, "deleted-mailbox:2").is_err());
+        let mut altered = sealed.clone();
+        if let Some(last) = altered.last_mut() {
+            *last ^= 1;
+        }
+        assert!(keys.open_bytes(&altered, "deleted-mailbox:1").is_err());
+        assert!(keys.open_bytes(&sealed[..5], "deleted-mailbox:1").is_err());
     }
 
     #[test]

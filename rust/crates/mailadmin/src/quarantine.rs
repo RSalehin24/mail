@@ -4,7 +4,6 @@
 
 use std::error::Error;
 use std::fmt::Write as _;
-use std::path::Path;
 
 use mailadmin_core::Address;
 use mailadmin_store::{Restored, Store};
@@ -16,22 +15,20 @@ type Outcome = Result<String, Box<dyn Error>>;
 /// Runs `list DATA_DIR` or `restore DATA_DIR ID [MAILBOX]`.
 pub fn run(arguments: &[&str]) -> Outcome {
     match arguments {
-        ["list", directory] => list(&open(directory)?),
-        ["restore", directory, id] => restore(&mut open(directory)?, id, None),
+        ["list", directory] => list(&data_directory::open_existing(directory)?),
+        ["restore", directory, id] => {
+            restore(&mut data_directory::open_existing(directory)?, id, None)
+        }
         ["restore", directory, id, mailbox] => {
             let mailbox = Address::parse(mailbox)?;
-            restore(&mut open(directory)?, id, Some(&mailbox))
+            restore(
+                &mut data_directory::open_existing(directory)?,
+                id,
+                Some(&mailbox),
+            )
         }
         _ => Err("usage: quarantine list DATA_DIR | restore DATA_DIR ID [MAILBOX]".into()),
     }
-}
-
-fn open(directory: &str) -> Result<Store, Box<dyn Error>> {
-    // `Store::open` creates what is missing; a mistyped path must not create an empty store.
-    if !Path::new(directory).join("mailadmin.db").is_file() {
-        return Err(format!("no mail store in {directory}").into());
-    }
-    data_directory::open(directory)
 }
 
 fn list(store: &Store) -> Outcome {

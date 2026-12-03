@@ -18,6 +18,7 @@ use crate::domains::DomainsDesk;
 use crate::forwarding::ForwardingDesk;
 use crate::mailboxes::Mailboxes;
 use crate::monitor::Monitor;
+use crate::recovery::RecoveryDesk;
 use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
 
@@ -42,6 +43,8 @@ pub struct Dashboard {
     pub domains: DomainsDesk,
     /// Host numbers and alerts.
     pub monitor: Monitor,
+    /// Deleted mailboxes.
+    pub recovery: RecoveryDesk,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
 }

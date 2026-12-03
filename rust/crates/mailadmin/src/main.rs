@@ -9,6 +9,7 @@ mod data_directory;
 mod dns_update;
 mod health;
 mod quarantine;
+mod restore_mailbox;
 mod secrets;
 mod selftest;
 mod serve;
@@ -23,7 +24,9 @@ const USAGE: &str =
        \
                      mailadmin bootstrap DATA_DIR
        \
-                     mailadmin dns-update --config FILE [--secrets FILE] [--dry-run]";
+                     mailadmin dns-update --config FILE [--secrets FILE] [--dry-run]
+       \
+                     mailadmin restore-mailbox DATA_DIR ID";
 const DEFAULT_TEST_ADDRESS: &str = "127.0.0.1:0";
 
 fn main() -> ExitCode {
@@ -43,6 +46,7 @@ fn main() -> ExitCode {
         ["quarantine", rest @ ..] => report(quarantine::run(rest)),
         ["bootstrap", rest @ ..] => report(bootstrap::run(rest)),
         ["dns-update", rest @ ..] => report(dns_update::run(rest)),
+        ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
         ["serve", "--config", path] => report_failure(serve::run(path)),
         ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
         ["serve", "--test-mode", address] => run_test_server(address),

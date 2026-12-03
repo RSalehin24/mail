@@ -20,6 +20,7 @@ mod monitoring;
 mod outbound;
 mod quarantine;
 mod recipients;
+mod recovery;
 mod relay;
 mod reserve;
 mod schema;
@@ -38,6 +39,7 @@ pub use messages::{Flags, Message, NewMessage, Uid};
 pub use monitoring::{AlertEvent, EVENT_RETENTION_SECONDS, Event, PendingAlert, QueueHealth};
 pub use outbound::{Due, NewOutbound, Outbound, OutboundId};
 pub use quarantine::{Quarantined, Restored};
+pub use recovery::{Deletion, RecoveryPolicy, RecoveryRecord};
 pub use relay::{RelayChange, RelayTest, SavedRelay, TestPage};
 pub use sign_in::{
     Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
@@ -57,6 +59,8 @@ mod mailbox_tests;
 mod monitoring_tests;
 #[cfg(test)]
 mod outbound_tests;
+#[cfg(test)]
+mod recovery_archive_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]

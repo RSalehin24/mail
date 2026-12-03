@@ -21,6 +21,7 @@ use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::monitor::{Monitor, MonitorParts};
+use mailadmin_web::recovery::RecoveryDesk;
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
@@ -204,6 +205,7 @@ fn over(
             (DOMAIN, HOST),
         ),
         monitor,
+        recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         hostname: HOST.to_owned(),
     };
     Parts {

@@ -8,6 +8,7 @@ mod error;
 mod forwarding_routes;
 mod mailbox_routes;
 mod monitor_routes;
+mod recovery_routes;
 mod relay_routes;
 mod router;
 mod server;

@@ -75,6 +75,15 @@ pub enum StoreError {
     /// A mailbox or rule still uses the domain.
     #[error("domain in use")]
     DomainInUse,
+    /// The mailbox is larger than an archive may be (32 MiB, 2,000 messages).
+    #[error("mailbox too large to archive")]
+    ArchiveTooLarge,
+    /// The deleted mailbox was restored or its archive expired.
+    #[error("deleted mailbox no longer recoverable")]
+    RecoveryUnavailable,
+    /// The policy breaks its limits.
+    #[error("invalid recovery policy")]
+    InvalidPolicy,
     /// Too many alert mails wait already (256); the condition is looked at again next round.
     #[error("notification outbox full")]
     AlertOutboxFull,

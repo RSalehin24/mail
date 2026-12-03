@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     RELAY_SCHEMA,
     FORWARD_FLAG_SCHEMA,
     MONITOR_SCHEMA,
+    RECOVERY_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -238,6 +239,33 @@ CREATE TABLE alert_outbox (
 CREATE INDEX alert_outbox_due ON alert_outbox (next_attempt);
 ";
 
+/// Deleted mailboxes (7.10): the deletion policy, the mailboxes it protects, and one record
+/// per deletion; archives live in `archive/<id>.enc`.
+const RECOVERY_SCHEMA: &str = "
+CREATE TABLE recovery_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    permanent_deletion_enabled INTEGER NOT NULL DEFAULT 0
+        CHECK (permanent_deletion_enabled IN (0, 1)),
+    default_retention TEXT NOT NULL DEFAULT '7_days'
+);
+INSERT INTO recovery_policy (id) VALUES (1);
+CREATE TABLE recovery_protected (email TEXT PRIMARY KEY, reason TEXT NOT NULL);
+CREATE TABLE recovery_records (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('deleted', 'restored', 'removed')),
+    retention TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    deadline INTEGER,
+    policy_revision INTEGER NOT NULL,
+    display_name TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX recovery_records_by_time ON recovery_records (deleted_at);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -283,7 +311,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 9);
+        assert_eq!(read("PRAGMA user_version"), 10);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

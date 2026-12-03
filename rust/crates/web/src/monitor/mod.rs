@@ -104,6 +104,15 @@ impl Monitor {
                 other => other?,
             }
         }
+        // Deleted mailboxes whose retention is over lose their archive (old daily timer).
+        let expired = store.expire_archives(now)?;
+        if expired > 0 {
+            tracing::info!(
+                component = "recovery",
+                archives = expired,
+                "expired archives removed"
+            );
+        }
         Ok(())
     }
 
