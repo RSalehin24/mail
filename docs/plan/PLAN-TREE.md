@@ -105,7 +105,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.4 | Mailbox routes (create, refusing reserved names, password, delete with retention, restore, list), idempotency by `request_id` | built 2026-12-03 (D-194; delete, retention and restore with 7.10) | 7.3, 3.3 | 10 h 0 min | `test_api`, `test_mailbox_validation` pass | |
 | 7.5 | Relay settings, delivery test, quota (Brevo credits), history | built 2026-12-03 (D-195 to D-199; live delivery test arrived) | 7.3, 6.3 | 6 h 0 min | relay tests pass | |
 | 7.6 | Forwarding routes and Cloudflare Worker sync (full-address table) | built 2026-12-03 (D-200: direct MX, no Worker sync; D-201) | 7.3, 6.5 | 6 h 0 min | forwarding tests pass | answered (D-200) |
-| 7.7 | Domains: table, API, checks, background refresh (04) | built 2026-12-03 (D-203) | 7.3 | 8 h 0 min | domain golden JSON, DNS checks with fake resolver | |
+| 7.7 | Domains: table, API, checks, background refresh (04) | built 2026-12-03 (D-203; break-test fixed, D-205) | 7.3 | 8 h 0 min | domain golden JSON, DNS checks with fake resolver | |
 | 7.8 | Native backup (02 section 11): consistent capture, content-addressed encrypted chunks, S3 client with SigV4 for R2, 7 daily snapshots, verify by restore; backup routes; restore command | todo | 7.3, 3.1 | 30 h 0 min | backup and restore test, scratch server starts on restored data, `GET /api/backups` shape kept | answered (D-142) |
 | 7.9 | Monitors, alert mail, telemetry, TLS observation tasks | todo | 7.3 | 6 h 0 min | monitor and alert tests pass | |
 | 7.10 | Deleted-mailbox archive (AES-GCM), expiry task, restore | todo | 7.4 | 5 h 0 min | recovery tests pass | archive key custody |

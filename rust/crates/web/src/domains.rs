@@ -131,38 +131,41 @@ pub struct Names<'a> {
     pub mail_host: &'a str,
 }
 
-/// The checks of one domain and the records that would fix the failing ones.
-pub async fn run_checks(dns: &dyn DomainDns, names: Names<'_>, known: bool) -> Value {
+/// The checks of one domain and the records that would fix the failing ones. `previous` is the
+/// domain's state before: a check that could not look a record up decides nothing, so a domain
+/// keeps its state until every gating check is `ok` or one fails (04 section 5).
+pub async fn run_checks(dns: &dyn DomainDns, names: Names<'_>, previous: &str) -> Value {
     let checks = [
         ("mx", mx(dns, names).await),
         ("spf", spf(dns, names.domain).await),
         ("dkim", dkim(dns, names.domain).await),
         ("dmarc", dmarc(dns, names).await),
-        (
-            "server",
-            if known {
-                Check::OK
-            } else {
-                Check::fail("not_served")
-            },
-        ),
+        // Every domain in the table is served here (D-203).
+        ("server", Check::OK),
     ];
     let records: Vec<Value> = checks
         .iter()
         .filter(|(_, check)| check.state == "fail")
         .filter_map(|(key, _)| record_for(key, names))
         .collect();
-    let active = GATING.iter().all(|key| {
-        checks
-            .iter()
-            .any(|(name, check)| name == key && check.state == "ok")
-    });
+    let gating: Vec<&str> = checks
+        .iter()
+        .filter(|(name, _)| GATING.contains(name))
+        .map(|(_, check)| check.state)
+        .collect();
+    let state = if gating.contains(&"fail") {
+        "pending"
+    } else if gating.contains(&"unknown") {
+        previous
+    } else {
+        "active"
+    };
     let map: serde_json::Map<String, Value> = checks
         .iter()
         .map(|(key, check)| ((*key).to_owned(), check.json()))
         .collect();
     json!({
-        "state": if active { "active" } else { "pending" },
+        "state": state,
         "checks": map,
         "records": records,
     })
@@ -170,11 +173,9 @@ pub async fn run_checks(dns: &dyn DomainDns, names: Names<'_>, known: bool) -> V
 
 async fn mx(dns: &dyn DomainDns, names: Names<'_>) -> Check {
     match dns.mx(names.domain).await {
-        Lookup::Found(hosts)
-            if hosts.iter().all(|host| host == names.mail_host) && !hosts.is_empty() =>
-        {
-            Check::OK
-        }
+        // A name that is a CNAME answers with no MX at all.
+        Lookup::Found(hosts) if hosts.is_empty() => Check::fail("record_missing"),
+        Lookup::Found(hosts) if hosts.iter().all(|host| host == names.mail_host) => Check::OK,
         Lookup::Found(_) => Check::fail("wrong_target"),
         Lookup::Missing => Check::fail("record_missing"),
         Lookup::Failed => Check::unknown("lookup_failed"),
@@ -187,23 +188,29 @@ async fn spf(dns: &dyn DomainDns, domain: &str) -> Check {
         Lookup::Missing => return Check::fail("record_missing"),
         Lookup::Failed => return Check::unknown("lookup_failed"),
     };
-    let spf: Vec<&String> = records
-        .iter()
-        .filter(|record| record.to_ascii_lowercase().starts_with("v=spf1"))
-        .collect();
+    let spf: Vec<&String> = records.iter().filter(|record| is_spf(record)).collect();
     match spf.as_slice() {
         [] => Check::fail("record_missing"),
+        // `+` is the default qualifier, so `+include:` is the same term.
         [one]
             if one
                 .to_ascii_lowercase()
                 .split_whitespace()
-                .any(|term| term == BREVO_SPF) =>
+                .any(|term| term.strip_prefix('+').unwrap_or(term) == BREVO_SPF) =>
         {
             Check::OK
         }
         [_] => Check::fail("missing_include"),
         _ => Check::fail("multiple_records"),
     }
+}
+
+/// An SPF record: exactly `v=spf1`, then a space or the end (RFC 7208 section 4.5).
+fn is_spf(record: &str) -> bool {
+    let lower = record.to_ascii_lowercase();
+    lower
+        .strip_prefix("v=spf1")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 async fn dkim(dns: &dyn DomainDns, domain: &str) -> Check {
@@ -235,10 +242,13 @@ async fn dmarc(dns: &dyn DomainDns, names: Names<'_>) -> Check {
 
 async fn has_dmarc(dns: &dyn DomainDns, domain: &str) -> Lookup<bool> {
     match dns.txt(&format!("_dmarc.{domain}")).await {
+        // More than one record means no policy (RFC 7489 section 6.6.3).
         Lookup::Found(records) => Lookup::Found(
             records
                 .iter()
-                .any(|record| record.to_ascii_uppercase().starts_with("V=DMARC1")),
+                .filter(|record| record.to_ascii_uppercase().starts_with("V=DMARC1"))
+                .count()
+                == 1,
         ),
         Lookup::Missing => Lookup::Found(false),
         Lookup::Failed => Lookup::Failed,
@@ -326,6 +336,7 @@ impl DomainsDesk {
 
     /// Checks a domain now, at most once per five seconds, and records the result.
     pub async fn check(&self, name: &str, now: i64) -> Result<DomainRow, DomainError> {
+        self.get(name)?;
         self.take_turn(name)?;
         self.refresh(name, now).await
     }
@@ -334,7 +345,10 @@ impl DomainsDesk {
     pub async fn check_all(&self, now: i64) {
         let names: Vec<String> = match self.list() {
             Ok(domains) => domains.into_iter().map(|domain| domain.name).collect(),
-            Err(_) => return,
+            Err(error) => {
+                tracing::warn!(component = "domains", %error, "listing domains failed");
+                return;
+            }
         };
         for name in names {
             if let Err(error) = self.refresh(&name, now).await {
@@ -346,16 +360,13 @@ impl DomainsDesk {
     /// Checks a domain now without taking its turn: the server's own checks (the first one
     /// after adding, the background refresh) never make the owner's check wait.
     pub async fn refresh(&self, name: &str, now: i64) -> Result<DomainRow, DomainError> {
-        let known = self.lock()?.domain(name)?.is_some();
-        if !known {
-            return Err(DomainError::NotFound);
-        }
+        let previous = self.get(name)?.state;
         let names = Names {
             domain: name,
             primary: &self.primary,
             mail_host: &self.mail_host,
         };
-        let report = run_checks(self.dns.as_ref(), names, known).await;
+        let report = run_checks(self.dns.as_ref(), names, &previous).await;
         let state = report
             .get("state")
             .and_then(Value::as_str)
@@ -368,6 +379,8 @@ impl DomainsDesk {
     fn take_turn(&self, name: &str) -> Result<(), DomainError> {
         let mut last = self.last_check.lock().map_err(|_| DomainError::Internal)?;
         let now = Instant::now();
+        // Only names checked in the last few seconds matter; the rest would only pile up.
+        last.retain(|_, at| now.duration_since(*at) < CHECK_SPACING);
         if last
             .get(name)
             .is_some_and(|at| now.duration_since(*at) < CHECK_SPACING)

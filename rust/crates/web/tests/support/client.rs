@@ -20,6 +20,7 @@ pub struct Client {
     pub store: Arc<Mutex<Store>>,
     pub keys: Arc<SecretKeys>,
     pub dns: Arc<super::FakeDns>,
+    pub domains: mailadmin_web::domains::DomainsDesk,
 }
 
 impl Client {
@@ -32,6 +33,7 @@ impl Client {
     pub fn trusting(roots: Arc<ClientConfig>) -> (Self, String) {
         let directory = tempfile::tempdir().expect("directory");
         let (parts, token) = awaiting_setup_with(directory.path(), (Assets::new([]), roots));
+        let domains = parts.dashboard.domains.clone();
         let app = router(
             Boundary::new(HOST, BoundaryLimits::default()),
             parts.dashboard,
@@ -42,6 +44,7 @@ impl Client {
             store: parts.store,
             keys: parts.keys,
             dns: parts.dns,
+            domains,
         };
         (client, token.expose().clone())
     }

@@ -265,3 +265,92 @@ async fn removing_needs_reauth_and_an_unused_domain() {
     let gone = delete(&client, &session, "/api/domains/cloud.rsalehin24.me").await;
     gone.assert_error(404, "domain_not_found");
 }
+
+async fn check_now(client: &Client, session: &Session, domain: &str) -> Value {
+    let path = format!("/api/domains/{domain}/check");
+    let reply = client.post_in(session, &path, json!({})).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply.json()
+}
+
+/// Break-test findings (D-205): a lookup failure keeps the state, an unknown name is 404 every
+/// time, and the record parsing follows RFC 7208 and RFC 7489.
+#[tokio::test]
+async fn lookup_failures_keep_the_state_and_records_are_read_strictly() {
+    let (client, session) = recent().await;
+    for name in ["library.rsalehin24.me", "cloud.rsalehin24.me"] {
+        let added = client
+            .post_in(&session, "/api/domains", json!({ "name": name }))
+            .await;
+        assert_eq!(added.status, 200, "{}", added.body);
+    }
+    client.dns.complete("library.rsalehin24.me");
+    let library = check_now(&client, &session, "library.rsalehin24.me").await;
+    assert_eq!(text(&library, "state"), "active");
+    client
+        .dns
+        .mx
+        .lock()
+        .expect("mx")
+        .insert("library.rsalehin24.me".into(), Lookup::Failed);
+    let refreshed = client
+        .domains
+        .refresh("library.rsalehin24.me", 0)
+        .await
+        .expect("refresh");
+    assert_eq!(refreshed.state, "active");
+
+    for _ in 0..2 {
+        client
+            .post_in(&session, "/api/domains/none.rsalehin24.me/check", json!({}))
+            .await
+            .assert_error(404, "domain_not_found");
+    }
+
+    let cloud = "cloud.rsalehin24.me";
+    client.dns.complete(cloud);
+    client
+        .dns
+        .mx
+        .lock()
+        .expect("mx")
+        .insert(cloud.into(), Lookup::Found(vec![]));
+    client.dns.txt.lock().expect("txt").insert(
+        cloud.into(),
+        Lookup::Found(vec!["v=spf1 +include:spf.brevo.com ~all".into()]),
+    );
+    client.dns.txt.lock().expect("txt").insert(
+        format!("_dmarc.{cloud}"),
+        Lookup::Found(vec!["v=DMARC1; p=none".into(), "v=DMARC1; p=reject".into()]),
+    );
+    let checked = check_now(&client, &session, cloud).await;
+    assert_eq!(text(check(&checked, "mx"), "reason"), "record_missing");
+    assert_eq!(text(check(&checked, "spf"), "state"), "ok");
+    assert_eq!(text(check(&checked, "dmarc"), "state"), "fail");
+
+    client.dns.txt.lock().expect("txt").insert(
+        "library.rsalehin24.me".into(),
+        Lookup::Found(vec!["v=spf10 include:spf.brevo.com ~all".into()]),
+    );
+    let refreshed = client
+        .domains
+        .refresh("library.rsalehin24.me", 0)
+        .await
+        .expect("refresh");
+    let report: Value =
+        serde_json::from_str(refreshed.last_checks.as_deref().expect("checks")).expect("json");
+    assert_eq!(text(check(&report, "spf"), "reason"), "record_missing");
+}
+
+#[tokio::test]
+async fn a_pending_primary_never_blocks_its_own_mailboxes() {
+    let (client, session) = recent().await;
+    let primary = check_now(&client, &session, "rsalehin24.me").await;
+    assert_eq!(text(&primary, "state"), "pending");
+    let create = json!({ "request_id": "9b2d3a3e-55e1-4c55-9a8e-2f1f7d2e6b10",
+                         "email": "books@rsalehin24.me", "password": "a mailbox password!" });
+    let created = client
+        .post_in(&session, "/api/accounts/create", create)
+        .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+}

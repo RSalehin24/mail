@@ -197,7 +197,8 @@ async fn create(
         .await
         .map_err(|_| ApiError::INTERNAL_ERROR)?;
     match domain {
-        Ok(domain) if domain.state == "pending" && !allow_pending => {
+        // The primary is always served here; its DNS state never blocks its own mailboxes.
+        Ok(domain) if domain.state == "pending" && !domain.primary && !allow_pending => {
             return Err(ApiError::new(StatusCode::CONFLICT, "domain_not_active"));
         }
         Ok(_) => {}
