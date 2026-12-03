@@ -11,6 +11,10 @@ use serde::Deserialize;
 const DEFAULT_PATH: &str = "/etc/mailadmin/secrets.toml";
 /// Its name among the service's credentials.
 const CREDENTIAL_NAME: &str = "secrets.toml";
+/// Far more than a few tokens need.
+const MAX_BYTES: u64 = 64 * 1024;
+/// Permission bits for others than the owner and group.
+const OTHERS: u32 = 0o007;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,9 +39,32 @@ pub fn service_path() -> PathBuf {
 
 /// Reads and checks the file at `path`.
 pub fn load(path: &Path) -> Result<Secrets, Box<dyn Error>> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let text = read_private(path).map_err(|error| format!("{}: {error}", path.display()))?;
     parse(&text).map_err(|error| format!("{}: {error}", path.display()).into())
+}
+
+/// The file's text, if it is a regular file (not a link) that others cannot read, of a
+/// sensible size (as the old `protected_bytes`).
+fn read_private(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let unreadable = |error: std::io::Error| format!("cannot read: {error}");
+    // Looked at without following a link, then opened; the same file must be found both times.
+    let named = std::fs::symlink_metadata(path).map_err(unreadable)?;
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let opened = file.metadata().map_err(unreadable)?;
+    let same = (named.dev(), named.ino()) == (opened.dev(), opened.ino());
+    if !named.file_type().is_file() || !same || opened.mode() & OTHERS != 0 {
+        return Err("must be a regular file others cannot read (0600 or 0640)".to_owned());
+    }
+    if opened.len() > MAX_BYTES {
+        return Err("too large".to_owned());
+    }
+    let mut text = String::new();
+    file.take(MAX_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|_| "not readable as text".to_owned())?;
+    Ok(text)
 }
 
 fn parse(text: &str) -> Result<Secrets, &'static str> {
@@ -67,6 +94,23 @@ mod tests {
         let secrets = parse("cloudflare_dns_token = \"abc-123_x\"\n").expect("token");
         let token = secrets.cloudflare_dns_token.expect("token");
         assert_eq!(token.expose(), "abc-123_x");
+    }
+
+    #[test]
+    fn only_a_private_regular_file_is_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("secrets.toml");
+        std::fs::write(&path, "").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).expect("mode");
+        assert!(load(&path).is_ok());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        assert!(load(&path).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        let link = directory.path().join("link.toml");
+        std::os::unix::fs::symlink(&path, &link).expect("link");
+        assert!(load(&link).is_err());
+        assert!(load(directory.path()).is_err());
     }
 
     #[test]

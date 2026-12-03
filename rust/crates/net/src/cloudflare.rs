@@ -77,7 +77,12 @@ impl CloudflareDns {
         }
         let path = format!("dns_records?type=A&name={name}&per_page=5");
         let reply = self.call("GET", &path, None).await?;
-        parse_records(&reply)
+        let records = parse_records(&reply)?;
+        // Only what was asked for may be changed, whatever the filter did.
+        if records.iter().any(|record| record.name != name) {
+            return Err(CloudflareError::Unexpected);
+        }
+        Ok(records)
     }
 
     /// Points `record` at `content`, keeping its name, TTL and proxying.
@@ -133,6 +138,9 @@ fn parse_records(reply: &Value) -> Result<Vec<ARecord>, CloudflareError> {
         .iter()
         .map(|item| {
             let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            if text("type").as_deref() != Some("A") {
+                return None;
+            }
             Some(ARecord {
                 id: text("id").filter(|id| is_cloudflare_id(id))?,
                 name: text("name")?,
@@ -176,7 +184,9 @@ mod tests {
             json!({ "success": true }),
             json!({ "success": true, "result": [{ "id": "../x", "name": "a", "content": "b",
                      "ttl": 1, "proxied": false }] }),
-            json!({ "success": true, "result": [{ "id": ID, "name": "a", "content": "b" }] }),
+            json!({ "success": true, "result": [{ "id": ID, "type": "A", "name": "a", "content": "b" }] }),
+            json!({ "success": true, "result": [{ "id": ID, "type": "AAAA", "name": "a",
+                     "content": "::1", "ttl": 1, "proxied": false }] }),
         ] {
             assert_eq!(parse_records(&reply), Err(CloudflareError::Unexpected));
         }

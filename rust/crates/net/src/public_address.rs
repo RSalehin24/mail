@@ -15,7 +15,8 @@ use crate::cloudflare::{ARecord, CloudflareDns, CloudflareError};
 use crate::{HttpsClient, HttpsLimits};
 
 /// The metadata server's answer for the first interface's external address.
-const METADATA_URL: &str = "http://metadata.google.internal/computeMetadata/v1/instance/\
+/// By its fixed link-local address, so no DNS answer can choose where the address comes from.
+const METADATA_URL: &str = "http://169.254.169.254/computeMetadata/v1/instance/\
                             network-interfaces/0/access-configs/0/external-ip";
 /// As the old updater: 5 s for the metadata server.
 pub const METADATA_LIMITS: HttpsLimits = HttpsLimits {
@@ -41,6 +42,18 @@ pub enum UpdateError {
     /// Cloudflare could not be used.
     #[error(transparent)]
     Cloudflare(#[from] CloudflareError),
+}
+
+impl UpdateError {
+    /// Whether trying again may help: an unanswered request may, a refusal or a zone with the
+    /// wrong records will not.
+    #[must_use]
+    pub const fn may_pass(&self) -> bool {
+        matches!(
+            self,
+            Self::NoAddress | Self::Cloudflare(CloudflareError::Unreachable(_))
+        )
+    }
 }
 
 /// Where the machine's public address comes from.
@@ -103,6 +116,10 @@ pub async fn update_at_start(
     let mut attempt = 1;
     loop {
         match update_record(sources, name, false).await {
+            Err(error) if !error.may_pass() => {
+                tracing::error!(component = "dns_update", record = name, %error, "address update refused");
+                return Err(error);
+            }
             Ok(updated) => {
                 tracing::info!(component = "dns_update", record = name, outcome = ?updated, "address record checked");
                 return Ok(updated);
@@ -127,10 +144,12 @@ pub struct GoogleMetadata {
 }
 
 impl GoogleMetadata {
-    /// Reads through `http`, which must allow plain HTTP (`HttpsClient::metadata`).
+    /// The metadata server, over plain HTTP (it answers on nothing else).
     #[must_use]
-    pub fn new(http: HttpsClient) -> Self {
-        Self { http }
+    pub fn new(tls: &rustls::ClientConfig) -> Self {
+        Self {
+            http: HttpsClient::metadata(tls, METADATA_LIMITS),
+        }
     }
 
     async fn read(&self) -> Result<Ipv4Addr, UpdateError> {
@@ -169,8 +188,12 @@ impl AddressRecords for CloudflareDns {
 /// The address in `body`, if it is one the internet can reach.
 fn public_ipv4(body: &[u8]) -> Option<Ipv4Addr> {
     let address: Ipv4Addr = std::str::from_utf8(body).ok()?.trim().parse().ok()?;
-    let [first, second, ..] = address.octets();
+    let [first, second, third, _] = address.octets();
     let shared = first == 100 && (64..128).contains(&second);
+    // Protocol assignments, the 6to4 relay and benchmarking, which `is_global` also refuses.
+    let special = (first, second, third) == (192, 0, 0)
+        || (first, second, third) == (192, 88, 99)
+        || (first == 198 && (18..20).contains(&second));
     let reserved = first >= 240 || first == 0;
     let local = address.is_private()
         || address.is_loopback()
@@ -178,7 +201,7 @@ fn public_ipv4(body: &[u8]) -> Option<Ipv4Addr> {
         || address.is_broadcast()
         || address.is_documentation()
         || address.is_multicast();
-    (!local && !shared && !reserved).then_some(address)
+    (!local && !shared && !reserved && !special).then_some(address)
 }
 
 #[cfg(test)]
@@ -298,6 +321,20 @@ mod tests {
         assert!(two.pointed.lock().is_ok_and(|pointed| pointed.is_empty()));
     }
 
+    #[tokio::test]
+    async fn a_refusal_is_not_tried_again() {
+        let none = Zone::default();
+        let sources = (
+            &Fixed(Some(NEW)) as &dyn ExternalAddress,
+            &none as &dyn AddressRecords,
+        );
+        let quick = Duration::from_secs(1);
+        let outcome = tokio::time::timeout(quick, update_at_start(sources, "mail.rsalehin24.me"))
+            .await
+            .expect("no 15 s pause");
+        assert_eq!(outcome, Err(UpdateError::RecordCount(0)));
+    }
+
     #[test]
     fn only_a_public_ipv4_address_is_taken() {
         assert_eq!(public_ipv4(b"35.211.79.14\n"), Some(NEW));
@@ -309,6 +346,10 @@ mod tests {
             b"192.0.2.1",
             b"0.0.0.0",
             b"240.0.0.1",
+            b"198.18.0.1",
+            b"198.19.255.1",
+            b"192.0.0.8",
+            b"192.88.99.1",
             b"::1",
             b"not an address",
             b"",

@@ -5,8 +5,8 @@ use std::error::Error;
 use std::path::Path;
 
 use mailadmin_net::{
-    CloudflareDns, GoogleMetadata, HttpsClient, HttpsLimits, METADATA_LIMITS, Updated,
-    trusted_roots, update_at_start, update_record,
+    CloudflareDns, GoogleMetadata, HttpsClient, HttpsLimits, Updated, trusted_roots,
+    update_at_start, update_record,
 };
 
 use crate::config::{self, Config};
@@ -33,7 +33,7 @@ impl Updater {
             .ok_or("[dns_update] needs cloudflare_dns_token in the secrets file")?;
         let roots = trusted_roots()?;
         Ok(Some(Self {
-            metadata: GoogleMetadata::new(HttpsClient::metadata(&roots, METADATA_LIMITS)),
+            metadata: GoogleMetadata::new(&roots),
             zone: CloudflareDns::new(
                 HttpsClient::new(&roots, HttpsLimits::default()),
                 &update.zone_id,

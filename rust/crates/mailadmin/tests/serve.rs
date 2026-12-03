@@ -92,6 +92,8 @@ fn the_address_update_needs_its_token_before_anything_starts() {
     };
     serve("secrets.toml");
     std::fs::write(credentials.join("secrets.toml"), "").expect("secrets");
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(credentials.join("secrets.toml"), private).expect("mode");
     serve("needs cloudflare_dns_token");
     let dry_run = Command::new(PROGRAM)
         .args(["dns-update", "--config"])

@@ -76,9 +76,9 @@ impl HttpsClient {
     }
 
     /// A client that also speaks plain HTTP, only for the link-local metadata server, which
-    /// answers on nothing else.
+    /// answers on nothing else (`GoogleMetadata`).
     #[must_use]
-    pub fn metadata(tls: &ClientConfig, limits: HttpsLimits) -> Self {
+    pub(crate) fn metadata(tls: &ClientConfig, limits: HttpsLimits) -> Self {
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(tls.clone())
             .https_or_http()
