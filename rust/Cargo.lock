@@ -1101,9 +1101,13 @@ dependencies = [
  "argon2",
  "aws-lc-rs",
  "mailadmin-core",
+ "mailadmin-net",
+ "mailadmin-store",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
