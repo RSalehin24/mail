@@ -33,7 +33,7 @@ export function DeletedMailboxes({ authorize, notify, embedded = false }: { auth
     {tab === 'deleted' && <AdminTable columns={['Name', 'Mailbox', 'Deleted At', 'Recovery Deadline', 'Status', 'Restore (run on the VM)']} empty="No deleted mailboxes." rows={(result?.mailboxes ?? []).map(record => ({ key: record.id, cells: [
       record.display_name || '—', record.email, date(record.deleted_at), record.deletion_pending ? 'Waiting for deletion' : record.retention === 'none' ? 'Not retained' : record.deadline ? date(record.deadline) : 'No expiry',
       <Stack key="status"><Chip variant="outlined" label={record.state.replaceAll('_', ' ')}/>{record.error && <Typography color="error" variant="caption">{errorMessage(record.error)}</Typography>}</Stack>,
-      record.state === 'deleted' && record.recovery_available ? <Typography key="restore" variant="caption" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>sudo python3 -m host.restore_mailbox {record.id}</Typography> : '—',
+      record.state === 'deleted' && record.recovery_available ? <Typography key="restore" variant="caption" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>sudo -u mailadmin mailadmin restore-mailbox /var/lib/mailadmin {record.id}</Typography> : '—',
     ] }))}/>}
     {tab === 'deleted' && result && <PaginationControls count={result.total} page={result.page - 1} size={size} onPage={setPage} onSize={value => { setSize(value); setPage(0); }}/>}
   </Stack>;

@@ -196,3 +196,35 @@ fn a_snapshot_lists_exactly_the_files_its_database_refers_to() {
         .expect("snapshot");
     assert_eq!(files, [format!("archive/{ID}.enc")]);
 }
+
+#[test]
+fn a_crash_before_the_commit_leaves_nothing_that_blocks_or_leaks() {
+    let mut fixture = fixture();
+    let mailbox = address("mail@rsalehin24.me");
+    let archive = fixture.directory.path().join("archive");
+    std::fs::create_dir_all(&archive).expect("archive directory");
+    // What a crash can leave: an orphan archive, plain copies and an unfinished write.
+    for name in [
+        format!("{ID}.enc"),
+        format!(".export-{ID}"),
+        format!(".export-{ID}-journal"),
+        format!(".restore-{ID}"),
+        format!("{ID}.partial"),
+    ] {
+        std::fs::write(archive.join(name), b"left").expect("leftover");
+    }
+    let report = fixture.store.repair().expect("repair");
+    assert_eq!(report.archive_leftovers, 5);
+    assert_eq!(std::fs::read_dir(&archive).expect("list").count(), 0);
+    // An orphan from a crash does not stop the retry.
+    std::fs::write(archive.join(format!("{ID}.enc")), b"orphan").expect("orphan");
+    let store = &mut fixture.store;
+    let plain = store.export_mailbox(&mailbox, ID).expect("export");
+    let done = store
+        .delete_to_archive(&deletion(&mailbox, ID), &plain)
+        .expect("delete");
+    assert_eq!(done, Outcome::Done);
+    let (_, sealed) = store.recovery_archive(ID, NOW).expect("archive");
+    assert_eq!(sealed, plain);
+    assert_eq!(store.repair().expect("repair").archive_leftovers, 0);
+}

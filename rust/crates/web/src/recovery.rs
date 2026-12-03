@@ -21,8 +21,8 @@ const RETENTIONS: [(&str, Option<i64>); 3] = [
 ];
 const PERMANENT: &str = "none";
 const DAY: i64 = 86_400;
-/// A protection reason's longest length, in characters.
-const REASON_MAX_CHARS: usize = 128;
+/// A protection reason's longest length, in UTF-8 bytes.
+const REASON_MAX_BYTES: usize = 128;
 /// The page sizes the list offers.
 pub const PAGE_SIZES: [i64; 4] = [5, 10, 20, 50];
 
@@ -140,8 +140,13 @@ impl RecoveryDesk {
 
     /// Saves `policy` if its revision is current and it keeps the rules.
     pub fn set_policy(&self, policy: &RecoveryPolicy) -> Result<RecoveryPolicy, RecoveryError> {
+        let mut store = self.lock()?;
+        // A stale revision is reported before what is wrong with the policy, as before.
+        if store.recovery_policy()?.revision != policy.revision {
+            return Err(RecoveryError::PolicyChanged);
+        }
         check_policy(policy)?;
-        Ok(self.lock()?.set_recovery_policy(policy)?)
+        Ok(store.set_recovery_policy(policy)?)
     }
 
     /// Page `page` (from 1) of `size` records; a page past the end shows the last.
@@ -166,7 +171,6 @@ impl RecoveryDesk {
         if !request.acknowledged || request.confirmation != request.email {
             return Err(RecoveryError::ConfirmationRequired);
         }
-        let days = retention_days(&request.retention)?;
         let mut store = self.lock()?;
         let operation = Operation {
             request_id: &request.request_id,
@@ -177,6 +181,7 @@ impl RecoveryDesk {
             return Ok(());
         }
         allowed(&store.recovery_policy()?, request, &address)?;
+        let days = retention_days(&request.retention)?;
         // The request id names the record and the archive.
         let id = request.request_id.as_str();
         let plain = store.export_mailbox(&address, id)?;
@@ -232,13 +237,13 @@ fn allowed(
     {
         return Err(RecoveryError::Protected);
     }
-    if request.permanent {
+    if request.permanent || request.retention == PERMANENT {
         return Err(RecoveryError::PermanentDisabled);
     }
     Ok(())
 }
 
-/// Protected addresses in normal form, reasons of 1 to 128 characters without control
+/// Protected addresses in normal form, reasons of 1 to 128 bytes without control
 /// characters, a known default retention; `none` only with permanent deletion allowed.
 fn check_policy(policy: &RecoveryPolicy) -> Result<(), RecoveryError> {
     let known = policy.default_retention == PERMANENT
@@ -248,10 +253,8 @@ fn check_policy(policy: &RecoveryPolicy) -> Result<(), RecoveryError> {
     let permanent_ok = policy.default_retention != PERMANENT || policy.permanent_deletion_enabled;
     let protected_ok = policy.protected.iter().all(|(email, reason)| {
         let normal = mailbox_address(email).is_ok_and(|address| address.as_str() == email);
-        let characters = reason.chars().count();
-        normal
-            && (1..=REASON_MAX_CHARS).contains(&characters)
-            && check_text(reason, usize::MAX).is_ok()
+        // The old `bounded_text(reason, 128)` counted UTF-8 bytes.
+        normal && !reason.is_empty() && check_text(reason, REASON_MAX_BYTES).is_ok()
     });
     if known && permanent_ok && protected_ok {
         Ok(())
@@ -296,7 +299,7 @@ mod tests {
         let mut empty_reason = policy();
         empty_reason.protected = vec![("mail@rsalehin24.me".to_owned(), String::new())];
         let mut long_reason = policy();
-        long_reason.protected = vec![("mail@rsalehin24.me".to_owned(), "x".repeat(129))];
+        long_reason.protected = vec![("mail@rsalehin24.me".to_owned(), "é".repeat(65))];
         let mut none = policy();
         none.default_retention = "none".to_owned();
         let mut unknown = policy();

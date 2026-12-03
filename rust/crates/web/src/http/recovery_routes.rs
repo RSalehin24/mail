@@ -97,27 +97,29 @@ struct PolicyFields {
     protected: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PolicyRequest {
-    policy: Value,
-    #[serde(default)]
-    acknowledged: bool,
-}
-
 async fn set_policy(
     State(dashboard): State<Dashboard>,
     headers: HeaderMap,
-    body: Body<PolicyRequest>,
+    body: Body<Map<String, Value>>,
 ) -> Reply {
     authorized(&dashboard, &headers, (Need::Recent, true)).await?;
-    if !body.0.acknowledged {
+    let mut body = body.0;
+    let invalid = || refusal(RecoveryError::InvalidPolicy);
+    // Any field but these two is a policy mistake, as the old schema reported it.
+    if body
+        .keys()
+        .any(|key| key != "policy" && key != "acknowledged")
+    {
+        return Err(invalid());
+    }
+    if body.get("acknowledged") != Some(&Value::Bool(true)) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "policy_acknowledgment_required",
         ));
     }
-    let fields: PolicyFields = serde_json::from_value(body.0.policy)
+    let policy = body.remove("policy").ok_or_else(invalid)?;
+    let fields: PolicyFields = serde_json::from_value(policy)
         .ok()
         .filter(|fields: &PolicyFields| fields.schema_version == 1)
         .ok_or_else(|| refusal(RecoveryError::InvalidPolicy))?;

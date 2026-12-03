@@ -336,12 +336,11 @@ impl Store {
         if self.deletion_repeated(&deletion.operation)? {
             return Ok(Outcome::Repeated);
         }
+        // An archive already there has no record (the repeat check found none): left by a
+        // crash before the commit, so this request replaces it.
         let path = self
             .archive_directory()?
             .join(format!("{}.enc", deletion.id));
-        if path.exists() {
-            return Err(StoreError::RequestConflict);
-        }
         write_synced(&path, sealed)?;
         let removed = reserve::retrying(&self.directory.clone(), || {
             remove_recorded(&mut self.connection, deletion)
@@ -438,6 +437,37 @@ impl Store {
         Ok(expired.len())
     }
 
+    /// At startup: removes what a crash left in `archive/`: plain temporary copies (with their
+    /// SQLite side files), unfinished writes, and archives without a `deleted` record. Returns
+    /// how many entries went.
+    pub(crate) fn repair_archives(&mut self) -> Result<usize, StoreError> {
+        let directory = self.directory.join(ARCHIVE_DIRECTORY);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kept = match name.strip_suffix(".enc") {
+                Some(id) if !id.starts_with('.') => self
+                    .recovery_record(id)?
+                    .is_some_and(|record| record.state == "deleted"),
+                _ => false,
+            };
+            if !kept && entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            sync_directory(&directory)?;
+        }
+        Ok(removed)
+    }
+
     fn archive_directory(&self) -> Result<PathBuf, StoreError> {
         let directory = self.directory.join(ARCHIVE_DIRECTORY);
         create_private_directory(&directory)?;
@@ -454,7 +484,8 @@ impl Store {
     fn read_archive(&self, id: &str, plain: &[u8]) -> Result<Archive, StoreError> {
         let path = self.archive_directory()?.join(format!(".restore-{id}"));
         let _ = fs::remove_file(&path);
-        let read = write_synced(&path, plain).and_then(|()| Archive::read(&path));
+        // A plain copy that is removed right after: nothing gained by forcing it to disk.
+        let read = write_private(&path, plain).and_then(|()| Archive::read(&path));
         let _ = fs::remove_file(&path);
         read
     }
@@ -731,6 +762,15 @@ fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
         .create_new(true)
         .mode(PRIVATE_FILE)
         .open(path)?)
+}
+
+/// Writes `bytes` to a new private file at `path`, unsynced.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut file = create_private_file(path)?;
+    file.write_all(bytes).map_err(|error| {
+        let _ = fs::remove_file(path);
+        error.into()
+    })
 }
 
 /// Writes `bytes` to a new private file at `path` through a temporary name, synced.

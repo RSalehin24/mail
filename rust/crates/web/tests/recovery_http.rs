@@ -192,6 +192,18 @@ async fn the_policy_and_the_request_decide_what_may_be_deleted() {
         )
         .await;
     stale.assert_error(409, "recovery_policy_changed");
+    let outer = client
+        .send_in(
+            &session,
+            ("PUT", "/api/recovery/policy"),
+            json!({ "policy": next, "acknowledged": true, "extra": 1 }),
+        )
+        .await;
+    outer.assert_error(400, "recovery_policy_invalid");
+    // Old order: a stale revision beats retention none (permanent).
+    refused(delete_body(SECOND, "none", 1))
+        .await
+        .assert_error(409, "recovery_policy_changed");
     let mut extra = next.clone();
     extra["revision"] = json!(2);
     extra["unknown"] = json!(1);

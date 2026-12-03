@@ -35,6 +35,9 @@ pub struct RepairReport {
     pub missing_files: Vec<String>,
     /// Entries below `mail/` and `queue/` the store did not create; left untouched.
     pub unexpected_entries: Vec<String>,
+    /// Leftovers removed from `archive/` (plain temporary copies, unfinished writes,
+    /// archives without a record).
+    pub archive_leftovers: usize,
 }
 
 impl Store {
@@ -91,6 +94,7 @@ impl Store {
         }
         report.missing_files = recorded.into_iter().collect();
         self.repair_queue(&mut report)?;
+        report.archive_leftovers = self.repair_archives()?;
         report.missing_files.sort();
         report.unexpected_entries.sort();
         Ok(report)

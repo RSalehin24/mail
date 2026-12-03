@@ -90,6 +90,8 @@ impl Monitor {
     /// Records every condition. A full outbox skips that condition, which is looked at again
     /// next round; the others are still recorded.
     fn check(&self, now: i64) -> Result<(), StoreError> {
+        // Expiry first and on its own, so a failing check never keeps an archive past its time.
+        self.expire_archives(now);
         let facts = self.facts(now)?;
         let mut store = lock(&self.0.store);
         for condition in conditions(&facts) {
@@ -104,16 +106,24 @@ impl Monitor {
                 other => other?,
             }
         }
-        // Deleted mailboxes whose retention is over lose their archive (old daily timer).
-        let expired = store.expire_archives(now)?;
-        if expired > 0 {
-            tracing::info!(
-                component = "recovery",
-                archives = expired,
-                "expired archives removed"
-            );
-        }
         Ok(())
+    }
+
+    /// Deleted mailboxes whose retention is over lose their archive (the old daily timer).
+    fn expire_archives(&self, now: i64) {
+        match lock(&self.0.store).expire_archives(now) {
+            Ok(0) => {}
+            Ok(expired) => {
+                tracing::info!(
+                    component = "recovery",
+                    archives = expired,
+                    "expired archives removed"
+                );
+            }
+            Err(error) => {
+                tracing::error!(component = "recovery", %error, "archive expiry failed");
+            }
+        }
     }
 
     fn facts(&self, now: i64) -> Result<Facts, StoreError> {
