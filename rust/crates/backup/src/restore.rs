@@ -1,18 +1,21 @@
 //! Restoring a snapshot into an empty data directory (02 section 11 step 5): every file
-//! rebuilt from its chunks, each checked against its id and the file against its size. The
-//! caller then opens the store and closes sign-in until the owner re-enrols.
+//! rebuilt chunk by chunk, each chunk checked against its id and the file against its size.
+//! Files go to `.incoming/` first and move into place only when all are written, so a failed
+//! restore leaves the target empty for a retry. The caller then opens the store and prepares
+//! it (`Store::prepare_restored`).
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-use crate::BackupError;
-use crate::engine::{Engine, blocking, local};
+use crate::engine::{Engine, blocking, local, unix_now};
 use crate::manifest::FileEntry;
+use crate::{BackupError, Vault};
 
 const PRIVATE_DIRECTORY: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
+const INCOMING: &str = ".incoming";
 
 /// What a restore wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +31,7 @@ pub struct Restored {
 impl Engine {
     /// Restores snapshot `id` (the newest with `None`) into `target`, which must be empty.
     pub async fn restore(&self, id: Option<&str>, target: &Path) -> Result<Restored, BackupError> {
+        let _running = self.exclusive().await;
         let empty = fs::read_dir(target).map_err(local)?.next().is_none();
         if !empty {
             return Err(BackupError::Local(format!(
@@ -39,17 +43,17 @@ impl Engine {
         let id = match id {
             Some(id) => id.to_owned(),
             None => self
-                .latest()
+                .latest(unix_now())
                 .await?
                 .ok_or_else(|| BackupError::Storage("no snapshot".to_owned()))?,
         };
         let manifest = self.manifest(&vault, &id).await?;
-        for file in &manifest.files {
-            let mut bytes = Vec::new();
-            for chunk in &file.chunks {
-                bytes.extend(self.chunk(&vault, chunk).await?);
-            }
-            write_file(target, file, bytes).await?;
+        let incoming = target.join(INCOMING);
+        let written = self.write_all(&vault, &manifest.files, &incoming).await;
+        let moved = written.and_then(|()| move_into_place(&incoming, target));
+        if let Err(error) = moved {
+            let _ = fs::remove_dir_all(&incoming);
+            return Err(error);
         }
         Ok(Restored {
             snapshot: manifest.id,
@@ -57,19 +61,45 @@ impl Engine {
             missing: manifest.missing,
         })
     }
+
+    async fn write_all(
+        &self,
+        vault: &Vault,
+        files: &[FileEntry],
+        incoming: &Path,
+    ) -> Result<(), BackupError> {
+        for file in files {
+            let path = inside(incoming, &file.path)?;
+            let mut output = create(path).await?;
+            let mut size = 0_u64;
+            for chunk in &file.chunks {
+                let bytes = self.chunk(vault, chunk).await?;
+                size += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                output = append(output, bytes).await?;
+            }
+            if size != file.size {
+                return Err(BackupError::Damaged);
+            }
+            blocking(move || output.sync_all().map_err(local)).await?;
+        }
+        Ok(())
+    }
 }
 
-/// Writes one restored file below `target`, synced; refuses a path that leaves `target`.
-async fn write_file(target: &Path, file: &FileEntry, bytes: Vec<u8>) -> Result<(), BackupError> {
-    let relative = Path::new(&file.path);
-    let inside = relative
+/// `relative` below `root`, refusing a path that would leave it.
+fn inside(root: &Path, relative: &str) -> Result<PathBuf, BackupError> {
+    let path = Path::new(relative);
+    let normal = path
         .components()
         .all(|component| matches!(component, Component::Normal(_)));
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if !inside || size != file.size {
-        return Err(BackupError::Damaged);
+    if normal && !relative.is_empty() {
+        Ok(root.join(path))
+    } else {
+        Err(BackupError::Damaged)
     }
-    let path = target.join(relative);
+}
+
+async fn create(path: PathBuf) -> Result<File, BackupError> {
     blocking(move || {
         if let Some(parent) = path.parent() {
             DirBuilder::new()
@@ -78,14 +108,32 @@ async fn write_file(target: &Path, file: &FileEntry, bytes: Vec<u8>) -> Result<(
                 .create(parent)
                 .map_err(local)?;
         }
-        let mut output = OpenOptions::new()
+        OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(PRIVATE_FILE)
             .open(&path)
-            .map_err(local)?;
-        output.write_all(&bytes).map_err(local)?;
-        output.sync_all().map_err(local)
+            .map_err(local)
     })
     .await
+}
+
+async fn append(mut file: File, bytes: Vec<u8>) -> Result<File, BackupError> {
+    blocking(move || {
+        file.write_all(&bytes).map_err(local)?;
+        Ok(file)
+    })
+    .await
+}
+
+/// Moves everything in `incoming` up into `target`, then removes `incoming`.
+fn move_into_place(incoming: &Path, target: &Path) -> Result<(), BackupError> {
+    for entry in fs::read_dir(incoming).map_err(local)? {
+        let entry = entry.map_err(local)?;
+        fs::rename(entry.path(), target.join(entry.file_name())).map_err(local)?;
+    }
+    fs::remove_dir(incoming).map_err(local)?;
+    File::open(target)
+        .and_then(|directory| directory.sync_all())
+        .map_err(local)
 }

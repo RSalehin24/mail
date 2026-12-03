@@ -61,6 +61,9 @@ pub struct Engine {
     password: Secret<String>,
     data_directory: PathBuf,
     store: Arc<Mutex<Store>>,
+    /// One run or restore at a time: they share the staging directory, and one run's
+    /// collection would delete what another has uploaded but not yet listed.
+    running: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -90,12 +93,17 @@ impl Engine {
             password,
             data_directory,
             store,
+            running: tokio::sync::Mutex::new(()),
         }
     }
 
     /// One run at `now` (Unix time).
     pub async fn back_up(&self, now: i64) -> Result<BackupReport, BackupError> {
-        let vault = self.vault().await?;
+        let _running = self.running.lock().await;
+        let vault = self.vault_or_create().await?;
+        // Retention first too: what failed runs left and expired days free space before the
+        // cap is checked.
+        let (early_snapshots, early_objects) = self.retain(&vault, now).await?;
         let staging = self.data_directory.join(STAGING);
         let captured = self.capture(&staging).await;
         let outcome = match captured {
@@ -106,28 +114,43 @@ impl Engine {
         let _ = std::fs::remove_dir_all(&staging);
         let (manifest, mut report) = outcome?;
         report.verified = self.verify(&vault, &manifest).await?;
-        let (snapshots, objects) = self.retain(&vault, now).await?;
-        report.removed_snapshots = snapshots;
-        report.removed_objects = objects;
+        report.removed_snapshots = early_snapshots;
+        report.removed_objects = early_objects;
+        // An unverified snapshot must not cost the day's earlier, good one.
+        if report.verified {
+            let (snapshots, objects) = self.retain(&vault, now).await?;
+            report.removed_snapshots += snapshots;
+            report.removed_objects += objects;
+        }
         Ok(report)
     }
 
-    /// The bucket's keys; a new bucket gets a `config` first.
+    /// The bucket's keys from its `config`; never creates one.
     pub(crate) async fn vault(&self) -> Result<Vault, BackupError> {
+        let bytes =
+            self.objects.get(CONFIG).await?.ok_or_else(|| {
+                BackupError::Storage("the bucket has no backup config".to_owned())
+            })?;
+        let config: VaultConfig =
+            serde_json::from_slice(&bytes).map_err(|_| BackupError::Damaged)?;
         let password = self.password.clone();
-        match self.objects.get(CONFIG).await? {
-            Some(bytes) => {
-                let config: VaultConfig =
-                    serde_json::from_slice(&bytes).map_err(|_| BackupError::Damaged)?;
-                blocking(move || Vault::open(&password, &config)).await
-            }
-            None => {
-                let (vault, config) = blocking(move || Vault::create(&password)).await?;
-                let bytes = serde_json::to_vec(&config).map_err(|_| BackupError::Crypto)?;
-                self.objects.put(CONFIG, bytes).await?;
-                Ok(vault)
-            }
+        blocking(move || Vault::open(&password, &config)).await
+    }
+
+    /// The keys, with a new `config` only for an empty bucket: a lost `config` must never be
+    /// replaced, since the old snapshots could then never be opened again.
+    async fn vault_or_create(&self) -> Result<Vault, BackupError> {
+        if self.objects.get(CONFIG).await?.is_some() {
+            return self.vault().await;
         }
+        if !self.objects.list("").await?.is_empty() {
+            return Err(BackupError::Damaged);
+        }
+        let password = self.password.clone();
+        let (vault, config) = blocking(move || Vault::create(&password)).await?;
+        let bytes = serde_json::to_vec(&config).map_err(|_| BackupError::Crypto)?;
+        self.objects.put(CONFIG, bytes).await?;
+        Ok(vault)
     }
 
     /// The database copied into `staging` and the files it refers to.
@@ -176,15 +199,15 @@ impl Engine {
             missing: Vec::new(),
         };
         for (path, name) in sources {
-            match read_file(&path).await? {
-                Some(bytes) => {
-                    let chunks = self.store_chunks(vault, &bytes, &mut uploads).await?;
-                    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-                    manifest.files.push(FileEntry {
-                        path: name,
-                        size,
-                        chunks,
-                    });
+            match self.store_file(vault, &path, &mut uploads).await? {
+                Some((size, chunks)) => manifest.files.push(FileEntry {
+                    path: name,
+                    size,
+                    chunks,
+                }),
+                // Without the key file the restored secrets and archives cannot be opened.
+                None if name == KEY_FILE => {
+                    return Err(BackupError::Local("the key file is missing".to_owned()));
                 }
                 None => manifest.missing.push(name),
             }
@@ -201,37 +224,55 @@ impl Engine {
         Ok((manifest, report))
     }
 
-    /// Uploads the chunks of `bytes` the bucket does not have; returns their ids.
-    async fn store_chunks(
+    /// Uploads the chunks of the file at `path` the bucket does not have, reading one chunk
+    /// at a time; returns its size and chunk ids, or `None` if the file is gone.
+    async fn store_file(
         &self,
         vault: &Vault,
-        bytes: &[u8],
+        path: &Path,
         uploads: &mut Uploads,
-    ) -> Result<Vec<String>, BackupError> {
-        // An empty file still has one (empty) chunk, so it is restored.
-        let pieces: Vec<&[u8]> = if bytes.is_empty() {
-            vec![&[]]
-        } else {
-            bytes.chunks(CHUNK_BYTES).collect()
+    ) -> Result<Option<(u64, Vec<String>)>, BackupError> {
+        let Some(mut file) = open_file(path).await? else {
+            return Ok(None);
         };
-        let mut ids = Vec::new();
-        for chunk in pieces {
-            let id = vault.object_id(chunk);
-            let key = format!("{DATA}{id}");
-            if !uploads.known.contains(&key) {
-                let size = u64::try_from(chunk.len()).unwrap_or(u64::MAX) + SEAL_OVERHEAD;
-                if uploads.stored_bytes + size > BUCKET_CAP_BYTES {
-                    return Err(BackupError::OverBudget);
-                }
-                self.objects.put(&key, vault.seal(chunk, &id)?).await?;
-                uploads.stored_bytes += size;
-                uploads.objects += 1;
-                uploads.bytes += size;
-                uploads.known.insert(key);
+        let (mut size, mut ids) = (0, Vec::new());
+        loop {
+            let (returned, chunk) = read_chunk(file).await?;
+            file = returned;
+            // An empty file still has one (empty) chunk, so it is restored.
+            if chunk.is_empty() && !ids.is_empty() {
+                return Ok(Some((size, ids)));
             }
-            ids.push(id);
+            size += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+            let full = chunk.len() == CHUNK_BYTES;
+            ids.push(self.store_chunk(vault, &chunk, uploads).await?);
+            if !full {
+                return Ok(Some((size, ids)));
+            }
         }
-        Ok(ids)
+    }
+
+    /// Uploads one chunk unless the bucket has it; returns its id.
+    async fn store_chunk(
+        &self,
+        vault: &Vault,
+        chunk: &[u8],
+        uploads: &mut Uploads,
+    ) -> Result<String, BackupError> {
+        let id = vault.object_id(chunk);
+        let key = format!("{DATA}{id}");
+        if !uploads.known.contains(&key) {
+            let size = u64::try_from(chunk.len()).unwrap_or(u64::MAX) + SEAL_OVERHEAD;
+            if uploads.stored_bytes + size > BUCKET_CAP_BYTES {
+                return Err(BackupError::OverBudget);
+            }
+            self.objects.put(&key, vault.seal(chunk, &id)?).await?;
+            uploads.stored_bytes += size;
+            uploads.objects += 1;
+            uploads.bytes += size;
+            uploads.known.insert(key);
+        }
+        Ok(id)
     }
 
     async fn write_manifest(&self, vault: &Vault, manifest: &Manifest) -> Result<(), BackupError> {
@@ -297,13 +338,7 @@ impl Engine {
     /// Keeps the newest snapshot of each of the last seven Dhaka days; then deletes objects no
     /// kept snapshot uses. A kept manifest that cannot be read stops the deletion of objects.
     async fn retain(&self, vault: &Vault, now: i64) -> Result<(usize, usize), BackupError> {
-        let ids: Vec<String> = self
-            .objects
-            .list(SNAPSHOTS)
-            .await?
-            .into_iter()
-            .filter_map(|item| item.key.strip_prefix(SNAPSHOTS).map(str::to_owned))
-            .collect();
+        let ids = self.snapshot_ids().await?;
         let kept = kept_snapshots(&ids, now);
         let mut removed = 0;
         for id in ids.iter().filter(|id| !kept.contains(*id)) {
@@ -325,7 +360,7 @@ impl Engine {
         Ok((removed, deleted))
     }
 
-    /// The snapshots in the bucket, oldest first.
+    /// The snapshots in the bucket, oldest first; other keys there are not ours and ignored.
     pub async fn snapshot_ids(&self) -> Result<Vec<String>, BackupError> {
         Ok(self
             .objects
@@ -333,31 +368,46 @@ impl Engine {
             .await?
             .into_iter()
             .filter_map(|item| item.key.strip_prefix(SNAPSHOTS).map(str::to_owned))
+            .filter(|id| snapshot_time(id).is_some())
             .collect())
     }
 
-    /// The newest snapshot's id, if any.
-    pub async fn latest(&self) -> Result<Option<String>, BackupError> {
-        Ok(self.snapshot_ids().await?.into_iter().max())
+    /// The newest snapshot's id at `now`, if any; one dated more than a day ahead (a clock
+    /// that jumped) is not taken.
+    pub async fn latest(&self, now: i64) -> Result<Option<String>, BackupError> {
+        Ok(self
+            .snapshot_ids()
+            .await?
+            .into_iter()
+            .filter(|id| snapshot_time(id).is_some_and(|time| time <= now + DAY))
+            .max())
+    }
+
+    /// Waits for a run in progress, for restore.
+    pub(crate) async fn exclusive(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.running.lock().await
     }
 }
 
-/// Snapshot ids are the Unix time, zero-padded, so key order is time order.
+/// Snapshot ids are the Unix time, zero-padded to 12 digits, so key order is time order.
 fn snapshot_id(now: i64) -> String {
     format!("{now:012}")
 }
 
-/// The ids to keep: the newest of each Dhaka day, for the seven newest days. Ids that are not
-/// times are kept (not ours to judge).
+/// The time of a snapshot id, if it is one.
+fn snapshot_time(id: &str) -> Option<i64> {
+    let digits = id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| id.parse().ok()).flatten()
+}
+
+/// The ids to keep: the newest of each Dhaka day, for the seven newest days. One dated more
+/// than a day ahead (a clock that jumped) is not kept.
 fn kept_snapshots(ids: &[String], now: i64) -> BTreeSet<String> {
     let mut days: Vec<(i64, &String)> = Vec::new();
     let mut kept = BTreeSet::new();
     for id in ids {
-        match id.parse::<i64>() {
-            Ok(time) if time <= now => days.push(((time + DHAKA_OFFSET).div_euclid(DAY), id)),
-            _ => {
-                kept.insert(id.clone());
-            }
+        if let Some(time) = snapshot_time(id).filter(|time| *time <= now + DAY) {
+            days.push(((time + DHAKA_OFFSET).div_euclid(DAY), id));
         }
     }
     days.sort();
@@ -394,14 +444,36 @@ fn pick<'a>(items: &[&'a String], count: usize) -> Result<Vec<&'a String>, Backu
     Ok(chosen)
 }
 
-async fn read_file(path: &Path) -> Result<Option<Vec<u8>>, BackupError> {
+async fn open_file(path: &Path) -> Result<Option<std::fs::File>, BackupError> {
     let path = path.to_owned();
-    blocking(move || match std::fs::read(&path) {
-        Ok(bytes) => Ok(Some(bytes)),
+    blocking(move || match std::fs::File::open(&path) {
+        Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(local(error)),
     })
     .await
+}
+
+/// The next chunk of `file` (shorter than `CHUNK_BYTES` only at the end), and the file back.
+async fn read_chunk(file: std::fs::File) -> Result<(std::fs::File, Vec<u8>), BackupError> {
+    use std::io::Read as _;
+    blocking(move || {
+        let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+        let limit = u64::try_from(CHUNK_BYTES).unwrap_or(u64::MAX);
+        let mut reader = (&file).take(limit);
+        reader.read_to_end(&mut chunk).map_err(local)?;
+        Ok((file, chunk))
+    })
+    .await
+}
+
+/// Unix time now.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .unwrap_or_default()
 }
 
 pub(crate) fn local(error: std::io::Error) -> BackupError {
@@ -439,7 +511,13 @@ mod tests {
         assert!(kept.contains(&snapshot_id(base + 2 * 3600)));
         assert!(!kept.contains(&snapshot_id(base + 3600)));
         assert!(!kept.contains(&snapshot_id(base - 9 * DAY + 3600)));
-        let odd = kept_snapshots(&["not-a-time".to_owned()], now);
-        assert!(odd.contains("not-a-time"));
+        let future = snapshot_id(now + 400 * DAY);
+        assert!(
+            !kept_snapshots(&[future], now)
+                .iter()
+                .any(|id| id.ends_with('0'))
+        );
+        assert_eq!(snapshot_time("zz"), None);
+        assert_eq!(snapshot_time("1796342400"), None);
     }
 }

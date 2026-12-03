@@ -94,7 +94,15 @@ impl Vault {
 
     /// The keys of an existing bucket; refuses a wrong password.
     pub fn open(password: &Secret<String>, config: &VaultConfig) -> Result<Self, BackupError> {
-        if config.format != FORMAT {
+        // The costs come from a plain object anyone with bucket access could change: only ours
+        // are taken, so a forged one cannot make the server hash for hours or run out of memory.
+        let ours = (
+            config.format,
+            config.memory_kib,
+            config.passes,
+            config.lanes,
+        ) == (FORMAT, MEMORY_KIB, PASSES, LANES);
+        if !ours || config.salt.len() != SALT_BYTES * 2 {
             return Err(BackupError::Damaged);
         }
         let vault = Self::derive(password, config)?;
@@ -215,12 +223,19 @@ mod tests {
     }
 
     #[test]
-    fn a_config_of_another_format_is_refused() {
-        let (_, mut config) = Vault::create(&password("p")).expect("create");
-        config.format = 2;
-        assert!(matches!(
-            Vault::open(&password("p"), &config),
-            Err(BackupError::Damaged)
-        ));
+    fn a_config_of_another_format_or_cost_is_refused_before_hashing() {
+        let (_, config) = Vault::create(&password("p")).expect("create");
+        let mut changed = vec![config.clone(); 5];
+        changed[0].format = 2;
+        changed[1].passes = 2_000_000_000;
+        changed[2].memory_kib = 4 * 1024 * 1024;
+        changed[3].lanes = 64;
+        changed[4].salt = "00".to_owned();
+        for forged in changed {
+            assert!(matches!(
+                Vault::open(&password("p"), &forged),
+                Err(BackupError::Damaged)
+            ));
+        }
     }
 }

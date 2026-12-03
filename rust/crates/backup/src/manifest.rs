@@ -1,5 +1,5 @@
 //! A snapshot's manifest: every file with its size and the ids of its 4 MiB chunks. Stored
-//! sealed at `snapshots/<id>`, where the id is the snapshot's UTC time.
+//! sealed at `snapshots/<id>`, where the id is the snapshot's Unix time in 12 digits.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,7 @@ pub struct FileEntry {
 pub struct Manifest {
     /// `MANIFEST_FORMAT`.
     pub format: u32,
-    /// `YYYYMMDDTHHMMSSZ`.
+    /// The Unix time in 12 digits, for example `001796342400`.
     pub id: String,
     /// Unix time the database was copied.
     pub cutoff: i64,

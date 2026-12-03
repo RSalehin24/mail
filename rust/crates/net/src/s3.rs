@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn keys_that_would_need_encoding_are_refused() {
-        for good in ["data/ab12", "manifests/2026-12-03T03.json", ""] {
+        for good in ["data/ab12", "snapshots/001796342400", ""] {
             assert_eq!(check_key(good, true), Ok(()), "{good}");
         }
         for bad in ["/x", "a/../b", "a b", "a?b", "a%20", "ä"] {

@@ -5,6 +5,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::engine::unix_now;
+
 use mailadmin_store::{BackupRun, SnapshotRow, Store};
 
 use crate::{BackupError, BackupReport, Engine};
@@ -116,14 +118,6 @@ fn next_run(now: i64, last: Option<i64>) -> i64 {
     }
     let today = now.div_euclid(DAY) * DAY + RUN_AT_UTC_SECONDS;
     if today > now { today } else { today + DAY }
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

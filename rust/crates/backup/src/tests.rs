@@ -89,7 +89,10 @@ async fn a_backup_restores_into_a_store_that_opens_with_the_same_mail() {
     assert!(!plain);
 
     let target = tempfile::tempdir().expect("target");
-    let restored = engine.restore(None, target.path()).await.expect("restore");
+    let restored = engine
+        .restore(Some(&second.snapshot), target.path())
+        .await
+        .expect("restore");
     assert_eq!(restored.snapshot, second.snapshot);
     assert_eq!(
         std::fs::read(target.path().join("keys")).expect("keys"),
@@ -145,4 +148,99 @@ async fn old_snapshots_and_their_unused_objects_go() {
         .restore(Some(&id), target.path())
         .await
         .expect("restore oldest");
+}
+
+#[tokio::test]
+async fn a_lost_config_is_never_replaced_and_restore_writes_nothing() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("p");
+    engine.back_up(NOW).await.expect("backup");
+    fixture.objects.0.lock().expect("objects").remove("config");
+    let target = tempfile::tempdir().expect("target");
+    assert!(engine.restore(None, target.path()).await.is_err());
+    assert!(engine.back_up(NOW + DAY).await.is_err());
+    assert!(fixture.keys("config").is_empty());
+}
+
+#[tokio::test]
+async fn retention_runs_first_so_leftovers_do_not_count_against_the_cap() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("p");
+    engine.back_up(NOW).await.expect("backup");
+    fixture
+        .objects
+        .0
+        .lock()
+        .expect("objects")
+        .insert(format!("{DATA}orphan"), vec![0; 16]);
+    let report = engine.back_up(NOW + DAY).await.expect("backup");
+    assert!(report.removed_objects >= 1);
+    assert!(!fixture.keys(DATA).contains(&format!("{DATA}orphan")));
+}
+
+#[tokio::test]
+async fn future_or_foreign_snapshot_keys_are_not_taken_as_the_newest() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("p");
+    engine.back_up(NOW + 400 * DAY).await.expect("future run");
+    fixture
+        .objects
+        .0
+        .lock()
+        .expect("objects")
+        .insert(format!("{SNAPSHOTS}zz"), b"stray".to_vec());
+    let today = engine.back_up(NOW).await.expect("backup");
+    assert!(today.verified);
+    assert_eq!(
+        engine.latest(NOW).await.expect("latest"),
+        Some(today.snapshot.clone())
+    );
+    let left = fixture.keys(SNAPSHOTS);
+    assert!(left.contains(&format!("{SNAPSHOTS}zz")));
+    assert!(
+        !left
+            .iter()
+            .any(|key| key.ends_with(&(NOW + 400 * DAY).to_string()))
+    );
+}
+
+#[tokio::test]
+async fn runs_at_the_same_time_wait_for_each_other() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("p");
+    let (first, second) = tokio::join!(engine.back_up(NOW), engine.back_up(NOW + 60));
+    assert!(first.expect("first").verified);
+    assert!(second.expect("second").verified);
+}
+
+#[tokio::test]
+async fn a_failed_restore_leaves_the_target_empty_for_a_retry() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("p");
+    engine.back_up(NOW).await.expect("backup");
+    let removed = fixture.keys(DATA).into_iter().last().expect("object");
+    let kept = fixture
+        .objects
+        .0
+        .lock()
+        .expect("objects")
+        .remove(&removed)
+        .expect("bytes");
+    let target = tempfile::tempdir().expect("target");
+    assert!(engine.restore(None, target.path()).await.is_err());
+    assert_eq!(std::fs::read_dir(target.path()).expect("list").count(), 0);
+    fixture
+        .objects
+        .0
+        .lock()
+        .expect("objects")
+        .insert(removed, kept);
+    engine.restore(None, target.path()).await.expect("retry");
+}
+
+#[tokio::test]
+async fn a_run_without_the_key_file_fails() {
+    let fixture = Fixture::new();
+    std::fs::remove_file(fixture.directory.path().join("keys")).expect("remove");
+    assert!(fixture.engine("p").back_up(NOW).await.is_err());
 }
