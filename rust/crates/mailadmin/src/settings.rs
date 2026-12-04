@@ -9,8 +9,9 @@ use mailadmin_core::{Address, Secret};
 use mailadmin_net::AcmeDirectory;
 use mailadmin_store::{BackupSettings, SiteSettings, Store};
 use mailadmin_web::SecretKeys;
+pub use mailadmin_web::backup_secrets::BackupSecrets;
+use mailadmin_web::backup_secrets::{open_backup_secrets, seal_backup_secrets};
 use mailadmin_web::dns_setup::{import_provider, read_provider};
-use serde::{Deserialize, Serialize};
 
 use crate::config::{Backup, Config};
 use crate::secrets::Secrets;
@@ -22,7 +23,6 @@ const MISSING_TOKEN: &str = "[dns_update] or [acme] needs cloudflare_dns_token i
 const MISSING_BACKUP: &str =
     "[backup] needs backup_password, r2_access_key_id and r2_secret_access_key";
 
-const BACKUP_PURPOSE: &str = "backup-settings";
 const ADMIN_PREFIX: &str = "admin.";
 
 /// Who the server is.
@@ -38,25 +38,6 @@ pub struct Site {
     pub postmaster: Address,
     /// The address the owner signs in with, once set.
     pub owner: Option<Address>,
-}
-
-/// The backup password and the R2 key.
-#[derive(Debug)]
-pub struct BackupSecrets {
-    /// Derives the backup keys.
-    pub password: Secret<String>,
-    /// The R2 access key id.
-    pub key_id: Secret<String>,
-    /// The R2 secret access key.
-    pub secret: Secret<String>,
-}
-
-/// The backup secrets as sealed: plain only inside the sealed bytes.
-#[derive(Serialize, Deserialize)]
-struct SealedBackup {
-    password: String,
-    key_id: String,
-    secret: String,
 }
 
 /// Everything the server needs beyond the listeners.
@@ -256,12 +237,7 @@ fn import_backup(
     let Some((backup, backup_secrets)) = backup_from_files(files.0, files.1) else {
         return Ok(None);
     };
-    let plain = SealedBackup {
-        password: backup_secrets.password.expose().clone(),
-        key_id: backup_secrets.key_id.expose().clone(),
-        secret: backup_secrets.secret.expose().clone(),
-    };
-    let sealed = keys.seal(&serde_json::to_vec(&plain)?, BACKUP_PURPOSE)?;
+    let sealed = seal_backup_secrets(keys, &backup_secrets)?;
     store.save_backup_settings(
         &BackupSettings {
             endpoint: backup.endpoint.clone(),
@@ -279,13 +255,7 @@ fn open_backup(
     saved: &BackupSettings,
     keys: &SecretKeys,
 ) -> Result<(Backup, BackupSecrets), Box<dyn Error>> {
-    let bytes = keys.open(&saved.sealed_secrets, BACKUP_PURPOSE)?;
-    let plain: SealedBackup = serde_json::from_slice(&bytes)?;
-    let backup_secrets = BackupSecrets {
-        password: Secret::new(plain.password),
-        key_id: Secret::new(plain.key_id),
-        secret: Secret::new(plain.secret),
-    };
+    let backup_secrets = open_backup_secrets(keys, &saved.sealed_secrets)?;
     Ok((
         Backup {
             endpoint: saved.endpoint.clone(),

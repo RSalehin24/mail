@@ -26,7 +26,10 @@ mod spool;
 mod submission;
 mod tls;
 
-pub use acme::{AcmeClient, AcmeDirectory, AcmeError, Issued, write_private};
+pub use acme::{
+    AcmeClient, AcmeDirectory, AcmeError, CERTIFICATE_DIRECTORY, CHAIN_FILE, Issued, KEY_FILE,
+    save_issued, write_private,
+};
 pub use brevo_domains::{BrevoDomain, BrevoDomains, BrevoError, BrevoRecord};
 pub use certificate::not_after;
 pub use changes::Changes;

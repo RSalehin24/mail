@@ -131,7 +131,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             let parts = RenewalParts {
                 service,
                 cloudflare: (zone, token.clone()),
-                host: &site.mail_host,
+                hosts: vec![site.mail_host.clone(), site.admin_host.clone()],
                 data_directory: &config.data_directory,
             };
             Some(Renewal::from_parts(parts, Arc::clone(tls))?)

@@ -122,10 +122,11 @@ impl AcmeClient {
         }
     }
 
-    /// A certificate for `host`, proven through a TXT record in `dns`'s zone.
-    pub async fn issue(&self, host: &str, dns: &CloudflareDns) -> Result<Issued, AcmeError> {
+    /// A certificate for `hosts` (one certificate, every name), each proven through a TXT
+    /// record in `dns`'s zone.
+    pub async fn issue(&self, hosts: &[String], dns: &CloudflareDns) -> Result<Issued, AcmeError> {
         let account = self.account().await?;
-        let identifiers = [Identifier::Dns(host.to_owned())];
+        let identifiers: Vec<Identifier> = hosts.iter().cloned().map(Identifier::Dns).collect();
         let mut order = account.new_order(&NewOrder::new(&identifiers)).await?;
         let mut published = Vec::new();
         let outcome = answer(&mut order, dns, &mut published).await;
@@ -201,6 +202,29 @@ async fn answer(
         challenge.set_ready().await?;
     }
     Ok(())
+}
+
+/// Where a server keeps the certificates it issued: `<data_directory>/tls`.
+pub const CERTIFICATE_DIRECTORY: &str = "tls";
+/// The chain's file there.
+pub const CHAIN_FILE: &str = "chain.pem";
+/// The key's file there.
+pub const KEY_FILE: &str = "key.pem";
+
+/// Keeps `issued` in `directory` (owner-only), the key first: a chain without its key is never
+/// left behind.
+pub fn save_issued(directory: &Path, issued: &Issued) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+    write_private(
+        &directory.join(KEY_FILE),
+        issued.key_pem.expose().as_bytes(),
+    )?;
+    write_private(&directory.join(CHAIN_FILE), issued.chain_pem.as_bytes())
 }
 
 /// Writes `bytes` to `path` readable by its owner only, replacing it in one step.

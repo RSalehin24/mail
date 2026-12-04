@@ -1,5 +1,6 @@
 //! The dashboard: HTTP server and API, sign-in (sealing keys, TOTP, first-run setup).
 
+pub mod backup_secrets;
 pub mod backups;
 pub mod dns_setup;
 pub mod domains;

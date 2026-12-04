@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use mailadmin_core::Secret;
 use mailadmin_net::{
-    AcmeClient, AcmeDirectory, CloudflareDns, HttpsClient, HttpsLimits, Issued, TlsSource,
-    trusted_roots, write_private,
+    AcmeClient, AcmeDirectory, CERTIFICATE_DIRECTORY, CHAIN_FILE, CloudflareDns, HttpsClient,
+    HttpsLimits, KEY_FILE, TlsSource, save_issued, trusted_roots,
 };
 
 use crate::config::{self, Config};
@@ -25,11 +25,11 @@ const DAY_SECONDS: i64 = 86_400;
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_JITTER_SECONDS: u64 = 60 * 60;
-const DIRECTORY: &str = "tls";
+const DIRECTORY: &str = CERTIFICATE_DIRECTORY;
 /// The name in a throwaway certificate; browsers warn about it either way.
 const THROWAWAY_NAME: &str = "mailadmin-setup";
-const CHAIN: &str = "chain.pem";
-const KEY: &str = "key.pem";
+const CHAIN: &str = CHAIN_FILE;
+const KEY: &str = KEY_FILE;
 
 /// What a renewal is made from.
 pub struct RenewalParts<'a> {
@@ -37,8 +37,8 @@ pub struct RenewalParts<'a> {
     pub service: AcmeDirectory,
     /// The Cloudflare zone and its DNS-edit token.
     pub cloudflare: (&'a str, Secret<String>),
-    /// The certificate's host name.
-    pub host: &'a str,
+    /// The certificate's host names (one certificate for all).
+    pub hosts: Vec<String>,
     /// Where `tls/` lives.
     pub data_directory: &'a Path,
 }
@@ -47,7 +47,7 @@ pub struct RenewalParts<'a> {
 pub struct Renewal {
     client: AcmeClient,
     dns: CloudflareDns,
-    host: String,
+    hosts: Vec<String>,
     tls: Arc<TlsSource>,
     directory: PathBuf,
 }
@@ -69,17 +69,20 @@ impl Renewal {
         let parts = RenewalParts {
             service: acme.directory,
             cloudflare: (&acme.zone_id, token),
-            host: &config
-                .site
-                .as_ref()
-                .ok_or("[acme] needs hostname")?
-                .hostname,
+            hosts: vec![
+                config
+                    .site
+                    .as_ref()
+                    .ok_or("[acme] needs hostname")?
+                    .hostname
+                    .clone(),
+            ],
             data_directory: &config.data_directory,
         };
         Self::from_parts(parts, tls).map(Some)
     }
 
-    /// The renewal for `parts.host` with the zone and token in `parts`.
+    /// The renewal for `parts.hosts` with the zone and token in `parts`.
     pub fn from_parts(
         parts: RenewalParts<'_>,
         tls: Arc<TlsSource>,
@@ -91,7 +94,7 @@ impl Renewal {
         Ok(Self {
             client: AcmeClient::new(https.clone(), parts.service, &directory),
             dns: CloudflareDns::new(https, zone_id, token),
-            host: parts.host.to_owned(),
+            hosts: parts.hosts,
             tls,
             directory,
         })
@@ -110,9 +113,8 @@ impl Renewal {
         if !(due || force) {
             return Ok(false);
         }
-        create_private_directory(&self.directory)?;
-        let issued = self.client.issue(&self.host, &self.dns).await?;
-        save(&self.directory, &issued)?;
+        let issued = self.client.issue(&self.hosts, &self.dns).await?;
+        save_issued(&self.directory, &issued)?;
         self.tls.replace(
             issued.chain_pem.as_bytes(),
             issued.key_pem.expose().as_bytes(),
@@ -225,21 +227,6 @@ pub fn run(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
     })
 }
 
-fn create_private_directory(directory: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-}
-
-/// The key first: a chain without its key is never left behind.
-fn save(directory: &Path, issued: &Issued) -> std::io::Result<()> {
-    write_private(&directory.join(KEY), issued.key_pem.expose().as_bytes())?;
-    write_private(&directory.join(CHAIN), issued.chain_pem.as_bytes())
-}
-
 fn jitter() -> Duration {
     use aws_lc_rs::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0_u8; 2];
@@ -260,6 +247,7 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mailadmin_net::Issued;
 
     fn pair(directory: &Path, days: u32) -> (Vec<u8>, Vec<u8>) {
         let (chain, key) = (directory.join("c.pem"), directory.join("k.pem"));
@@ -303,13 +291,12 @@ mod tests {
         adopt_saved(data.path(), &tls);
         assert_eq!(tls.expiry(), started, "nothing saved yet");
 
-        create_private_directory(&data.path().join(DIRECTORY)).expect("directory");
         let (longer_chain, longer_key) = pair(work.path(), 80);
         let issued = Issued {
             chain_pem: String::from_utf8(longer_chain).expect("utf-8"),
             key_pem: mailadmin_core::Secret::new(String::from_utf8(longer_key).expect("utf-8")),
         };
-        save(&data.path().join(DIRECTORY), &issued).expect("save");
+        save_issued(&data.path().join(DIRECTORY), &issued).expect("save");
         adopt_saved(data.path(), &tls);
         assert!(tls.expiry() > started, "the saved one lasts longer");
 
@@ -329,12 +316,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let data = tempfile::tempdir().expect("data");
         let directory = data.path().join(DIRECTORY);
-        create_private_directory(&directory).expect("directory");
         let issued = Issued {
             chain_pem: "chain".to_owned(),
             key_pem: mailadmin_core::Secret::new("key".to_owned()),
         };
-        save(&directory, &issued).expect("save");
+        save_issued(&directory, &issued).expect("save");
         let mode = |path: &Path| {
             std::fs::metadata(path)
                 .expect("metadata")
