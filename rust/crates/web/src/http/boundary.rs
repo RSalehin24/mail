@@ -25,6 +25,15 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:;
 /// One year; no `includeSubDomains`, because mail hosts of other domains are not ours to pin.
 const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
 
+/// Which of the server's names a request came by (R9 10.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServedSite {
+    /// The dashboard's name (or any name during setup).
+    Dashboard,
+    /// The webmail's name.
+    Webmail,
+}
+
 /// The longest `Host` setup mode takes (a name, or an IPv6 address with a port).
 const MAX_HOST_LENGTH: usize = 260;
 
@@ -32,7 +41,9 @@ const MAX_HOST_LENGTH: usize = 260;
 #[derive(Debug)]
 pub struct Boundary {
     host: String,
-    origin: String,
+    /// The webmail's own name (`mail.<domain>`, R9 10.3); its requests are marked
+    /// `ServedSite::Webmail`.
+    webmail: Option<String>,
     /// Setup mode (R9 10.2): the server is reached by its IP or any name, so any single
     /// well-formed `Host` is accepted and `Origin` must match that same host.
     any_host: bool,
@@ -64,7 +75,20 @@ impl Boundary {
     pub fn new(host: &str, limits: BoundaryLimits) -> Arc<Self> {
         Arc::new(Self {
             host: host.to_owned(),
-            origin: format!("https://{host}"),
+            webmail: None,
+            any_host: false,
+            admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
+            body_timeout: limits.body_timeout,
+        })
+    }
+
+    /// A guard for the dashboard at `https://{dashboard}` and the webmail at
+    /// `https://{webmail}` (R9 10.3): requests by any other name are refused.
+    #[must_use]
+    pub fn named(dashboard: &str, webmail: &str, limits: BoundaryLimits) -> Arc<Self> {
+        Arc::new(Self {
+            host: dashboard.to_owned(),
+            webmail: Some(webmail.to_owned()),
             any_host: false,
             admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
             body_timeout: limits.body_timeout,
@@ -76,7 +100,7 @@ impl Boundary {
     pub fn any_host(limits: BoundaryLimits) -> Arc<Self> {
         Arc::new(Self {
             host: String::new(),
-            origin: String::new(),
+            webmail: None,
             any_host: true,
             admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
             body_timeout: limits.body_timeout,
@@ -86,7 +110,11 @@ impl Boundary {
     /// The host the request must name: the configured one, or (setup mode) its own `Host`.
     fn expected_host<'a>(&'a self, headers: &'a HeaderMap) -> Option<&'a str> {
         if !self.any_host {
-            return Some(&self.host);
+            let named = only_value(headers, header::HOST).and_then(|host| host.to_str().ok());
+            return match (named, &self.webmail) {
+                (Some(host), Some(webmail)) if host == webmail => Some(webmail),
+                _ => Some(&self.host),
+            };
         }
         let host = only_value(headers, header::HOST)?.to_str().ok()?;
         let well_formed = !host.is_empty()
@@ -115,6 +143,15 @@ impl Boundary {
             .map_err(|_| ApiError::REQUEST_TIMEOUT)?
             .map_err(|_| ApiError::BODY_LIMIT_EXCEEDED)?;
         parts.extensions.insert(id.clone());
+        let webmail = self.webmail.as_deref().is_some_and(|webmail| {
+            only_value(&parts.headers, header::HOST)
+                .is_some_and(|host| host.as_bytes() == webmail.as_bytes())
+        });
+        parts.extensions.insert(if webmail {
+            ServedSite::Webmail
+        } else {
+            ServedSite::Dashboard
+        });
         Ok(Request::from_parts(parts, Body::from(bytes)))
     }
 
@@ -137,14 +174,10 @@ impl Boundary {
     }
 
     fn check_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        let expected = if self.any_host {
-            let host = self
-                .expected_host(headers)
-                .ok_or(ApiError::INVALID_ORIGIN)?;
-            format!("https://{host}")
-        } else {
-            self.origin.clone()
-        };
+        let host = self
+            .expected_host(headers)
+            .ok_or(ApiError::INVALID_ORIGIN)?;
+        let expected = format!("https://{host}");
         let origin = only_value(headers, header::ORIGIN);
         if origin.is_some_and(|origin| origin.as_bytes() == expected.as_bytes()) {
             Ok(())
@@ -201,6 +234,13 @@ pub async fn guard(
         Ok(request) => request,
         Err(error) => return finish(error.into_response(), &id, api),
     };
+    // The webmail's name serves only its own routes (none yet: R9 10.4), never the dashboard's.
+    let path = request.uri().path();
+    if request.extensions().get::<ServedSite>() == Some(&ServedSite::Webmail)
+        && path != "/api/health"
+    {
+        return finish(ApiError::WEBMAIL_UNAVAILABLE.into_response(), &id, api);
+    }
     // Taken once the body is in: a slow client holds its connection, never a work slot.
     let Ok(_slot) = Arc::clone(&boundary.admission).try_acquire_owned() else {
         return finish(ApiError::WORK_OVERLOADED.into_response(), &id, api);

@@ -402,7 +402,8 @@ fn web_server(
     };
     let routes = router(
         if settings.finished {
-            Boundary::new(&site.mail_host, BoundaryLimits::default())
+            // Dashboard at admin.mail.<domain>; mail.<domain> belongs to the webmail (R9 10.3).
+            Boundary::named(&site.admin_host, &site.mail_host, BoundaryLimits::default())
         } else {
             // Until setup is finished the dashboard also answers on the IP address.
             Boundary::any_host(BoundaryLimits::default())

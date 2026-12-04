@@ -126,8 +126,9 @@ fn restore_mailbox_needs_an_existing_store_and_an_id() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no mail store"));
 }
 
-/// Sends one request to the dashboard over TLS, trusting only `chain`, and returns the reply.
-fn https_get(address: std::net::SocketAddr, chain: &[u8], path: &str) -> String {
+/// Sends one request over TLS to `mail.rsalehin24.me` (trusting only `chain`), naming `host`,
+/// and returns the reply.
+fn https_get(address: std::net::SocketAddr, chain: &[u8], (host, path): (&str, &str)) -> String {
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(chain) {
@@ -146,8 +147,7 @@ fn https_get(address: std::net::SocketAddr, chain: &[u8], path: &str) -> String 
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("timeout");
     let mut stream = rustls::StreamOwned::new(connection, socket);
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: mail.rsalehin24.me\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).expect("request");
     let mut reply = Vec::new();
     // The server may close without close_notify; what arrived is the reply.
@@ -186,7 +186,11 @@ fn it_serves_the_dashboard_over_https() {
     assert!(bootstrap.status.success(), "{bootstrap:?}");
     let server = Server::start(&config);
 
-    let health = https_get(server.address("web"), &pair.chain, "/api/health");
+    let health = https_get(
+        server.address("web"),
+        &pair.chain,
+        ("mail.rsalehin24.me", "/api/health"),
+    );
     assert!(health.starts_with("HTTP/1.1 200"), "{health}");
     assert!(health.ends_with(r#"{"status":"ok"}"#), "{health}");
     // A client route gets the embedded UI's page, or says in JSON that none is embedded
@@ -195,7 +199,12 @@ fn it_serves_the_dashboard_over_https() {
         .arg("--print-assets")
         .output()
         .expect("print assets");
-    let settings = https_get(server.address("web"), &pair.chain, "/settings");
+    // The dashboard is at admin.mail.<domain>; mail.<domain> belongs to the webmail (R9 10.3).
+    let settings = https_get(
+        server.address("web"),
+        &pair.chain,
+        ("admin.mail.rsalehin24.me", "/settings"),
+    );
     if embedded.status.success() {
         let listing = String::from_utf8_lossy(&embedded.stdout);
         assert!(

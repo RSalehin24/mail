@@ -25,7 +25,7 @@ listen = "[::]:25"
 # [submission]
 # listen = "[::]:587"
 
-# The dashboard over HTTPS, at https://<hostname>. Needs [tls]. `owner` is the address the
+# The dashboard over HTTPS, at https://admin.<hostname> (https://<hostname> is the webmail, R9). `owner` is the address the
 # owner signs in with; first-run setup needs a token from `mailadmin bootstrap`.
 # [web]
 # listen = "[::]:443"
