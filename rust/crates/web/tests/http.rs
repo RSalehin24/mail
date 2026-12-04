@@ -217,7 +217,7 @@ async fn client_routes_get_the_ui_and_unknown_files_do_not() {
 
 #[tokio::test]
 async fn a_binary_without_the_ui_says_so() {
-    let bare = app_with(BoundaryLimits::default(), Assets::new([]));
+    let bare = app_with(BoundaryLimits::default(), Assets::empty());
     let reply = exchange_with(bare, get("/settings").as_bytes()).await;
     reply.assert_error(503, "frontend_unavailable");
 }

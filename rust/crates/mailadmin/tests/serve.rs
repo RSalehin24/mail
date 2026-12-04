@@ -189,8 +189,24 @@ fn it_serves_the_dashboard_over_https() {
     let health = https_get(server.address("web"), &pair.chain, "/api/health");
     assert!(health.starts_with("HTTP/1.1 200"), "{health}");
     assert!(health.ends_with(r#"{"status":"ok"}"#), "{health}");
-    // The UI is not embedded yet (7.13): client routes say so in JSON.
+    // A client route gets the embedded UI's page, or says in JSON that none is embedded
+    // (a build without `frontend/dist`).
+    let embedded = Command::new(PROGRAM)
+        .arg("--print-assets")
+        .output()
+        .expect("print assets");
     let settings = https_get(server.address("web"), &pair.chain, "/settings");
-    assert!(settings.starts_with("HTTP/1.1 503"), "{settings}");
-    assert!(settings.contains("frontend_unavailable"), "{settings}");
+    if embedded.status.success() {
+        let listing = String::from_utf8_lossy(&embedded.stdout);
+        assert!(
+            listing.lines().any(|line| line.ends_with("  index.html")),
+            "{listing}"
+        );
+        assert!(settings.starts_with("HTTP/1.1 200"), "{settings}");
+        assert!(settings.contains("cache-control: no-cache"), "{settings}");
+        assert!(settings.contains("<div id=\"root\">"), "{settings}");
+    } else {
+        assert!(settings.starts_with("HTTP/1.1 503"), "{settings}");
+        assert!(settings.contains("frontend_unavailable"), "{settings}");
+    }
 }

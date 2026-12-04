@@ -12,38 +12,56 @@ use axum::response::{IntoResponse, Response};
 use super::error::ApiError;
 
 const INDEX: &str = "index.html";
+/// A precompressed copy of a file sits beside it with this suffix (made by `make ui`).
+const GZIP_SUFFIX: &str = ".gz";
 /// Client routes under this prefix end in addresses, which contain dots.
 const MAILBOX_ROUTES: &str = "mailboxes/";
 
-/// One file of the UI with the headers it is served with.
+/// One encoding of a file: its bytes and their strong `ETag`.
 #[derive(Debug)]
-struct Asset {
+struct Encoded {
     body: Bytes,
-    content_type: &'static str,
-    cache_control: &'static str,
     etag: String,
 }
 
-impl Asset {
-    fn new(path: &str, body: Vec<u8>) -> Self {
+impl Encoded {
+    fn new(body: Bytes) -> Self {
         let etag = format!(
             "\"{}\"",
             mailadmin_core::hex(digest(&SHA256, &body).as_ref())
         );
+        Self { body, etag }
+    }
+}
+
+/// One file of the UI with the headers it is served with.
+#[derive(Debug)]
+struct Asset {
+    plain: Encoded,
+    /// The gzip copy, sent to browsers that accept it (saves egress, D-144 cost goal).
+    gzip: Option<Encoded>,
+    content_type: &'static str,
+    cache_control: &'static str,
+}
+
+impl Asset {
+    fn new(path: &str, body: Bytes) -> Self {
         Self {
+            plain: Encoded::new(body),
+            gzip: None,
             content_type: content_type(path),
             cache_control: cache_control(path),
-            body: Bytes::from(body),
-            etag,
         }
     }
 
     fn response(&self, request: &HeaderMap) -> Response {
+        let gzip = self.gzip.as_ref().filter(|_| accepts_gzip(request));
+        let chosen = gzip.unwrap_or(&self.plain);
         let fresh = request
             .get_all(header::IF_NONE_MATCH)
             .iter()
             .filter_map(|tags| tags.to_str().ok())
-            .any(|tags| matches_any(tags, &self.etag));
+            .any(|tags| matches_any(tags, &chosen.etag));
         let status = if fresh {
             StatusCode::NOT_MODIFIED
         } else {
@@ -52,7 +70,7 @@ impl Asset {
         let body = if fresh {
             Bytes::new()
         } else {
-            self.body.clone()
+            chosen.body.clone()
         };
         let mut response = (status, body).into_response();
         let headers = response.headers_mut();
@@ -62,8 +80,14 @@ impl Asset {
         ] {
             headers.insert(name, HeaderValue::from_static(value));
         }
-        if let Ok(etag) = HeaderValue::from_str(&self.etag) {
+        if let Ok(etag) = HeaderValue::from_str(&chosen.etag) {
             headers.insert(header::ETAG, etag);
+        }
+        if self.gzip.is_some() {
+            headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        }
+        if gzip.is_some() {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         }
         response
     }
@@ -77,17 +101,50 @@ pub struct Assets {
 }
 
 impl Assets {
-    /// The UI made of `files` (path and content).
+    /// The UI made of `files` (path and content; embedded files are not copied); `X.gz`
+    /// becomes the gzip copy of `X`.
     #[must_use]
-    pub fn new(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Arc<Self> {
-        let files = files
+    pub fn new<Body: Into<Bytes>>(files: impl IntoIterator<Item = (String, Body)>) -> Arc<Self> {
+        let (compressed, plain): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .map(|(path, body)| (path, body.into()))
+            .partition(|(path, _)| path.ends_with(GZIP_SUFFIX));
+        let mut files: HashMap<String, Asset> = plain
             .into_iter()
             .map(|(path, body)| {
                 let asset = Asset::new(&path, body);
                 (path, asset)
             })
             .collect();
+        for (path, body) in compressed {
+            let original = path.trim_end_matches(GZIP_SUFFIX);
+            // A `.gz` without its original is never asked for by the UI; it is not served.
+            if let Some(asset) = files.get_mut(original) {
+                asset.gzip = Some(Encoded::new(body));
+            }
+        }
         Arc::new(Self { files })
+    }
+
+    /// No UI: client routes answer `503 frontend_unavailable`.
+    #[must_use]
+    pub fn empty() -> Arc<Self> {
+        Arc::default()
+    }
+
+    /// Path, size and SHA-256 of every file, sorted by path, for release evidence.
+    #[must_use]
+    pub fn listing(&self) -> Vec<(String, usize, String)> {
+        let mut listing: Vec<_> = self
+            .files
+            .iter()
+            .map(|(path, asset)| {
+                let hash = asset.plain.etag.trim_matches('"').to_owned();
+                (path.clone(), asset.plain.body.len(), hash)
+            })
+            .collect();
+        listing.sort();
+        listing
     }
 
     /// The file a non-API path names, or the UI's `index.html` for a client route.
@@ -118,6 +175,34 @@ pub async fn fallback(
         Ok(asset) => asset.response(&headers),
         Err(error) => error.into_response(),
     }
+}
+
+/// Whether `Accept-Encoding` takes gzip (or `*`) with a weight above zero (RFC 9110 12.5.3).
+fn accepts_gzip(request: &HeaderMap) -> bool {
+    request
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let coding = parts.next().unwrap_or_default();
+            let named = coding.eq_ignore_ascii_case("gzip") || coding == "*";
+            named && !parts.any(zero_weight)
+        })
+}
+
+/// `q=0`, `q=0.0`, ... (the weight is at most three decimals).
+fn zero_weight(parameter: &str) -> bool {
+    parameter
+        .split_once('=')
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+        .is_some_and(|(_, weight)| {
+            weight
+                .trim()
+                .bytes()
+                .all(|byte| byte == b'0' || byte == b'.')
+        })
 }
 
 /// `If-None-Match` uses the weak comparison over a list of tags, or `*` (RFC 9110 13.1.2).
@@ -168,7 +253,7 @@ mod tests {
     #[test]
     fn files_client_routes_and_unknown_files_are_told_apart() {
         let assets = assets();
-        let body = |path: &str| assets.find(path).map(|asset| asset.body.to_vec());
+        let body = |path: &str| assets.find(path).map(|asset| asset.plain.body.to_vec());
         assert_eq!(body("assets/index-abc.js"), Ok(b"js".to_vec()));
         assert_eq!(body(""), Ok(b"<html>".to_vec()));
         assert_eq!(body("settings"), Ok(b"<html>".to_vec()));
@@ -179,7 +264,7 @@ mod tests {
         assert_eq!(body("mailboxes/a@b.me"), Ok(b"<html>".to_vec()));
         assert_eq!(body("assets/gone.js"), Err(ApiError::ASSET_NOT_FOUND));
         assert_eq!(body("robots.txt"), Err(ApiError::ASSET_NOT_FOUND));
-        let empty = Assets::new([]);
+        let empty = Assets::empty();
         assert_eq!(
             empty.find("settings").map(|_| ()),
             Err(ApiError::FRONTEND_UNAVAILABLE)
@@ -215,6 +300,85 @@ mod tests {
         assert_eq!(asset.response(&request).status(), StatusCode::NOT_MODIFIED);
         request.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
         assert_eq!(asset.response(&request).status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn a_browser_that_takes_gzip_gets_the_gzip_copy_with_its_own_etag() {
+        let assets = Assets::new([
+            ("assets/index-abc.js".to_owned(), b"plain".to_vec()),
+            ("assets/index-abc.js.gz".to_owned(), b"zipped".to_vec()),
+            ("orphan.js.gz".to_owned(), b"zipped".to_vec()),
+            ("favicon.svg".to_owned(), b"<svg/>".to_vec()),
+        ]);
+        let asset = assets.find("assets/index-abc.js").expect("asset");
+        let plain = asset.response(&HeaderMap::new());
+        assert_eq!(plain.headers().get(header::CONTENT_ENCODING), None);
+        assert_eq!(
+            plain.headers().get(header::VARY).map(HeaderValue::as_bytes),
+            Some(&b"accept-encoding"[..])
+        );
+        let mut request = HeaderMap::new();
+        request.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip;q=0.8"),
+        );
+        let zipped = asset.response(&request);
+        assert_eq!(
+            zipped
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .map(HeaderValue::as_bytes),
+            Some(&b"gzip"[..])
+        );
+        assert_ne!(
+            zipped.headers().get(header::ETAG),
+            plain.headers().get(header::ETAG)
+        );
+        let without = assets
+            .find("favicon.svg")
+            .expect("asset")
+            .response(&request);
+        assert_eq!(without.headers().get(header::VARY), None);
+        assert_eq!(
+            assets.find("orphan.js.gz").map(|_| ()),
+            Err(ApiError::ASSET_NOT_FOUND)
+        );
+        let listed: Vec<String> = assets
+            .listing()
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect();
+        assert_eq!(listed, ["assets/index-abc.js", "favicon.svg"]);
+    }
+
+    #[test]
+    fn gzip_must_be_named_with_a_weight_above_zero() {
+        let takes = |value: &'static str| {
+            let mut request = HeaderMap::new();
+            request.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+            accepts_gzip(&request)
+        };
+        for yes in [
+            "gzip",
+            "GZIP",
+            "deflate, gzip",
+            "*",
+            "gzip;q=0.001",
+            "gzip; q=1",
+        ] {
+            assert!(takes(yes), "{yes}");
+        }
+        for no in [
+            "identity",
+            "br",
+            "gzip;q=0",
+            "gzip; q=0.000",
+            "x-gzip",
+            "*;q=0",
+        ] {
+            assert!(!takes(no), "{no}");
+        }
+        assert!(!accepts_gzip(&HeaderMap::new()));
     }
 
     #[test]

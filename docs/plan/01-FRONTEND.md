@@ -371,7 +371,7 @@ Keep today's policy: `default-src 'self'; img-src 'self' data:; style-src 'self'
 4. Deploy gates are T3 and belong to the backend and host plans.
 
 ## 9. Open decisions (to ask the owner)
-1. Embedding crate versus manual `include_bytes!` versus directory (7.1). Recommended: a small embedding crate for release plus the directory override for development.
+1. Embedding crate versus manual `include_bytes!` versus directory (7.1). Recommended: a small embedding crate for release plus the directory override for development. Built as an own `build.rs` with `include_bytes!` (05 section 5.4), no override (D-220).
 2. Domain state model: keep `pending`/`active` (recommended) or add `degraded` for an active domain whose DNS later fails (extra chip and tooltip, about 1 h more).
 3. Brevo DKIM record values: shown only if a Brevo API key is stored (`api_key` already exists in relay settings), or the owner copies them from Brevo by hand (recommended, no new secret scope).
 4. CSRF token (7.5): ANSWERED D-155, add the token.

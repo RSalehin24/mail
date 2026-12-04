@@ -3,7 +3,7 @@ PYTHON ?= .venv/bin/python
 # Every Docker suite rebuilds and retags mail-admin:qualification; parallel runs replace each other's image.
 .NOTPARALLEL:
 
-.PHONY: rust-check rust-musl fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
+.PHONY: rust-check rust-musl ui fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
 fixture-space:
 	$(PYTHON) tools/check_fixture_disk.py
 restic:
@@ -48,6 +48,12 @@ rust-check:
 	sh rust/deploy/test-deploy.sh
 	$(PYTHON) -m ruff check rust/harness
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s rust/harness
+# The web UI the Rust binary embeds: built, then each text file precompressed (served when the
+# browser accepts gzip; -n keeps the output the same for the same input).
+ui:
+	npm --prefix frontend run build
+	find frontend/dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.webmanifest' \) -exec gzip -9 -k -n -f {} +
 # Static musl release binary built in a pinned builder container (workstation only, never on the server).
+# Needs `make ui` first; the UI is embedded.
 rust-musl:
 	sh rust/deploy/musl-build.sh

@@ -33,7 +33,7 @@ impl Client {
     /// A dashboard whose relay client trusts `roots` (a test relay's certificate).
     pub fn trusting(roots: Arc<ClientConfig>) -> (Self, String) {
         let directory = tempfile::tempdir().expect("directory");
-        let (parts, token) = awaiting_setup_with(directory.path(), (Assets::new([]), roots));
+        let (parts, token) = awaiting_setup_with(directory.path(), (Assets::empty(), roots));
         let domains = parts.dashboard.domains.clone();
         let monitor = parts.dashboard.monitor.clone();
         let app = router(

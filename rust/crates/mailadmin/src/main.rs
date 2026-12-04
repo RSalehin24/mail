@@ -14,6 +14,7 @@ mod restore_mailbox;
 mod secrets;
 mod selftest;
 mod serve;
+mod ui;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["--version"] => print_line(&format!("mailadmin {}", env!("CARGO_PKG_VERSION"))),
+        ["--print-assets"] => report(ui::print_assets()),
         ["selftest"] => run_selftest(),
         ["quarantine", rest @ ..] => report(quarantine::run(rest)),
         ["bootstrap", rest @ ..] => report(bootstrap::run(rest)),

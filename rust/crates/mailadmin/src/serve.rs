@@ -21,7 +21,7 @@ use mailadmin_web::backups::BackupsDesk;
 use mailadmin_web::domains::{DomainsDesk, refresh_checks};
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{
-    Assets, Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
+    Boundary, BoundaryLimits, Dashboard, HttpsServer, HttpsSettings, router,
 };
 use mailadmin_web::mailboxes::Mailboxes;
 use mailadmin_web::monitor::{Monitor, MonitorParts, run_monitors};
@@ -253,8 +253,7 @@ struct Web {
     monitor: Monitor,
 }
 
-/// The dashboard over the shared store, hasher and certificate. The web UI is embedded in a
-/// later step (7.13); until then client routes answer `503 frontend_unavailable`.
+/// The dashboard over the shared store, hasher and certificate, with the embedded web UI.
 fn web_server(
     config: &Config,
     listener: TcpListener,
@@ -306,7 +305,7 @@ fn web_server(
         backups: config.backup.is_some(),
     });
     let dashboard = Dashboard {
-        assets: Assets::new([]),
+        assets: crate::ui::assets(),
         auth,
         mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
