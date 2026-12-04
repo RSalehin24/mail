@@ -141,7 +141,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
 | 9.1 | Approve stage R0 as ready (gate for section 2) | done | 1.4 | 0 h 10 min | all designs approved | owner |
-| 9.2 | `deploy.sh`, `rollback.sh` (done in 2.5) and the runbook; add `check-config` to the release switch once it exists | doing | 2.5 | 2 h 0 min | deploy and rollback tested | |
+| 9.2 | `deploy.sh`, `rollback.sh` (done in 2.5) and the runbook (`check-config` runs in the release switch since 2026-12-04) | doing | 2.5 | 2 h 0 min | deploy and rollback tested | |
 | 9.3 | Acceptance with the owner: mail in and out, five clients, backup, monitors | todo | 8.3 | 3 h 0 min | results recorded in `STATE.md` | owner present |
 | 9.4 | Subdomains `library` then `cloud`: DNS, Brevo, live test (04 section 6) | todo | 9.3 | 2 h 0 min | mail in and out per subdomain | per-step approvals |
 | | **R7 total** | | | 7 h 10 min | | |

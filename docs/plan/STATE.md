@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-04.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-235).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-236).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -53,7 +53,6 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - IMAP: a command longer than 64 KiB outside literals ends the connection, which a very long UID list (about 10,000 numbers) reaches. `\Recent` is never set.
 - IMAP: a stranger who fails 5 times against an account also delays the owner's next sign-in there (the approved per-account rule; owner decision pending). `STORE` and `COPY` commit message by message under the store lock, which may be slow for thousands at once on the VM disk (not measured there).
 - For later stages (from break-testing): restoring an older database reuses UIDs under the same UIDVALIDITY, so the restore (7.8) must raise UIDVALIDITY; IMAP CREATE must drop a trailing `/` and cap folders per account (5.3); sign-in must check `accounts.status` and `recovery_required` (7.3); password hashing must not run while the store is held (R2/R5 wiring).
-- `release-switch.sh` runs only `--version` before switching; `check-config` (02 section 9) arrives in R5.
 - Creating mailboxes and setting passwords has no command or screen yet (R5, 7.4): until then only tests can create accounts, so a deployment would have no mailbox.
 - Reserved mailbox names are recognised by `Address::is_reserved`; the create route (7.4) must refuse them.
 - `mailadmin.service` runs `serve --config`, which now serves 25 and 993; it has not run under the unit's sandbox, and needs the secrets file the unit loads.

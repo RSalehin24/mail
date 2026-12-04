@@ -385,7 +385,7 @@ fn open_store(config: &Config) -> Result<Store, Box<dyn Error>> {
     Ok(store)
 }
 
-fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
+pub(crate) fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
     let read = |path: &Path| {
         std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
     };

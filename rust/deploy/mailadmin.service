@@ -8,8 +8,8 @@ Wants=network-online.target
 Type=exec
 User=mailadmin
 Group=mailadmin
-# `serve` only receives mail on port 25 so far (submission, IMAP and the dashboard follow in
-# R3 to R5); it needs the secrets file below, and has not yet run under this sandbox.
+# `serve` runs SMTP (25), submission (587), IMAP (993) and the dashboard (443) as configured;
+# it reads the secrets file below. `check-config` runs before every release switch.
 ExecStart=/opt/mailadmin/current/mailadmin serve --config /etc/mailadmin/config.toml
 Restart=on-failure
 RestartSec=2

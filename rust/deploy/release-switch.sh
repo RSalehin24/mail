@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs on the server as root. Installs a staged binary as a new release, flips `current`,
+# Runs on the server as root. Installs a staged binary as a new release (after `--version` and
+# `check-config` pass), flips `current`,
 # restarts the service and undoes the switch if the service does not stay healthy.
 # `previous` (the rollback target) changes only after a healthy switch, and neither it nor
 # `current` is ever deleted.
@@ -10,6 +11,8 @@ umask 022
 ROOT="${MAILADMIN_ROOT:-/opt/mailadmin}"
 SYSTEMCTL="${MAILADMIN_SYSTEMCTL:-systemctl}"
 HEALTH_SECONDS="${MAILADMIN_HEALTH_SECONDS:-15}"
+CONFIG="${MAILADMIN_CONFIG:-/etc/mailadmin/config.toml}"
+SECRETS="${MAILADMIN_SECRETS:-/etc/mailadmin/secrets.toml}"
 KEEP_RELEASES=3
 
 version="${1:?version}"
@@ -56,6 +59,12 @@ install -m 0755 "$staged" "$release_dir/mailadmin"
 if ! "$release_dir/mailadmin" --version >/dev/null; then
   rm -rf "$release_dir"
   echo "the new binary does not run; nothing changed" >&2
+  exit 1
+fi
+# The new binary must accept the live configuration before it is switched to.
+if ! "$release_dir/mailadmin" check-config --config "$CONFIG" --secrets "$SECRETS" >&2; then
+  rm -rf "$release_dir"
+  echo "the new binary refuses the configuration; nothing changed" >&2
   exit 1
 fi
 

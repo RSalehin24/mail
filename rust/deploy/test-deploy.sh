@@ -24,7 +24,7 @@ chmod +x "$WORK/bin/systemctl"
 export MAILADMIN_SYSTEMCTL="$WORK/bin/systemctl"
 
 make_binary() { # name, version text
-  printf '#!/bin/sh\n[ "$1" = "--version" ] && echo "%s"\n' "$2" > "$WORK/$1"
+  printf '#!/bin/sh\n[ "$1" = "--version" ] && echo "%s"\nexit 0\n' "$2" > "$WORK/$1"
   chmod +x "$WORK/$1"
   sha256sum "$WORK/$1" | cut -d' ' -f1
 }
@@ -68,6 +68,11 @@ rm -f "$WORK/looping"
 
 if release v5 broken; then fail "a binary that does not run must be refused"; fi
 [ ! -e "$MAILADMIN_ROOT/releases/v5" ] || fail "a broken binary must not stay installed"
+# A binary that runs but refuses the live configuration is never switched to.
+printf '#!/bin/sh\n[ "$1" = "--version" ] && exit 0\n[ "$1" = "check-config" ] && exit 1\nexit 0\n' > "$WORK/refuses"; chmod +x "$WORK/refuses"
+if release v6 refuses; then fail "a binary that refuses the configuration must be refused"; fi
+[ ! -e "$MAILADMIN_ROOT/releases/v6" ] || fail "a refused release must not stay installed"
+[ "$(current_version)" = v2 ] || fail "a refused configuration must leave current alone"
 
 fresh_root first
 touch "$WORK/down"

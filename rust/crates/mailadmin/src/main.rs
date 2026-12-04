@@ -5,6 +5,7 @@
 
 mod backups;
 mod bootstrap;
+mod check_config;
 mod config;
 mod data_directory;
 mod dns_update;
@@ -25,6 +26,8 @@ const USAGE: &str =
                      mailadmin quarantine list DATA_DIR | restore DATA_DIR ID [MAILBOX]
        \
                      mailadmin bootstrap DATA_DIR
+       \
+                     mailadmin check-config --config FILE [--secrets FILE]
        \
                      mailadmin dns-update --config FILE [--secrets FILE] [--dry-run]
        \
@@ -50,6 +53,7 @@ fn main() -> ExitCode {
         ["selftest"] => run_selftest(),
         ["quarantine", rest @ ..] => report(quarantine::run(rest)),
         ["bootstrap", rest @ ..] => report(bootstrap::run(rest)),
+        ["check-config", rest @ ..] => report(check_config::run(rest)),
         ["dns-update", rest @ ..] => report(dns_update::run(rest)),
         ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
         ["restore-backup", rest @ ..] => report(backups::run_restore(rest)),
