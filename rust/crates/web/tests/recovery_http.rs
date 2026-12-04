@@ -82,6 +82,17 @@ async fn a_mailbox_is_deleted_into_an_archive_and_restored() {
         )
         .await;
     assert_eq!(again.status, 200, "{}", again.body);
+    // A repeat asking for another retention did not happen as asked (7.14, the old rule).
+    for retention in ["forever", "30_days"] {
+        client
+            .post_in(
+                &session,
+                "/api/recovery/delete",
+                delete_body(FIRST, retention, 1),
+            )
+            .await
+            .assert_error(409, "request_id_conflict");
+    }
     let gone = client
         .get_in(&session, &format!("/api/accounts/{MAILBOX}"))
         .await;

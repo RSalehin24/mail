@@ -178,7 +178,7 @@ impl RecoveryDesk {
             now,
         };
         if store.deletion_repeated(&operation)? {
-            return Ok(());
+            return repeat_matches(&store, request);
         }
         allowed(&store.recovery_policy()?, request, &address)?;
         let days = retention_days(&request.retention)?;
@@ -203,6 +203,17 @@ impl RecoveryDesk {
 
     fn lock(&self) -> Result<MutexGuard<'_, Store>, RecoveryError> {
         self.store.lock().map_err(|_| RecoveryError::Internal)
+    }
+}
+
+/// A repeat must ask for what was done: another retention is a conflict (the old rule), not
+/// a success for a deletion that kept the archive differently.
+fn repeat_matches(store: &Store, request: &DeleteRequest) -> Result<(), RecoveryError> {
+    match store.recovery_record(&request.request_id)? {
+        Some(record) if record.retention != request.retention => {
+            Err(RecoveryError::RequestConflict)
+        }
+        _ => Ok(()),
     }
 }
 

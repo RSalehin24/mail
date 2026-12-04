@@ -3,7 +3,7 @@ PYTHON ?= .venv/bin/python
 # Every Docker suite rebuilds and retags mail-admin:qualification; parallel runs replace each other's image.
 .NOTPARALLEL:
 
-.PHONY: rust-check rust-musl ui preview preview-code fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
+.PHONY: rust-check rust-musl rust-api ui preview preview-code fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
 fixture-space:
 	$(PYTHON) tools/check_fixture_disk.py
 restic:
@@ -36,6 +36,11 @@ linux-check: maddy-integration runtime-integration
 browser: ui
 	cd rust && cargo build --locked -p mailadmin-web --example ui_fixture
 	sh tools/browser_sandbox.sh
+# The old tests/integration API checks, ported black-box (7.14), against the Rust router (the
+# `ui_fixture` example, one per test) over HTTPS in a namespace with no network; needs `make ui`.
+rust-api:
+	cd rust && cargo build --locked -p mailadmin-web --example ui_fixture
+	PYTHON=$(PYTHON) sh tools/rust_api_sandbox.sh
 reads:
 	cd frontend && npm run test:reads
 check: lint typecheck reads unit integration

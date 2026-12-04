@@ -112,7 +112,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.11 | Boot-time DNS update (task or unit) | built 2026-12-03 (D-208, break-test fixed D-211; live run with 7.1 or the deploy) | 7.2 | 2 h 0 min | IP-change test | |
 | 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6), CSRF header in `api.ts` (01 section 7.5) | done 2026-12-04 (D-217, D-219; lint, typecheck, reads, build and `make browser` with the domain scenario pass, D-224) | 7.7 | 9 h 30 min | lint, typecheck, `make reads`, `make browser` | |
 | 7.13 | Embed UI assets, caching and CSP (01 section 7) | done 2026-12-04 (D-220 embedding, gzip, `--print-assets`; D-221 to D-224 Rust UI fixture, fake Brevo in a no-network sandbox, `make browser` passes with no CSP violation) | 7.2, 7.12 | 4 h 0 min | `make browser` against the Rust binary | |
-| 7.14 | Run the whole `tests/integration` and `tests/runtime` suites against the Rust binary | todo | 7.3 to 7.13 | 8 h 0 min | all pass or mapped with reasons | |
+| 7.14 | Run the whole `tests/integration` and `tests/runtime` suites against the Rust binary | done 2026-12-04 (D-229; `make rust-api`, map in `7.14-SUITE-MAP.md`; storage error code open) | 7.3 to 7.13 | 8 h 0 min | all pass or mapped with reasons | |
 | | **R5 total** | | | 121 h 0 min | | |
 
 ## 7b. R5b UI redesign (D-225; brief `docs/archive/FIGMA-BRIEF.md`, owner rules in the UI preferences)
@@ -125,7 +125,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7b.5 | Screens: Forwarding, Incoming, Outgoing, sending history | done 2026-12-04 | 7b.3 | 4 h 0 min | functions kept | |
 | 7b.6 | Screens: Deleted and Protected, Backups, Server, Settings (Security, Outgoing provider, Domains) | done 2026-12-04 | 7b.3 | 6 h 0 min | functions kept | |
 | 7b.7 | Remove MUI and Emotion; browser checks moved to the new markup; lint, typecheck, reads, `make browser`; screenshots at 390, 834, 1280 light and dark | done 2026-12-04 (D-226; screenshots `build/screens/`) | 7b.4 to 7b.6 | 4 h 0 min | all pass | |
-| 7b.8 | Owner review rounds and fixes | todo | 7b.7 | open | owner says the UI is final | owner |
+| 7b.8 | Owner review rounds and fixes | in review: domain switcher added (D-227, D-228) | 7b.7 | open | owner says the UI is final | owner |
 | | **R5b total** | | | 31 h 0 min + review | | |
 
 ## 8. R6 First deployment (08 section 5; no shadow period, D-145)
