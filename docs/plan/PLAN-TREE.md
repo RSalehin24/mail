@@ -110,7 +110,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.9 | Monitors, alert mail, telemetry, TLS observation tasks | built 2026-12-03 (D-204, D-206, D-207; break-test fixed, D-209) | 7.3 | 6 h 0 min | monitor and alert tests pass | |
 | 7.10 | Deleted-mailbox archive (AES-GCM), expiry task, restore | built 2026-12-03 (D-210, D-212; break-test fixed, D-213) | 7.4 | 5 h 0 min | recovery tests pass | archive key custody |
 | 7.11 | Boot-time DNS update (task or unit) | built 2026-12-03 (D-208, break-test fixed D-211; live run with 7.1 or the deploy) | 7.2 | 2 h 0 min | IP-change test | |
-| 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6), CSRF header in `api.ts` (01 section 7.5) | todo | 7.7 | 9 h 30 min | lint, typecheck, `make reads`, `make browser` | |
+| 7.12 | Frontend: Domains tab, Add Domain dialog, Domain select (01 section 6), CSRF header in `api.ts` (01 section 7.5) | built 2026-12-04 (D-217; lint, typecheck, reads, build pass; `make browser` and the domain browser scenario run against the Rust fixture in 7.13) | 7.7 | 9 h 30 min | lint, typecheck, `make reads`, `make browser` | |
 | 7.13 | Embed UI assets, caching and CSP (01 section 7) | todo | 7.2, 7.12 | 4 h 0 min | `make browser` against the Rust binary | |
 | 7.14 | Run the whole `tests/integration` and `tests/runtime` suites against the Rust binary | todo | 7.3 to 7.13 | 8 h 0 min | all pass or mapped with reasons | |
 | | **R5 total** | | | 121 h 0 min | | |

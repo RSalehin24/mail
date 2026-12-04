@@ -57,3 +57,50 @@ assert.deepEqual(['2026-11-24T14:29:58Z', '2026-11-24T14:29:30Z', '2026-11-24T14
   ['just now', '30 s ago', '5 min ago', '2 h 8 min ago', '2 h ago']);
 assert.equal(formatAge('2026-11-20T14:18:00Z', now), '20 Nov 2026, 8:18 PM', 'Ages older than a day show the date');
 console.log('PASS: friendly errors without visible diagnostic IDs, authentication context, consistent dates');
+
+// CSRF token (D-155): taken from `/session`, sent only on state changes, kept across re-authentication, gone with the session.
+const sent = [];
+globalThis.fetch = async (url, options) => {
+  sent.push({ url, method: options.method, token: options.headers['X-CSRF-Token'], type: options.headers['Content-Type'], body: options.body });
+  return { ok: true, status: 200, json: async () => (url === '/api/session' ? { authenticated: true, csrf: 'token-1' } : {}) };
+};
+await api('/session');
+await api('/domains/library.rsalehin24.me', {}, 'DELETE');
+assert.deepEqual(sent.at(-1), { url: '/api/domains/library.rsalehin24.me', method: 'DELETE', token: 'token-1', type: 'application/json', body: '{}' }, 'A DELETE with a body goes out as DELETE with JSON and the token');
+await api('/security/reauth', { password: 'x' });
+await api('/domains', { name: 'library.rsalehin24.me' });
+assert.equal(sent.at(-1).token, 'token-1', 'Re-authentication keeps the session token');
+await api('/accounts');
+assert.equal(sent.at(-1).token, undefined, 'Reads carry no token');
+clearSessionData();
+await api('/domains', { name: 'cloud.rsalehin24.me' });
+assert.equal(sent.at(-1).token, undefined, 'A cleared session sends no token');
+await api('/session');
+await api('/logout', {});
+assert.equal(sent.at(-1).token, 'token-1', 'Sign-out still proves the session');
+await api('/domains', { name: 'cloud.rsalehin24.me' });
+assert.equal(sent.at(-1).token, undefined, 'Signing out forgets the token');
+for (const [code, text] of [['invalid_domain', 'Enter a valid subdomain name.'], ['reserved_domain', 'This name is reserved.'],
+  ['domain_already_exists', 'This domain is already added.'], ['domain_not_found', 'This domain could not be found.'],
+  ['domain_primary', 'The primary domain cannot be removed.'], ['domain_in_use', 'Delete the mailboxes on this domain first.'],
+  ['domain_not_active', 'This domain is not ready yet. Finish its DNS records or create anyway.']]) assert.equal(errorMessage(code), text);
+console.log('PASS: CSRF token lifecycle, DELETE with a body, domain error messages');
+
+const domainsCode = await readFile(new URL('../build/read-tests/domains.js', import.meta.url), 'utf8');
+const { validDomainLabel, fullDomain, domainChoices, existingLabels, onListedDomain } = await import(`data:text/javascript;base64,${Buffer.from(domainsCode).toString('base64')}`);
+const reserved = ['mail', 'delivery', 'www'];
+for (const label of ['library', 'a-1', 'a', 'x'.repeat(63)]) assert.equal(validDomainLabel(label, reserved, ['cloud']), true, label);
+for (const label of ['', 'x'.repeat(64), 'Library', '-x', 'x-', 'a.b', 'a_b', 'mail', 'delivery', 'www', 'cloud']) assert.equal(validDomainLabel(label, reserved, ['cloud']), false, label);
+assert.equal(fullDomain('library', 'rsalehin24.me'), 'library.rsalehin24.me');
+const listing = { primary: 'rsalehin24.me', reserved_labels: reserved, domains: [
+  { name: 'zoo.rsalehin24.me', primary: false, state: 'active' }, { name: 'library.rsalehin24.me', primary: false, state: 'pending' },
+  { name: 'rsalehin24.me', primary: true, state: 'pending' }] };
+assert.deepEqual(domainChoices(listing), [
+  { name: 'rsalehin24.me', pending: false, label: 'rsalehin24.me' },
+  { name: 'library.rsalehin24.me', pending: true, label: 'library.rsalehin24.me (Pending)' },
+  { name: 'zoo.rsalehin24.me', pending: false, label: 'zoo.rsalehin24.me' }], 'Primary first and never pending, then alphabetical');
+assert.deepEqual(existingLabels(listing), ['zoo', 'library']);
+assert.equal(onListedDomain('no-reply@library.rsalehin24.me', listing), true);
+for (const address of ['no-reply@other.example', 'no-reply@rsalehin24.me.evil', '@rsalehin24.me', '-x@rsalehin24.me', 'A@rsalehin24.me', 'rsalehin24.me'])
+  assert.equal(onListedDomain(address, listing), false, address);
+console.log('PASS: subdomain labels, full names, Domain select order, protected-mailbox domains');

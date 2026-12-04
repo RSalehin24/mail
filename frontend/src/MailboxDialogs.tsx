@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
+  FormControlLabel, MenuItem, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
-import { ApiError, api, domain, generatePassword, validMailboxPassword, type Authorize, type Mailbox,
+import { ApiError, api, cached, generatePassword, validMailboxPassword, type Authorize, type Mailbox,
   type Notify, type Outcome } from './api';
+import { domainChoices, type DomainList } from './domains';
 import AddCircleOutlineRounded from '@mui/icons-material/AddCircleOutlineRounded';
 import KeyRounded from '@mui/icons-material/KeyRounded';
 import LoginRounded from '@mui/icons-material/LoginRounded';
@@ -23,11 +24,13 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
   const [error, setError] = useState('');
   const [identifier] = useState(() => crypto.randomUUID());
   const [uncertain, setUncertain] = useState(false);
+  const domains = useDomainChoice(mode === 'create');
   async function submit() {
     setBusy(true); setError('');
     try {
       const result = mode === 'create' ? await api<Outcome>('/accounts/create', {
-        request_id: identifier, email: `${local}@${domain}`, password, display_name: displayName, notes,
+        request_id: identifier, email: `${local}@${domains.chosen}`, password, display_name: displayName, notes,
+        ...(domains.pending ? { allow_pending_domain: true } : {}),
       }) : await api<Outcome>(`/accounts/${encodeURIComponent(mailbox!.email)}/password`, { request_id: identifier, password });
       if (result.state !== 'complete') { setUncertain(true); setError(`${result.warning || 'Reconciliation required.'} Operation ${identifier}`); }
       else { notify(mode === 'create' ? 'Mailbox created. Authorize its sender in Brevo before sending.' : 'Password changed. Existing IMAP sessions may remain active.'); onChanged(); onClose(); }
@@ -40,7 +43,15 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
       {error && <Alert severity="warning">{error}</Alert>}
       {mode === 'reset' && <Alert severity="info">{mailbox?.email}<br/>This changes future IMAP and SMTP logins. Existing sessions may remain active. Ask the operator for immediate disconnection if needed.</Alert>}
       {mode === 'create' && <>
-        <TextField label="Username prefix" value={local} onChange={event => setLocal(event.target.value.toLowerCase())} helperText={`@${domain}`} disabled={busy || uncertain}/>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+          <TextField label="Username prefix" value={local} onChange={event => setLocal(event.target.value.toLowerCase())} helperText={`${local || 'name'}@${domains.chosen}`} disabled={busy || uncertain} sx={{ flex: 1 }}/>
+          <TextField select label="Domain" value={domains.chosen} onChange={event => domains.choose(event.target.value)} disabled={busy || uncertain || !domains.choices.length} sx={{ flex: 1 }}>
+            {domains.choices.map(choice => <MenuItem key={choice.name} value={choice.name} className="keep-case">{choice.label}</MenuItem>)}
+          </TextField>
+        </Stack>
+        {domains.error && <Alert severity="error">{domains.error}</Alert>}
+        {domains.pending && <Alert severity="warning">This domain is not ready yet: its DNS records are incomplete, so mail may not arrive.</Alert>}
+        {domains.pending && <FormControlLabel control={<Checkbox checked={domains.override} onChange={event => domains.setOverride(event.target.checked)}/>} label="Create anyway"/>}
         <TextField label="Display name" value={displayName} onChange={event => setDisplayName(event.target.value)} disabled={busy || uncertain}/>
         <TextField label="Notes / purpose" multiline minRows={2} value={notes} onChange={event => setNotes(event.target.value)} disabled={busy || uncertain}/>
       </>}
@@ -53,39 +64,24 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
       {uncertain && <Typography variant="body2">Keep operation ID {identifier}. Reconcile the recorded outcome with the operator before trying another mutation.</Typography>}
     </Stack></DialogContent>
     <DialogActions><Button onClick={onClose} disabled={busy}>Close</Button><Button variant="contained"
-      disabled={busy || uncertain || !validMailboxPassword(password) || (mode === 'create' && !local)}
+      disabled={busy || uncertain || !validMailboxPassword(password) || (mode === 'create' && (!local || !domains.chosen || (domains.pending && !domains.override)))}
       onClick={() => mode === 'reset' ? authorize(submit) : void submit()}>{mode === 'create' ? 'Create mailbox' : 'Reset password'}</Button></DialogActions>
   </Dialog>;
 }
 
-export function DeleteDialog({ mailbox, cutoff, ...common }: Common & { mailbox: Mailbox; cutoff?: string }) {
-  const [confirmation, setConfirmation] = useState('');
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [busy, setBusy] = useState(false);
+// The Domain select of the Create Mailbox dialog: primary preselected, a pending domain needs "Create anyway".
+function useDomainChoice(enabled: boolean) {
+  const [list, setList] = useState<DomainList | null>(() => cached<DomainList>('/domains') ?? null);
+  const [picked, setPicked] = useState('');
+  const [override, setOverride] = useState(false);
   const [error, setError] = useState('');
-  const [identifier] = useState(() => crypto.randomUUID());
-  const [attempted, setAttempted] = useState(false);
-  return <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : common.onClose} aria-labelledby="delete-title">
-    <DialogTitle id="delete-title" className="keep-case">Permanently Delete {mailbox.email}</DialogTitle>
-    <DialogContent><Stack spacing={2.5}>
-      <Alert severity="warning">Stored messages and incoming credentials will be removed. Existing IMAP sessions may remain active if deletion fails. Brevo sender access and shared outgoing keys are managed separately.</Alert>
-      {error && <Alert severity="error">{error}</Alert>}
-      <Typography>Trusted recovery cutoff: <strong>{cutoff || 'No qualifying backup available'}</strong></Typography>
-      <FormControlLabel control={<Checkbox checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}/>}
-        label="I understand mail arriving after this cutoff is outside the backup."/>
-      <TextField label="Type the exact email address" value={confirmation} autoComplete="off" onChange={event => setConfirmation(event.target.value)}/>
-    </Stack></DialogContent>
-    <DialogActions><Button onClick={common.onClose} disabled={busy}>Cancel</Button><Button color="error" variant="contained"
-      disabled={busy || attempted || !cutoff || !acknowledged || confirmation !== mailbox.email} onClick={() => common.authorize(async () => {
-        setBusy(true); setAttempted(true);
-        try {
-          const outcome = await api<Outcome>(`/accounts/${encodeURIComponent(mailbox.email)}`, { request_id: identifier, confirmation, acknowledged, cutoff }, 'DELETE');
-          if (outcome.state !== 'complete') setError(`${outcome.warning} Operation ${identifier}`);
-          else { common.notify('Mailbox deleted'); common.onChanged(); common.onClose(); }
-        } catch (failure) { if (failure instanceof ApiError && ['recent_authentication_required', 'password_confirmation_required'].includes(failure.code)) { setAttempted(false); throw failure; } setError((failure as Error).message); }
-        finally { setBusy(false); }
-      })}>Delete permanently</Button></DialogActions>
-  </Dialog>;
+  useEffect(() => {
+    if (enabled) void api<DomainList>('/domains').then(setList).catch(failure => setError((failure as Error).message));
+  }, [enabled]);
+  const choices = list ? domainChoices(list) : [];
+  const chosen = picked || list?.primary || '';
+  const pending = !!choices.find(choice => choice.name === chosen)?.pending;
+  return { choices, chosen, pending, override, setOverride, error, choose: (name: string) => { setPicked(name); setOverride(false); } };
 }
 
 type Connection = { host: string; port: number; security: string; username: string; password: string };

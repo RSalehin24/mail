@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Paper, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material';
 import { api, cached, type Authorize, type Notify, type RelaySettings } from './api';
 import { SecuritySettings } from './SecuritySettings';
+import { DomainSettings } from './DomainSettings';
 import { AdminTable } from './AdminTable';
 import { InfoList, Section, StatusBadge, StatusDot } from './ui';
 
@@ -15,7 +16,7 @@ import { navigate } from './navigation';
 const RECENT_TESTS = 3;
 
 export function SettingsView({ authorize, notify, onRevoked }: Props) {
-  const names = ['security', 'outgoing'];
+  const names = ['security', 'outgoing', 'domains'];
   const [tab, setTab] = useState(() => { const value = new URLSearchParams(location.search).get('tab'); return value && names.includes(value) ? value : 'security'; });
   useEffect(() => { const legacy = new URLSearchParams(location.search).get('tab'); if (legacy === 'deletion' || legacy === 'protected') navigate(`/deleted?tab=${legacy === 'deletion' ? 'configure' : 'protected'}`);
     if (legacy === 'backups') navigate('/backups'); }, []);
@@ -24,10 +25,12 @@ export function SettingsView({ authorize, notify, onRevoked }: Props) {
     <Tabs value={tab} onChange={(_, value: string) => { setTab(value); const url = new URL(location.href); url.searchParams.set('tab', value); history.replaceState(null, '', url); }} variant="scrollable" scrollButtons="auto" aria-label="Settings tabs">
       <Tab value="security" label="Security" id="settings-security" aria-controls="panel-security"/>
       <Tab value="outgoing" label="Outgoing mail provider" id="settings-outgoing" aria-controls="panel-outgoing"/>
+      <Tab value="domains" label="Domains" id="settings-domains" aria-controls="panel-domains"/>
     </Tabs>
     <Box role="tabpanel" id={`panel-${tab}`} aria-labelledby={`settings-${tab}`}>
       {tab === 'security' && <SecuritySettings authorize={authorize} onRevoked={onRevoked} onDeliverySettings={() => { setTab('outgoing'); const url = new URL(location.href); url.searchParams.set('tab', 'outgoing'); history.replaceState(null, '', url); }}/>}
       {tab === 'outgoing' && <OutgoingSettings authorize={authorize} notify={notify}/>}
+      {tab === 'domains' && <DomainSettings authorize={authorize} notify={notify}/>}
     </Box>
   </Stack>;
 }

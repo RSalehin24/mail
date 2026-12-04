@@ -64,7 +64,7 @@ async function recoveryControls(connection) {
 
 async function settingsTabs(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider']);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider', 'Domains']);
   await connection.call('Page.navigate', { url: 'http://localhost:8765/settings?tab=protected' });
   await connection.until(`location.pathname === '/deleted'`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Deleted', 'Protected', 'Configure']);

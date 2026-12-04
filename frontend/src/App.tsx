@@ -52,7 +52,7 @@ export function App() {
     return () => { window.removeEventListener('mail-admin-session-expired', expired); };
   }, []);
   useEffect(() => {
-    if (authenticated) for (const endpoint of ['/telemetry', '/accounts', '/diagnostics']) void api(endpoint).catch(() => {});
+    if (authenticated) for (const endpoint of ['/telemetry', '/accounts', '/diagnostics', '/domains']) void api(endpoint).catch(() => {});
   }, [authenticated]);
   function revoke(values: string[]) { clearSessionData(); setAuthenticated(false); setCodes(values); pending.current = null; setReauth(false); }
   const execute = useCallback(async (operation: () => Promise<void>) => {

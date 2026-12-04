@@ -3,7 +3,8 @@ import { usePagination } from './PaginationControls';
 import { LoadingState } from './PageState';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Stack, Switch, TextField, Typography, Checkbox } from '@mui/material';
-import { api, type Authorize, type Notify } from './api';
+import { api, cached, type Authorize, type Notify } from './api';
+import { onListedDomain, type DomainList } from './domains';
 
 export type Retention = '7_days' | '30_days' | 'forever' | 'none';
 export const retentionLabels: Record<Retention, string> = { '7_days': 'Retain for 7 days', '30_days': 'Retain for 30 days', forever: 'Keep forever', none: 'Don’t Retain' };
@@ -33,6 +34,8 @@ export function RecoverySettings({ authorize, notify, section = 'deletion' }: { 
   const form = useRef<HTMLDivElement>(null);
   const reasonInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
+  const [domainList, setDomainList] = useState<DomainList | null>(() => cached<DomainList>('/domains') ?? null);
+  useEffect(() => { if (protecting) void api<DomainList>('/domains').then(setDomainList).catch(failure => setError((failure as Error).message)); }, [protecting]);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (policy && !original) setOriginal(policy); }, [policy, original]);
   function update(value: Partial<RecoveryPolicy>) { if (policy) { setPolicy({ ...policy, ...value }); setDirty(true); setAcknowledged(false); } }
@@ -53,7 +56,7 @@ export function RecoverySettings({ authorize, notify, section = 'deletion' }: { 
   function saveProtection() {
     if (!policy) return;
     const address = email.trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9._-]*@rsalehin24\.me$/.test(address)) { setError('Enter a mailbox address at rsalehin24.me.'); return; }
+    if (!domainList || !onListedDomain(address, domainList)) { setError('Enter a mailbox address on one of your domains.'); return; }
     if (!editing && address in policy.protected) { setError('This mailbox is already protected. Use Edit reason to change it.'); return; }
     savePolicy({ ...policy, protected: { ...policy.protected, [address]: reason.trim() } }, editing ? 'Protection reason saved.' : 'Mailbox protection added.', resetForm);
   }

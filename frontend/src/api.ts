@@ -1,5 +1,4 @@
 export const adminEmail = 'rsalehin24@gmail.com';
-export const domain = 'rsalehin24.me';
 
 const errorMessages: Record<string, string> = {
   email_delivery_confirmation_required: 'Confirm receipt of an administrator delivery test before enabling email codes.',
@@ -24,6 +23,14 @@ const errorMessages: Record<string, string> = {
   email_delivery_failed: 'The email could not be sent. Please try again.',
   relay_not_configured: 'Set up your outgoing mail provider first.',
   helper_unavailable: 'The mail service is temporarily unavailable. Please try again.',
+  invalid_csrf_token: 'Your session needs refreshing. Reload the page and try again.',
+  invalid_domain: 'Enter a valid subdomain name.',
+  reserved_domain: 'This name is reserved.',
+  domain_already_exists: 'This domain is already added.',
+  domain_not_found: 'This domain could not be found.',
+  domain_primary: 'The primary domain cannot be removed.',
+  domain_in_use: 'Delete the mailboxes on this domain first.',
+  domain_not_active: 'This domain is not ready yet. Finish its DNS records or create anyway.',
 };
 
 export function errorMessage(code: string): string {
@@ -43,18 +50,23 @@ const pending = new Map<string, Promise<unknown>>();
 let epoch = 0;
 const lanes = { primary: { active: 0, waiting: [] as (() => void)[] }, telemetry: { active: 0, waiting: [] as (() => void)[] } };
 const controllers = new Set<AbortController>();
+// The session's CSRF token (D-155): issued by `/2fa/verify` and `/session`, kept in memory only, sent on every state change.
+let csrfToken = '';
 
 export function cached<T>(path: string): T | undefined { return cache.get(path) as T | undefined; }
-export function clearSessionData() {
+function forgetReads() {
   epoch++; cache.clear(); pending.clear();
   for (const controller of controllers) controller.abort();
 }
+export function clearSessionData() { csrfToken = ''; forgetReads(); }
 window.addEventListener('mail-admin-session-expired', clearSessionData);
 
 export async function api<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
   if (body !== undefined) {
     const result = await request<T>(path, body, method);
-    if (/^\/(logout|login|auth|security|setup)/.test(path)) clearSessionData();
+    // Re-authentication and security changes keep the session (and its token); signing in or out ends it.
+    if (/^\/(logout|login|setup)/.test(path)) clearSessionData();
+    else if (/^\/(auth|security)/.test(path)) forgetReads();
     else { epoch++; cache.clear(); pending.clear(); }
     return result;
   }
@@ -87,7 +99,7 @@ async function request<T>(path: string, body?: unknown, method = 'POST', signal?
     const response = await fetch(`/api${path}`, {
       signal, method: body === undefined ? 'GET' : method,
       credentials: 'same-origin', cache: 'no-store',
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json', ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     let result;
@@ -110,6 +122,7 @@ async function request<T>(path: string, body?: unknown, method = 'POST', signal?
         : undefined;
       throw new ApiError(code, response.status, result.operation_id ?? result.request_id, authenticationMessage);
     }
+    if (typeof result?.csrf === 'string') csrfToken = result.csrf;
     return result as T;
   }
   throw new ApiError('service_temporarily_unavailable', 503);

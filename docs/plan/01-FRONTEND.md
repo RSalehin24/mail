@@ -186,7 +186,7 @@ Add (each one purpose, short functions per `AGENTS.md`):
 - `frontend/src/DomainRow.tsx`: one domain card (name, chips, count, actions, expandable records).
 - `frontend/src/DomainChecks.tsx`: the icon strip and its tooltips.
 - `frontend/src/DomainRecords.tsx`: the three-step graphic and the copyable record rows.
-- `frontend/src/AddDomainDialog.tsx`.
+- `frontend/src/AddDomainDialog.tsx` (built as `DomainDialogs.tsx` with the delete confirm, D-217).
 
 Change:
 - `frontend/src/SettingsView.tsx`: add `'domains'` to `names`, a third `<Tab value="domains" label="Domains" .../>`, render `<DomainSettings/>`. (File is already 104 lines; the new tab body lives in its own file.)
