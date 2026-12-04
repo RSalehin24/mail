@@ -75,7 +75,6 @@ code { font-family: var(--mono); }
 .icon-btn.rail-toggle:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: var(--nav-active-fg); }
 .icon-btn.rail-toggle:focus-visible { outline-color: var(--nav-active-fg); }
 @media (min-width: 900px) { .rail { display: block; } .menu-button { display: none !important; } }
-.rail-mark { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; background: var(--nav-active); color: var(--nav-active-fg); }
 .rail-name { font: 600 16px/1.2 var(--font); color: var(--nav-active-fg); white-space: nowrap; }
 .nav-list { display: flex; flex-direction: column; gap: 4px; }
 .nav-list .tooltip-anchor { display: flex !important; }

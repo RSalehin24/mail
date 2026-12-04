@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon } from './icons';
 import { Alert, Button, IconButton } from './kit';
 import { Drawer, Toast } from './overlays';
 import { ApiError, api, clearSessionData } from './api';
@@ -102,7 +101,6 @@ export function App() {
       {authenticated && <aside className={compactRail ? 'rail compact' : 'rail'}>
         <div className="rail-head">
           <IconButton label={compactRail ? 'Show navigation labels' : 'Hide navigation labels'} icon="MenuOutlined" className="rail-toggle" aria-expanded={!compactRail} onClick={() => chooseCompactRail(!compactRail)}/>
-          <span className="rail-mark" aria-hidden><Icon name="AlternateEmailRounded" size={22}/></span>
           {!compactRail && <span className="rail-name">Mail Admin</span>}
         </div>
         <NavigationList current={view} compact={compactRail}/>
