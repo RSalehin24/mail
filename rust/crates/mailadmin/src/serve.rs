@@ -40,6 +40,7 @@ use crate::config::{self, Config, Tls};
 use crate::dns_update::Updater;
 use crate::secrets::{self, Secrets};
 use crate::settings::Settings;
+use crate::setup_mode::serve_setup;
 use mailadmin_backup::run_backups;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
@@ -101,8 +102,13 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         keys.as_ref().ok().map(|keys| &**keys),
         (&config, &secrets),
         now,
-    )?
-    .ok_or("this server is not set up yet: the setup wizard on its address arrives with R9 10.2")?;
+    )?;
+    let Some(settings) = settings else {
+        let keys = keys.map_err(|error| {
+            format!("setup needs the sealing keys ({error}); run `mailadmin bootstrap` first")
+        })?;
+        return serve_setup(&config, (store, keys), shutdown_signal()?).await;
+    };
     store.ensure_primary_domain(&settings.site.primary_domain, now)?;
     let site = &settings.site;
     let store = Arc::new(Mutex::new(store));

@@ -13,6 +13,7 @@ mod recovery_routes;
 mod relay_routes;
 mod router;
 mod server;
+mod setup_routes;
 mod state;
 
 pub use assets::Assets;
@@ -20,5 +21,6 @@ pub use boundary::{BODY_LIMIT, Boundary, BoundaryLimits};
 pub use error::{ApiError, RequestId};
 pub use router::router;
 pub use server::{ClientAddress, HttpsServer, HttpsSettings, serve_connection};
+pub use setup_routes::{SetupMode, setup_router};
 pub use state::Dashboard;
 pub(crate) use state::now;

@@ -18,12 +18,19 @@ import { BackupSettings } from './BackupSettings';
 import { IncomingDelivery } from './IncomingDelivery';
 import { NavigationList } from './Navigation';
 import { DomainSettings } from './DomainSettings';
+import { SetupSite } from './SetupSite';
 import { useCompactRail } from './theme';
 import { DomainScopeProvider, DomainSwitcher } from './domainScope';
 
 export function App() {
   const [authenticated, setAuthenticated] = useState(false);
   const [ready, setReady] = useState(false);
+  // Setup mode (R9 10.2): a server with no site serves only the setup form.
+  const [siteRequired, setSiteRequired] = useState(false);
+  useEffect(() => {
+    void fetch('/api/status').then(response => response.json())
+      .then((status: { setup?: string }) => setSiteRequired(status.setup === 'site_required')).catch(() => {});
+  }, []);
   const [sessionError, setSessionError] = useState('');
   const path = usePath();
   const view = path === '/' ? 'overview' : path === '/forwarding' ? 'forwarding' : path === '/settings' ? 'settings' : path === '/server' ? 'server' : path === '/deleted' ? 'deleted' : path === '/outgoing' ? 'outgoing' : path === '/incoming' ? 'incoming' : path === '/backups' ? 'backups' : path === '/domains' ? 'domains' : 'mailboxes';
@@ -95,6 +102,7 @@ export function App() {
     {authenticated && <IconButton label="Sign out" icon="LogoutOutlined" onClick={() => { void execute(async () => { await api('/logout', {}); revoke([]); }); }}/>}
   </header>;
   const signedIn = authenticated || !ready || !!sessionError;
+  if (siteRequired) return <SetupSite/>;
   return <DomainScopeProvider active={authenticated} refreshKey={path}>
     {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation}/></Drawer>}
     <div className="shell">

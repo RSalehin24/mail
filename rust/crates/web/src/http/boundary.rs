@@ -25,11 +25,17 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:;
 /// One year; no `includeSubDomains`, because mail hosts of other domains are not ours to pin.
 const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
 
+/// The longest `Host` setup mode takes (a name, or an IPv6 address with a port).
+const MAX_HOST_LENGTH: usize = 260;
+
 /// What the guard checks against.
 #[derive(Debug)]
 pub struct Boundary {
     host: String,
     origin: String,
+    /// Setup mode (R9 10.2): the server is reached by its IP or any name, so any single
+    /// well-formed `Host` is accepted and `Origin` must match that same host.
+    any_host: bool,
     admission: Arc<Semaphore>,
     body_timeout: Duration,
 }
@@ -59,9 +65,36 @@ impl Boundary {
         Arc::new(Self {
             host: host.to_owned(),
             origin: format!("https://{host}"),
+            any_host: false,
             admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
             body_timeout: limits.body_timeout,
         })
+    }
+
+    /// A guard for a server being set up, reached by its IP address (R9 10.2).
+    #[must_use]
+    pub fn any_host(limits: BoundaryLimits) -> Arc<Self> {
+        Arc::new(Self {
+            host: String::new(),
+            origin: String::new(),
+            any_host: true,
+            admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
+            body_timeout: limits.body_timeout,
+        })
+    }
+
+    /// The host the request must name: the configured one, or (setup mode) its own `Host`.
+    fn expected_host<'a>(&'a self, headers: &'a HeaderMap) -> Option<&'a str> {
+        if !self.any_host {
+            return Some(&self.host);
+        }
+        let host = only_value(headers, header::HOST)?.to_str().ok()?;
+        let well_formed = !host.is_empty()
+            && host.len() <= MAX_HOST_LENGTH
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte));
+        well_formed.then_some(host)
     }
 
     /// Checks a request and reads its body whole, so handlers never wait on the client.
@@ -86,13 +119,16 @@ impl Boundary {
     }
 
     fn check_host(&self, request: &Request) -> Result<(), ApiError> {
+        let Some(expected) = self.expected_host(request.headers()) else {
+            return Err(ApiError::INVALID_HOST);
+        };
         let named = only_value(request.headers(), header::HOST)
-            .is_some_and(|host| host.as_bytes() == self.host.as_bytes());
+            .is_some_and(|host| host.as_bytes() == expected.as_bytes());
         let uri = request.uri();
         let scheme_ok = uri.scheme_str().is_none_or(|scheme| scheme == "https");
         let authority_ok = uri
             .authority()
-            .is_none_or(|authority| authority.as_str() == self.host);
+            .is_none_or(|authority| authority.as_str() == expected);
         if named && scheme_ok && authority_ok {
             Ok(())
         } else {
@@ -101,8 +137,16 @@ impl Boundary {
     }
 
     fn check_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        let expected = if self.any_host {
+            let host = self
+                .expected_host(headers)
+                .ok_or(ApiError::INVALID_ORIGIN)?;
+            format!("https://{host}")
+        } else {
+            self.origin.clone()
+        };
         let origin = only_value(headers, header::ORIGIN);
-        if origin.is_some_and(|origin| origin.as_bytes() == self.origin.as_bytes()) {
+        if origin.is_some_and(|origin| origin.as_bytes() == expected.as_bytes()) {
             Ok(())
         } else {
             Err(ApiError::INVALID_ORIGIN)

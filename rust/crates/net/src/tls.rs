@@ -21,6 +21,26 @@ pub enum TlsError {
     Refused(#[from] rustls::Error),
 }
 
+/// A throwaway self-signed certificate for a server being set up (R9 10.2), reached by its
+/// IP address before it has a name: the source and the certificate's SHA-256 fingerprint
+/// (upper-case hex pairs joined by `:`, as browsers show it) for the owner to compare.
+pub fn self_signed(name: &str) -> Result<(TlsSource, String), TlsError> {
+    let made =
+        rcgen::generate_simple_self_signed(vec![name.to_owned()]).map_err(|_| TlsError::Pem)?;
+    let source = TlsSource::from_pem(
+        made.cert.pem().as_bytes(),
+        made.signing_key.serialize_pem().as_bytes(),
+    )?;
+    let digest = ::aws_lc_rs::digest::digest(&::aws_lc_rs::digest::SHA256, made.cert.der());
+    let fingerprint = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Ok((source, fingerprint))
+}
+
 /// TLS 1.2 and 1.3 with the current certificate.
 #[derive(Debug)]
 pub struct TlsSource {
@@ -84,4 +104,21 @@ fn config(chain: &[u8], key: &[u8]) -> Result<Current, TlsError> {
         config: Arc::new(config),
         expiry,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_self_signed_certificate_serves_and_has_a_fingerprint() {
+        let (source, fingerprint) = self_signed("mailadmin-setup").expect("certificate");
+        assert!(source.expiry().is_some());
+        assert_eq!(fingerprint.split(':').count(), 32);
+        assert!(
+            fingerprint
+                .bytes()
+                .all(|byte| byte == b':' || byte.is_ascii_hexdigit())
+        );
+    }
 }

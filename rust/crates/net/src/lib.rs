@@ -55,4 +55,4 @@ pub use s3::{Bucket, BucketAddress, Listed, S3Credentials, S3Error};
 pub use sending_rate::RateLimits;
 pub use smtp_server::{SmtpServer, SmtpSettings};
 pub use submission::{Submission, SubmissionSettings, Submitting};
-pub use tls::{TlsError, TlsSource};
+pub use tls::{TlsError, TlsSource, self_signed};

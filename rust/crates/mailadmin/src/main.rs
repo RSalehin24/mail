@@ -17,6 +17,7 @@ mod secrets;
 mod selftest;
 mod serve;
 mod settings;
+mod setup_mode;
 mod ui;
 
 use std::io::Write as _;
@@ -65,7 +66,14 @@ fn main() -> ExitCode {
         ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
         ["restore-backup", rest @ ..] => report(backups::run_restore(rest)),
         ["back-up", rest @ ..] => report(backups::run_back_up(rest)),
-        ["serve", "--config", path] => report_failure(serve::run(path)),
+        ["serve", "--config", path] => match serve::run(path) {
+            // Not a failure: setup is saved and systemd starts the server again.
+            Err(error) if error.is::<setup_mode::RestartRequested>() => {
+                eprintln!("{error}");
+                ExitCode::from(setup_mode::RESTART_STATUS)
+            }
+            outcome => report_failure(outcome),
+        },
         ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
         ["serve", "--test-mode", address] => run_test_server(address),
         _ => {
