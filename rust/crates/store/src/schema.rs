@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     BACKUP_SCHEMA,
     DNS_AUTOMATION_SCHEMA,
     SITE_SCHEMA,
+    SETUP_FINISHED_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -340,6 +341,12 @@ CREATE TABLE backup_settings (
 );
 ";
 
+/// Whether setup is finished (R9 10.2): until then the dashboard also answers on the server's
+/// IP address. Sites imported from a configuration file were already finished.
+const SETUP_FINISHED_SCHEMA: &str = "
+ALTER TABLE site_settings ADD COLUMN finished INTEGER NOT NULL DEFAULT 1 CHECK (finished IN (0, 1));
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -385,7 +392,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 13);
+        assert_eq!(read("PRAGMA user_version"), 14);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

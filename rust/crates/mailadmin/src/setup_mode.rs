@@ -7,7 +7,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use mailadmin_net::{TlsSource, self_signed};
+use mailadmin_net::TlsSource;
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
 use mailadmin_web::http::{
@@ -20,8 +20,6 @@ use crate::config::Config;
 
 /// The exit status that asks systemd for a restart into normal mode.
 pub const RESTART_STATUS: u8 = 75;
-/// The name in the throwaway certificate; browsers warn about it either way.
-const CERTIFICATE_NAME: &str = "mailadmin-setup";
 /// Where the certificate's fingerprint is written, for the install command to show.
 const FINGERPRINT_FILE: &str = "setup-fingerprint";
 
@@ -37,18 +35,14 @@ impl fmt::Display for RestartRequested {
 
 impl Error for RestartRequested {}
 
-/// The certificate the server already has (`[tls]`, else one kept in the data directory), or
-/// a throwaway self-signed one; with what the owner compares (a fingerprint, or "provided").
+/// The certificate the server already has, or a throwaway one; with what the owner compares.
 fn certificate(config: &Config) -> Result<(Arc<TlsSource>, String), Box<dyn Error>> {
-    if let Some(tls) = &config.tls {
-        let source = crate::serve::load_tls(tls)?;
-        certificates::adopt_saved(&config.data_directory, &source);
-        return Ok((source, "the [tls] certificate".to_owned()));
-    }
-    let (source, fingerprint) = self_signed(CERTIFICATE_NAME)?;
-    let source = Arc::new(source);
-    certificates::adopt_saved(&config.data_directory, &source);
-    Ok((source, fingerprint))
+    let (source, fingerprint) =
+        certificates::serving_certificate(config, true)?.ok_or("no certificate could be made")?;
+    Ok((
+        source,
+        fingerprint.unwrap_or_else(|| "a provided certificate".to_owned()),
+    ))
 }
 
 /// Serves the setup form until it is saved (then `RestartRequested`) or `shutdown` completes.

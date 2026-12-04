@@ -26,6 +26,8 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_JITTER_SECONDS: u64 = 60 * 60;
 const DIRECTORY: &str = "tls";
+/// The name in a throwaway certificate; browsers warn about it either way.
+const THROWAWAY_NAME: &str = "mailadmin-setup";
 const CHAIN: &str = "chain.pem";
 const KEY: &str = "key.pem";
 
@@ -117,6 +119,35 @@ impl Renewal {
         )?;
         Ok(true)
     }
+}
+
+/// A certificate to serve, with the fingerprint of a throwaway one.
+pub type Serving = (Arc<TlsSource>, Option<String>);
+
+/// The certificate to serve and, for a throwaway one, its fingerprint: `[tls]` (or the
+/// longer-lasting one kept in `<data_directory>/tls`), else the kept one, else, while setup is
+/// not finished (`throwaway_allowed`), a self-signed one made now (R9 10.2).
+pub fn serving_certificate(
+    config: &crate::config::Config,
+    throwaway_allowed: bool,
+) -> Result<Option<Serving>, Box<dyn Error>> {
+    if let Some(tls) = &config.tls {
+        let source = crate::serve::load_tls(tls)?;
+        adopt_saved(&config.data_directory, &source);
+        return Ok(Some((source, None)));
+    }
+    let directory = config.data_directory.join(DIRECTORY);
+    if let (Ok(chain), Ok(key)) = (
+        std::fs::read(directory.join(CHAIN)),
+        std::fs::read(directory.join(KEY)),
+    ) {
+        return Ok(Some((Arc::new(TlsSource::from_pem(&chain, &key)?), None)));
+    }
+    if !throwaway_allowed {
+        return Ok(None);
+    }
+    let (source, fingerprint) = mailadmin_net::self_signed(THROWAWAY_NAME)?;
+    Ok(Some((Arc::new(source), Some(fingerprint))))
 }
 
 /// At start: serves the certificate kept in `<data_directory>/tls` instead of `[tls]`'s when

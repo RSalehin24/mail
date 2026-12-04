@@ -72,6 +72,8 @@ pub struct Settings {
     pub acme: Option<AcmeDirectory>,
     /// The backup bucket and its secrets.
     pub backup: Option<(Backup, BackupSecrets)>,
+    /// Setup is finished: the server answers only by its names.
+    pub finished: bool,
 }
 
 impl Settings {
@@ -113,6 +115,7 @@ impl Settings {
             dns_update: saved.dns_update,
             acme: acme_from(&saved.acme_directory)?,
             backup,
+            finished: saved.finished,
         }
         .complete()
         .map(Some)
@@ -139,6 +142,7 @@ impl Settings {
             dns_update: saved.dns_update,
             acme: acme_from(&saved.acme_directory).ok().flatten(),
             backup: backup_from_files(config, secrets),
+            finished: saved.finished,
         }
     }
 }
@@ -194,6 +198,8 @@ fn site_from_config(config: &Config) -> Option<SiteSettings> {
             .unwrap_or_default(),
         acme_directory: acme_directory.to_owned(),
         dns_update: config.dns_update.is_some(),
+        // A server set up from a file already answers by its names.
+        finished: true,
     })
 }
 

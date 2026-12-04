@@ -102,6 +102,7 @@ fn site_from(request: &SiteRequest) -> Result<SiteSettings, &'static str> {
         owner: owner.as_str().to_owned(),
         acme_directory: "off".to_owned(),
         dns_update: false,
+        finished: false,
     })
 }
 

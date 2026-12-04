@@ -23,6 +23,8 @@ pub struct SiteSettings {
     pub acme_directory: String,
     /// Keep the host names' A records on the VM's address.
     pub dns_update: bool,
+    /// Setup is finished: the server answers only by its names (R9 10.2).
+    pub finished: bool,
 }
 
 /// Where backups go, with the password and R2 key sealed together.
@@ -47,7 +49,7 @@ impl Store {
             .connection
             .query_row(
                 "SELECT primary_domain, mail_host, admin_host, postmaster, owner, acme_directory,
-                        dns_update FROM site_settings WHERE id = 1",
+                        dns_update, finished FROM site_settings WHERE id = 1",
                 [],
                 |row| {
                     Ok(SiteSettings {
@@ -58,6 +60,7 @@ impl Store {
                         owner: row.get(4)?,
                         acme_directory: row.get(5)?,
                         dns_update: row.get(6)?,
+                        finished: row.get(7)?,
                     })
                 },
             )
@@ -74,10 +77,11 @@ impl Store {
         )?;
         transaction.execute(
             "INSERT INTO site_settings (id, primary_domain, mail_host, admin_host, postmaster, owner,
-                                        acme_directory, dns_update, revision)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                        acme_directory, dns_update, revision, finished)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT (id) DO UPDATE SET primary_domain = ?1, mail_host = ?2, admin_host = ?3,
-                 postmaster = ?4, owner = ?5, acme_directory = ?6, dns_update = ?7, revision = ?8",
+                 postmaster = ?4, owner = ?5, acme_directory = ?6, dns_update = ?7, revision = ?8,
+                 finished = ?9",
             params![
                 site.primary_domain,
                 site.mail_host,
@@ -86,7 +90,8 @@ impl Store {
                 site.owner,
                 site.acme_directory,
                 site.dns_update,
-                revision
+                revision,
+                site.finished
             ],
         )?;
         audit(&transaction, now, ("site-settings-save", "complete"))?;
@@ -165,6 +170,7 @@ mod tests {
             owner: "owner@example.org".to_owned(),
             acme_directory: "production".to_owned(),
             dns_update: true,
+            finished: false,
         };
         assert_eq!(store.save_site_settings(&site, NOW).expect("save"), 1);
         site.dns_update = false;

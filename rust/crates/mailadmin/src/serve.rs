@@ -124,10 +124,8 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         .map(|(backup, keys)| backups::engine_with((backup, keys), &config.data_directory))
         .transpose()?;
     let store_for_backups = Arc::clone(&store);
-    let tls = config.tls.as_ref().map(load_tls).transpose()?;
-    if let Some(tls) = &tls {
-        certificates::adopt_saved(&config.data_directory, tls);
-    }
+    // Until setup is finished a throwaway certificate stands in for the real one.
+    let tls = certificates::serving_certificate(&config, !settings.finished)?.map(|(tls, _)| tls);
     let renewal = match (&tls, settings.acme, &settings.cloudflare) {
         (Some(tls), Some(service), Some((zone, token))) => {
             let parts = RenewalParts {
@@ -376,7 +374,12 @@ fn web_server(
         hostname: site.mail_host.clone(),
     };
     let routes = router(
-        Boundary::new(&site.mail_host, BoundaryLimits::default()),
+        if settings.finished {
+            Boundary::new(&site.mail_host, BoundaryLimits::default())
+        } else {
+            // Until setup is finished the dashboard also answers on the IP address.
+            Boundary::any_host(BoundaryLimits::default())
+        },
         dashboard,
     );
     let server = HttpsServer::new(HttpsSettings::default(), routes, tls);

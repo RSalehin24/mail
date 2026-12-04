@@ -193,6 +193,12 @@ fn a_new_server_is_set_up_on_its_address_and_restarts_into_normal_mode() {
     }
     let health = exchange(web, &pair.chain, &get("mail.example.com", "/api/health"));
     assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    // Not finished yet: still reached by the IP address, and the site is no longer asked for.
+    let by_ip = exchange(web, &pair.chain, &get(ip, "/api/status"));
+    assert!(
+        by_ip.starts_with("HTTP/1.1 200") && !by_ip.contains("site_required"),
+        "{by_ip}"
+    );
     child.kill().expect("stop");
     let _ = child.wait();
 }
