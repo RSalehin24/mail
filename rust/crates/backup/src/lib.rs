@@ -10,7 +10,7 @@ mod vault;
 
 pub use engine::{BackupReport, Engine};
 pub use manifest::{FileEntry, MANIFEST_FORMAT, Manifest};
-pub use objects::{Objects, Pending};
+pub use objects::{Objects, Pending, Prefixed};
 pub use restore::Restored;
 pub use schedule::{back_up_and_record, run_backups};
 pub use vault::{BackupError, Vault, VaultConfig};

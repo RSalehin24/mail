@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mailadmin_backup::{BackupError, Engine, Objects};
+use mailadmin_backup::{BackupError, Engine, Objects, Prefixed, back_up_and_record};
 use mailadmin_core::Secret;
 use mailadmin_net::{
     Bucket, BucketAddress, HttpsClient, HttpsLimits, S3Credentials, trusted_roots,
@@ -21,6 +21,7 @@ use crate::secrets::{self, Secrets};
 
 const USAGE: &str =
     "usage: restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR";
+const BACK_UP_USAGE: &str = "usage: back-up --config FILE [--secrets FILE] (server stopped)";
 const SNAPSHOT_ID_DIGITS: usize = 12;
 /// A 4 MiB chunk or a 1,000-key listing fits; a slow link gets two minutes.
 const BUCKET_LIMITS: HttpsLimits = HttpsLimits {
@@ -47,7 +48,8 @@ fn bucket(backup: &Backup, secrets: &Secrets) -> Result<BucketAndPassword, Box<d
         secret_access_key: secret,
     };
     let https = HttpsClient::new(&*trusted_roots()?, BUCKET_LIMITS);
-    Ok((Arc::new(Bucket::new(address, credentials, https)), password))
+    let bucket: Arc<dyn Objects> = Arc::new(Bucket::new(address, credentials, https));
+    Ok((Arc::new(Prefixed::new(bucket, &backup.prefix)), password))
 }
 
 /// The engine `[backup]` asks for, if any.
@@ -58,6 +60,37 @@ pub fn engine(config: &Config, secrets: &Secrets) -> Result<Option<Engine>, Box<
     let (objects, password) = bucket(backup, secrets)?;
     let directory = config.data_directory.clone();
     Ok(Some(Engine::new(objects, password, directory)))
+}
+
+/// `mailadmin back-up --config FILE [--secrets FILE]`: one backup now, recorded like the daily
+/// one. The server must be stopped (the store is opened here), and it must run as the data
+/// directory's owner.
+pub fn run_back_up(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
+    let (config_path, secrets_path) = match arguments {
+        ["--config", config] => (*config, None),
+        ["--config", config, "--secrets", secrets] => (*config, Some(*secrets)),
+        _ => return Err(BACK_UP_USAGE.into()),
+    };
+    let config = config::load(Path::new(config_path))?;
+    data_directory::require_owner(&config.data_directory)?;
+    let secrets = secrets::load(&secrets_path.map_or_else(secrets::service_path, Into::into))?;
+    let engine = engine(&config, &secrets)?.ok_or("the configuration has no [backup]")?;
+    let store = Arc::new(std::sync::Mutex::new(Store::open(&config.data_directory)?));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let report = runtime.block_on(back_up_and_record(&engine, &store, unix_now()))?;
+    Ok(format!(
+        "snapshot {}: {} files ({} missing), {} new objects ({} bytes), verified: {}, \
+         older snapshots removed: {}",
+        report.snapshot,
+        report.files,
+        report.missing,
+        report.uploaded_objects,
+        report.uploaded_bytes,
+        report.verified,
+        report.removed_snapshots
+    ))
 }
 
 /// Runs the command line restore.

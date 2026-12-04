@@ -133,3 +133,23 @@ fn a_part_without_its_secret_is_refused_without_printing_secrets() {
     assert!(all.contains("cloudflare_dns_token"), "{all}");
     assert!(!all.contains("a secret value 42"));
 }
+
+#[test]
+fn back_up_without_a_backup_section_says_so() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = config(directory.path());
+    std::fs::create_dir_all(directory.path().join("data")).expect("data directory");
+    let secrets = directory.path().join("secrets.toml");
+    std::fs::write(&secrets, "").expect("secrets");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let output = Command::new(PROGRAM)
+        .args(["back-up", "--config"])
+        .arg(&path)
+        .arg("--secrets")
+        .arg(&secrets)
+        .output()
+        .expect("run");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no [backup]"));
+}

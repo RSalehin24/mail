@@ -47,6 +47,8 @@ listen = "[::]:25"
 # [backup]
 # endpoint = "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
 # bucket = "mail-backup"
+# The folder for these backups; lets the bucket also keep the old Restic repository.
+# prefix = "native/"
 
 # Certificates by ACME DNS-01 (7.1): the server renews its certificate when 30 days remain
 # (checked every 12 hours) and swaps it in without a restart. [tls] is the certificate it

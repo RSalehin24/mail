@@ -51,6 +51,7 @@ struct BackupFile {
     endpoint: String,
     bucket: String,
     region: Option<String>,
+    prefix: Option<String>,
 }
 
 /// The backup bucket (7.8); its keys and the backup password are in the secrets file.
@@ -62,6 +63,9 @@ pub struct Backup {
     pub bucket: String,
     /// The signing region (`auto` for R2).
     pub region: String,
+    /// The folder in the bucket the backups live in (empty, or ending in `/`), so the bucket
+    /// can also hold other data, such as the old Restic repository.
+    pub prefix: String,
 }
 
 /// The boot address update as written: the Cloudflare zone and, if not the hostname, the
@@ -213,6 +217,7 @@ fn acme(file: AcmeFile) -> Result<Acme, Box<dyn Error>> {
 }
 
 const REGION_MAX_LENGTH: usize = 32;
+const PREFIX_MAX_LENGTH: usize = 64;
 
 fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
     if !is_domain(&file.endpoint) || file.endpoint != file.endpoint.to_ascii_lowercase() {
@@ -235,10 +240,32 @@ fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
     if !region_ok {
         return Err("[backup] region must be 1 to 32 lower-case letters, digits or '-'".into());
     }
+    let prefix = file.prefix.unwrap_or_default();
+    // Folders of lower-case letters, digits and '-', each ending in '/': never `..` or `/x`.
+    let prefix_ok = prefix.is_empty()
+        || (prefix.len() <= PREFIX_MAX_LENGTH
+            && prefix.ends_with('/')
+            && prefix
+                .strip_suffix('/')
+                .unwrap_or_default()
+                .split('/')
+                .all(|part| {
+                    !part.is_empty()
+                        && part.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        })
+                }));
+    if !prefix_ok {
+        return Err(
+            "[backup] prefix must be folders of lower-case letters, digits or '-', ending in '/'"
+                .into(),
+        );
+    }
     Ok(Backup {
         endpoint: file.endpoint,
         bucket: file.bucket,
         region,
+        prefix,
     })
 }
 
@@ -288,6 +315,27 @@ mod tests {
         // The relay is saved in the dashboard now (D-195), not in this file.
         let relay = "[relay]\nhost = \"smtp-relay.brevo.com\"\nport = 587\n";
         assert!(parse(&format!("{GOOD}{relay}")).is_err());
+    }
+
+    #[test]
+    fn a_backup_prefix_is_a_plain_folder_path() {
+        let backup = |prefix: &str| {
+            format!(
+                "{GOOD}[backup]\nendpoint = \"r2.example.com\"\nbucket = \"mail-backup\"\nprefix = \"{prefix}\"\n"
+            )
+        };
+        for good in ["native/", "a/b-2/"] {
+            assert_eq!(
+                parse(&backup(good))
+                    .expect("config")
+                    .backup
+                    .map(|backup| backup.prefix),
+                Some(good.to_owned())
+            );
+        }
+        for bad in ["native", "/native/", "../x/", "a//", "Native/"] {
+            assert!(parse(&backup(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -36,7 +36,9 @@ const USAGE: &str =
        \
                      mailadmin restore-mailbox DATA_DIR ID
        \
-                     mailadmin restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR";
+                     mailadmin restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR
+       \
+                     mailadmin back-up --config FILE [--secrets FILE]";
 const DEFAULT_TEST_ADDRESS: &str = "127.0.0.1:0";
 
 fn main() -> ExitCode {
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         ["dns-update", rest @ ..] => report(dns_update::run(rest)),
         ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
         ["restore-backup", rest @ ..] => report(backups::run_restore(rest)),
+        ["back-up", rest @ ..] => report(backups::run_back_up(rest)),
         ["serve", "--config", path] => report_failure(serve::run(path)),
         ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
         ["serve", "--test-mode", address] => run_test_server(address),
