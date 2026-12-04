@@ -19,6 +19,7 @@ pub mod relay_desk;
 pub mod sign_in;
 pub mod site_setup;
 mod totp;
+pub mod webmail;
 
 pub use enrollment::{
     Confirmation, Enrollment, SetupError, hash_master_password, issue_setup_token,

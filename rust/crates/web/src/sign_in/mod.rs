@@ -475,7 +475,7 @@ fn usable(store: &Store) -> Result<Admin, AuthError> {
     }
 }
 
-fn random_token() -> Result<Secret<String>, AuthError> {
+pub(crate) fn random_token() -> Result<Secret<String>, AuthError> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     SystemRandom::new()
         .fill(&mut bytes)

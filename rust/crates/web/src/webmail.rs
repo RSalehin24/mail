@@ -1,0 +1,451 @@
+//! The webmail's work (R9 10.4, 11-PRODUCT 4a): mailbox users sign in with their address and
+//! password (the mail listeners' check and throttle) and get a session of their own; then
+//! they read their folders, lists, messages, attachments and labels, and change flags, move,
+//! delete and label. Every message and folder is checked to be the signed-in account's.
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use mail_parser::MessageParser;
+use mailadmin_core::{Address, Secret};
+use mailadmin_net::{Refusal, SignIn};
+use mailadmin_store::{
+    AccountId, Flags, FolderId, Listed, Page, Store, StoreError, WebmailSession,
+};
+use serde_json::{Value, json};
+
+use crate::SecretKeys;
+use crate::mail_index::index_pending;
+use crate::sign_in::random_token;
+
+const SESSION_PURPOSE: &str = "webmail-session";
+const CSRF_PURPOSE: &str = "webmail-csrf";
+/// A session ends after two hours without a request, and after twelve in any case.
+const IDLE_SECONDS: i64 = 2 * 60 * 60;
+const ABSOLUTE_SECONDS: i64 = 12 * 60 * 60;
+/// Messages indexed before a list is read, so a fresh delivery shows at once.
+const INDEX_BEFORE_LIST: i64 = 32;
+const MAX_PAGE: i64 = 100;
+const MAX_LABEL_LENGTH: usize = 64;
+const TRASH: &str = "\\Trash";
+
+/// Why a webmail request was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WebmailError {
+    /// Wrong address or password.
+    #[error("wrong address or password")]
+    Wrong,
+    /// Too many failed sign-ins; try later.
+    #[error("too many attempts")]
+    Wait,
+    /// No valid session.
+    #[error("not signed in")]
+    NoSession,
+    /// The message, folder or label is not the account's (or does not exist).
+    #[error("not found")]
+    NotFound,
+    /// A value sent is not acceptable.
+    #[error("invalid {0}")]
+    Invalid(&'static str),
+    /// A label of that name exists.
+    #[error("label exists")]
+    LabelExists,
+    /// The store, keys or the password check failed.
+    #[error("internal error")]
+    Internal,
+}
+
+impl From<StoreError> for WebmailError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::NotFound => Self::NotFound,
+            StoreError::LabelExists => Self::LabelExists,
+            _ => Self::Internal,
+        }
+    }
+}
+
+/// Which messages a list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// One folder.
+    Folder(i64),
+    /// One label.
+    Label(i64),
+    /// A search over every folder.
+    Search(String),
+}
+
+/// The webmail's work.
+#[derive(Debug, Clone)]
+pub struct Webmail {
+    store: Arc<Mutex<Store>>,
+    keys: Arc<SecretKeys>,
+    sign_in: SignIn,
+}
+
+impl Webmail {
+    /// Webmail over the shared store, keys and sign-in.
+    #[must_use]
+    pub fn new(store: Arc<Mutex<Store>>, keys: Arc<SecretKeys>, sign_in: SignIn) -> Self {
+        Self {
+            store,
+            keys,
+            sign_in,
+        }
+    }
+
+    /// Signs a mailbox user in; returns the session token (for the cookie) and its CSRF token.
+    pub async fn login(
+        &self,
+        (address, password): (&str, Secret<String>),
+        peer: IpAddr,
+        now: i64,
+    ) -> Result<(Secret<String>, String), WebmailError> {
+        let address = Address::parse(address.trim()).ok();
+        let account = self
+            .sign_in
+            .check_password((address, password), peer)
+            .await
+            .map_err(|refusal| match refusal {
+                Refusal::Wrong => WebmailError::Wrong,
+                Refusal::Wait | Refusal::Busy => WebmailError::Wait,
+                Refusal::Unavailable => WebmailError::Internal,
+            })?;
+        let token = random_token().map_err(|_| WebmailError::Internal)?;
+        let session = WebmailSession {
+            account,
+            last_activity: now,
+            absolute_expiry: now + ABSOLUTE_SECONDS,
+        };
+        self.lock()?
+            .create_webmail_session(&self.digest(&token), &session, now)?;
+        let csrf = self.csrf_token(&token);
+        Ok((token, csrf))
+    }
+
+    /// The account of a live session, which counts as activity.
+    pub fn session(&self, token: &Secret<String>, now: i64) -> Result<AccountId, WebmailError> {
+        let digest = self.digest(token);
+        let mut store = self.lock()?;
+        let session = store
+            .webmail_session(&digest)?
+            .ok_or(WebmailError::NoSession)?;
+        if now - session.last_activity > IDLE_SECONDS || now >= session.absolute_expiry {
+            store.end_webmail_session(&digest)?;
+            return Err(WebmailError::NoSession);
+        }
+        store.touch_webmail_session(&digest, now)?;
+        Ok(session.account)
+    }
+
+    /// The CSRF token of a session.
+    #[must_use]
+    pub fn csrf_token(&self, token: &Secret<String>) -> String {
+        self.keys.digest(token.expose(), CSRF_PURPOSE)
+    }
+
+    /// Whether `offered` is the CSRF token of `token`, compared in constant time.
+    #[must_use]
+    pub fn csrf_matches(&self, token: &Secret<String>, offered: &str) -> bool {
+        self.keys.matches(token.expose(), offered, CSRF_PURPOSE)
+    }
+
+    /// Ends a session.
+    pub fn logout(&self, token: &Secret<String>) -> Result<(), WebmailError> {
+        Ok(self.lock()?.end_webmail_session(&self.digest(token))?)
+    }
+
+    /// The account's folders with their counts, and its labels.
+    pub fn mailbox(&self, account: AccountId) -> Result<Value, WebmailError> {
+        let store = self.lock()?;
+        let counts = store.folder_counts(account)?;
+        let folders: Vec<Value> = store
+            .folders(account)?
+            .into_iter()
+            .map(|folder| {
+                let count = counts.iter().find(|counts| counts.folder == folder.id);
+                json!({
+                    "id": folder.id.0, "name": folder.name, "special": folder.special_use,
+                    "unread": count.map_or(0, |count| count.unread),
+                    "total": count.map_or(0, |count| count.total),
+                })
+            })
+            .collect();
+        let labels: Vec<Value> = store
+            .labels(account)?
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        Ok(json!({ "folders": folders, "labels": labels }))
+    }
+
+    /// One page of a folder, a label or a search, newest first.
+    pub fn list(
+        &self,
+        account: AccountId,
+        source: &Source,
+        (offset, limit): (i64, i64),
+    ) -> Result<Value, WebmailError> {
+        if offset < 0 || !(1..=MAX_PAGE).contains(&limit) {
+            return Err(WebmailError::Invalid("page"));
+        }
+        index_pending(&self.store, INDEX_BEFORE_LIST).map_err(|_| WebmailError::Internal)?;
+        let store = self.lock()?;
+        let page = match source {
+            Source::Folder(folder) => {
+                owned_folder(&store, account, *folder)?;
+                store.folder_page(FolderId(*folder), (offset, limit))?
+            }
+            Source::Label(label) => store.label_page((account, *label), (offset, limit))?,
+            Source::Search(query) => store.search_page(account, query, (offset, limit))?,
+        };
+        Ok(page_json(&page))
+    }
+
+    /// One message: headers, text, attachments, flags and labels.
+    pub fn message(&self, account: AccountId, id: i64) -> Result<Value, WebmailError> {
+        let (bytes, flags, labels) = {
+            let store = self.lock()?;
+            let (folder, uid) = owned_message(&store, account, id)?;
+            let flags = store
+                .message(folder, uid)?
+                .ok_or(WebmailError::NotFound)?
+                .flags;
+            (store.read(folder, uid)?, flags, store.message_labels(id)?)
+        };
+        let message = MessageParser::new()
+            .parse(&bytes)
+            .ok_or(WebmailError::Invalid("message"))?;
+        let addresses = |list: Option<mail_parser::AddressList<'_>>| -> Vec<Value> {
+            list.map(|list| {
+                list.mailboxes()
+                    .map(|mailbox| json!({ "name": mailbox.name(), "address": mailbox.address() }))
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let attachments: Vec<Value> = message
+            .attachments()
+            .enumerate()
+            .map(|(index, part)| {
+                json!({
+                    "index": index,
+                    "name": part.attachment_name().unwrap_or("attachment"),
+                    "type": content_type(&part),
+                    "size": part.decoded_len(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "id": id,
+            "from": addresses(message.from()),
+            "to": addresses(message.to()),
+            "cc": addresses(message.cc()),
+            "subject": message.subject().unwrap_or_default(),
+            "date": message.date().map(|date| date.to_timestamp()),
+            "message_id": message.message_id(),
+            "text": message.body_text(0).unwrap_or_default(),
+            "has_html": message.body_html(0).is_some() && message.html_body().len() > 0,
+            "attachments": attachments,
+            "seen": flags.contains(Flags::SEEN),
+            "starred": flags.contains(Flags::FLAGGED),
+            "labels": labels,
+        }))
+    }
+
+    /// The message's HTML body, if it has one (served apart, under a strict content policy).
+    pub fn html(&self, account: AccountId, id: i64) -> Result<Option<String>, WebmailError> {
+        let bytes = self.read(account, id)?;
+        let message = MessageParser::new()
+            .parse(&bytes)
+            .ok_or(WebmailError::Invalid("message"))?;
+        Ok(message.body_html(0).map(|html| html.into_owned()))
+    }
+
+    /// Attachment `index` of the message: its name, type and bytes.
+    pub fn attachment(
+        &self,
+        account: AccountId,
+        (id, index): (i64, usize),
+    ) -> Result<(String, String, Vec<u8>), WebmailError> {
+        let bytes = self.read(account, id)?;
+        let message = MessageParser::new()
+            .parse(&bytes)
+            .ok_or(WebmailError::Invalid("message"))?;
+        let part = message
+            .attachments()
+            .nth(index)
+            .ok_or(WebmailError::NotFound)?;
+        Ok((
+            part.attachment_name().unwrap_or("attachment").to_owned(),
+            content_type(&part),
+            part.decoded().into_owned(),
+        ))
+    }
+
+    /// Marks a message read or unread, starred or not.
+    pub fn set_flags(
+        &self,
+        account: AccountId,
+        id: i64,
+        (seen, starred): (Option<bool>, Option<bool>),
+    ) -> Result<(), WebmailError> {
+        let mut store = self.lock()?;
+        let (folder, uid) = owned_message(&store, account, id)?;
+        let mut flags = store
+            .message(folder, uid)?
+            .ok_or(WebmailError::NotFound)?
+            .flags;
+        for (wanted, flag) in [(seen, Flags::SEEN), (starred, Flags::FLAGGED)] {
+            match wanted {
+                Some(true) => flags = flags.with(flag),
+                Some(false) => flags = Flags(flags.0 & !flag.0),
+                None => {}
+            }
+        }
+        Ok(store.set_flags(folder, uid, flags)?)
+    }
+
+    /// Moves a message to another of the account's folders.
+    pub fn move_to(&self, account: AccountId, id: i64, folder: i64) -> Result<(), WebmailError> {
+        let mut store = self.lock()?;
+        let (from, uid) = owned_message(&store, account, id)?;
+        owned_folder(&store, account, folder)?;
+        if from.0 != folder {
+            store.move_messages(from, &[uid], FolderId(folder))?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a message: into Trash, or for good when it is already there.
+    pub fn delete(&self, account: AccountId, id: i64) -> Result<(), WebmailError> {
+        let mut store = self.lock()?;
+        let (from, uid) = owned_message(&store, account, id)?;
+        let trash = store
+            .folders(account)?
+            .into_iter()
+            .find(|folder| folder.special_use.as_deref() == Some(TRASH))
+            .map(|folder| folder.id);
+        match trash {
+            Some(trash) if trash != from => {
+                store.move_messages(from, &[uid], trash)?;
+            }
+            _ => store.remove(from, uid)?,
+        }
+        Ok(())
+    }
+
+    /// A new label for the account.
+    pub fn create_label(&self, account: AccountId, name: &str) -> Result<i64, WebmailError> {
+        let name = label_name(name)?;
+        Ok(self.lock()?.create_label(account, &name)?)
+    }
+
+    /// Renames (`Some`) or deletes (`None`) one of the account's labels.
+    pub fn change_label(
+        &self,
+        account: AccountId,
+        label: i64,
+        name: Option<&str>,
+    ) -> Result<(), WebmailError> {
+        let name = name.map(label_name).transpose()?;
+        Ok(self
+            .lock()?
+            .change_label((account, label), name.as_deref())?)
+    }
+
+    /// Puts a message under one of the account's labels, or takes it off.
+    pub fn set_label(
+        &self,
+        account: AccountId,
+        (id, label): (i64, i64),
+        on: bool,
+    ) -> Result<(), WebmailError> {
+        Ok(self.lock()?.set_label((account, label), id, on)?)
+    }
+
+    fn read(&self, account: AccountId, id: i64) -> Result<Vec<u8>, WebmailError> {
+        let store = self.lock()?;
+        let (folder, uid) = owned_message(&store, account, id)?;
+        Ok(store.read(folder, uid)?)
+    }
+
+    fn digest(&self, token: &Secret<String>) -> String {
+        self.keys.digest(token.expose(), SESSION_PURPOSE)
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Store>, WebmailError> {
+        self.store.lock().map_err(|_| WebmailError::Internal)
+    }
+}
+
+/// The folder and UID of message `id`, if it is `account`'s.
+fn owned_message(
+    store: &Store,
+    account: AccountId,
+    id: i64,
+) -> Result<(FolderId, mailadmin_store::Uid), WebmailError> {
+    match store.message_place(id)? {
+        Some((owner, folder, uid)) if owner == account => Ok((folder, uid)),
+        _ => Err(WebmailError::NotFound),
+    }
+}
+
+fn owned_folder(store: &Store, account: AccountId, folder: i64) -> Result<(), WebmailError> {
+    if store
+        .folders(account)?
+        .iter()
+        .any(|owned| owned.id.0 == folder)
+    {
+        Ok(())
+    } else {
+        Err(WebmailError::NotFound)
+    }
+}
+
+/// A label name an IMAP keyword can carry: letters, digits, `-`, `_` and `.`.
+fn label_name(name: &str) -> Result<String, WebmailError> {
+    let name = name.trim();
+    let usable = !name.is_empty()
+        && name.len() <= MAX_LABEL_LENGTH
+        && !name.starts_with('$')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+    if usable {
+        Ok(name.to_owned())
+    } else {
+        Err(WebmailError::Invalid("label"))
+    }
+}
+
+fn content_type(part: &mail_parser::MessagePart<'_>) -> String {
+    part.content_type()
+        .map(|kind| match kind.subtype() {
+            Some(subtype) => format!("{}/{subtype}", kind.ctype()),
+            None => kind.ctype().to_owned(),
+        })
+        .unwrap_or_else(|| "application/octet-stream".to_owned())
+        .to_ascii_lowercase()
+}
+
+fn page_json(page: &Page) -> Value {
+    json!({ "total": page.total, "items": page.items.iter().map(listed_json).collect::<Vec<_>>() })
+}
+
+fn listed_json(listed: &Listed) -> Value {
+    let index = listed.index.clone().unwrap_or_default();
+    json!({
+        "id": listed.id,
+        "folder": listed.folder.0,
+        "from": { "name": index.from_name, "address": index.from_address },
+        "subject": index.subject,
+        "date": if listed.index.is_some() { index.date } else { listed.internal_date },
+        "snippet": index.snippet,
+        "attachments": index.attachments,
+        "seen": listed.flags.contains(Flags::SEEN),
+        "starred": listed.flags.contains(Flags::FLAGGED),
+        "size": listed.size,
+    })
+}
