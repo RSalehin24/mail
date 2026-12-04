@@ -19,9 +19,11 @@ const REASONS: Record<string, string> = {
   multiple_records: 'more than one record', lookup_failed: 'DNS lookup failed', inherited: 'inherited from the primary domain',
 };
 
+const WORDS: Record<CheckState, string> = { ok: 'OK', fail: 'Failed', unknown: 'Unknown' };
+
 function hint(what: string, check: DomainCheck): string {
   const reason = check.reason ? REASONS[check.reason] ?? check.reason.replaceAll('_', ' ') : '';
-  const state = check.state === 'unknown' && !check.reason ? 'not checked yet' : check.state;
+  const state = check.state === 'unknown' && !check.reason ? 'Not checked yet' : WORDS[check.state] ?? check.state;
   return `${what}: ${[state, reason].filter(Boolean).join(', ')}`;
 }
 

@@ -84,7 +84,18 @@ for (const [code, text] of [['invalid_domain', 'Enter a valid subdomain name.'],
   ['domain_already_exists', 'This domain is already added.'], ['domain_not_found', 'This domain could not be found.'],
   ['domain_primary', 'The primary domain cannot be removed.'], ['domain_in_use', 'Delete the mailboxes on this domain first.'],
   ['domain_not_active', 'This domain is not ready yet. Finish its DNS records or create anyway.']]) assert.equal(errorMessage(code), text);
-console.log('PASS: CSRF token lifecycle, DELETE with a body, domain error messages');
+// A token made stale by a sign-in in another tab is refreshed once from `/session`, then the call is sent again.
+const replies = [{ ok: false, status: 403, json: async () => ({ error: 'invalid_csrf_token' }) },
+  { ok: true, status: 200, json: async () => ({ authenticated: true, csrf: 'token-2' }) },
+  { ok: true, status: 200, json: async () => ({ removed: true }) }];
+sent.length = 0;
+globalThis.fetch = async (url, options) => { sent.push({ url, method: options.method, token: options.headers['X-CSRF-Token'] }); return replies.shift(); };
+assert.deepEqual(await api('/domains/cloud.rsalehin24.me', {}, 'DELETE'), { removed: true });
+assert.deepEqual(sent.map(item => [item.url, item.method, item.token]), [
+  ['/api/domains/cloud.rsalehin24.me', 'DELETE', undefined], ['/api/session', 'GET', undefined], ['/api/domains/cloud.rsalehin24.me', 'DELETE', 'token-2']]);
+globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'invalid_csrf_token' }) });
+await assert.rejects(api('/domains', { name: 'x.rsalehin24.me' }), error => error.code === 'invalid_csrf_token', 'Refreshed only once');
+console.log('PASS: CSRF token lifecycle and refresh, DELETE with a body, domain error messages');
 
 const domainsCode = await readFile(new URL('../build/read-tests/domains.js', import.meta.url), 'utf8');
 const { validDomainLabel, fullDomain, domainChoices, existingLabels, onListedDomain } = await import(`data:text/javascript;base64,${Buffer.from(domainsCode).toString('base64')}`);

@@ -21,7 +21,7 @@ function RecordRow({ record }: { record: DomainRecord }) {
     window.setTimeout(() => setCopied(false), 2500);
   }
   return <Stack direction="row" sx={{ alignItems: 'center', gap: 1, py: 0.75, minHeight: 48, borderTop: '1px solid', borderColor: 'divider', '&:first-of-type': { borderTop: 0 } }}>
-    <Tooltip title={`Add in ${WHERE[record.where] ?? record.where}`}><Chip size="small" label={record.type} tabIndex={0}/></Tooltip>
+    <Tooltip describeChild title={`Add in ${WHERE[record.where] ?? record.where}`}><Chip size="small" label={record.type} tabIndex={0}/></Tooltip>
     <Box sx={{ minWidth: 0, flex: 1 }}>
       <Typography variant="body2" className="keep-case" sx={{ overflowWrap: 'anywhere', fontWeight: 500 }}>{record.name}</Typography>
       <Typography variant="body2" component="code" color="text.secondary" sx={{ overflowWrap: 'anywhere', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>

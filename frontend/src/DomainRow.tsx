@@ -16,7 +16,7 @@ interface Props { domain: MailDomain; checking: boolean; openRecords: boolean; o
 function DeleteAction({ domain, onDelete }: Pick<Props, 'domain' | 'onDelete'>) {
   const inUse = domain.mailboxes > 0;
   return <Tooltip title={inUse ? 'Delete its mailboxes first' : 'Delete Domain'}>
-    <span><IconButton aria-label={`Delete Domain ${domain.name}`} color="error" disabled={inUse} onClick={onDelete}><DeleteOutlineRounded/></IconButton></span>
+    <span tabIndex={inUse ? 0 : undefined}><IconButton aria-label={`Delete Domain ${domain.name}`} color="error" disabled={inUse} onClick={onDelete}><DeleteOutlineRounded/></IconButton></span>
   </Tooltip>;
 }
 
@@ -35,7 +35,7 @@ export function DomainRow({ domain, checking, openRecords, onCheck, onDelete }: 
       </Box></Tooltip>
       <Box sx={{ flex: 1 }}/>
       <Tooltip title="Check Again"><span><IconButton aria-label={`Check Again ${domain.name}`} disabled={checking} onClick={onCheck}>
-        {checking ? <CircularProgress size={20}/> : <RefreshRounded/>}</IconButton></span></Tooltip>
+        {checking ? <CircularProgress size={20} aria-label="Checking"/> : <RefreshRounded/>}</IconButton></span></Tooltip>
       {!domain.primary && <DeleteAction domain={domain} onDelete={onDelete}/>}
     </Stack>
     <DomainChecks checks={domain.checks}/>

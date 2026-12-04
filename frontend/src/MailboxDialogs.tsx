@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, MenuItem, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
@@ -34,7 +34,14 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
       }) : await api<Outcome>(`/accounts/${encodeURIComponent(mailbox!.email)}/password`, { request_id: identifier, password });
       if (result.state !== 'complete') { setUncertain(true); setError(`${result.warning || 'Reconciliation required.'} Operation ${identifier}`); }
       else { notify(mode === 'create' ? 'Mailbox created. Authorize its sender in Brevo before sending.' : 'Password changed. Existing IMAP sessions may remain active.'); onChanged(); onClose(); }
-    } catch (failure) { if (failure instanceof ApiError && ['recent_authentication_required', 'password_confirmation_required'].includes(failure.code)) throw failure; setError((failure as Error).message); setUncertain(true); }
+    } catch (failure) {
+      if (failure instanceof ApiError && ['recent_authentication_required', 'password_confirmation_required'].includes(failure.code)) throw failure;
+      setError((failure as Error).message);
+      // A 4xx is a definite refusal: nothing happened, so the form stays usable; anything else may have.
+      const refused = failure instanceof ApiError && failure.status >= 400 && failure.status < 500;
+      if (!refused) setUncertain(true);
+      if (failure instanceof ApiError && failure.code === 'domain_not_active') domains.reload();
+    }
     finally { setBusy(false); }
   }
   return <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : onClose} aria-labelledby="mailbox-dialog-title">
@@ -44,12 +51,12 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
       {mode === 'reset' && <Alert severity="info">{mailbox?.email}<br/>This changes future IMAP and SMTP logins. Existing sessions may remain active. Ask the operator for immediate disconnection if needed.</Alert>}
       {mode === 'create' && <>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-          <TextField label="Username prefix" value={local} onChange={event => setLocal(event.target.value.toLowerCase())} helperText={`${local || 'name'}@${domains.chosen}`} disabled={busy || uncertain} sx={{ flex: 1 }}/>
+          <TextField label="Username prefix" value={local} onChange={event => setLocal(event.target.value.toLowerCase())} helperText={`${local || 'name'}@${domains.chosen || '…'}`} disabled={busy || uncertain} sx={{ flex: 1 }}/>
           <TextField select label="Domain" value={domains.chosen} onChange={event => domains.choose(event.target.value)} disabled={busy || uncertain || !domains.choices.length} sx={{ flex: 1 }}>
             {domains.choices.map(choice => <MenuItem key={choice.name} value={choice.name} className="keep-case">{choice.label}</MenuItem>)}
           </TextField>
         </Stack>
-        {domains.error && <Alert severity="error">{domains.error}</Alert>}
+        {domains.error && <Alert severity="error" action={<Button onClick={domains.reload}>Retry</Button>}>{domains.error}</Alert>}
         {domains.pending && <Alert severity="warning">This domain is not ready yet: its DNS records are incomplete, so mail may not arrive.</Alert>}
         {domains.pending && <FormControlLabel control={<Checkbox checked={domains.override} onChange={event => domains.setOverride(event.target.checked)}/>} label="Create anyway"/>}
         <TextField label="Display name" value={displayName} onChange={event => setDisplayName(event.target.value)} disabled={busy || uncertain}/>
@@ -75,13 +82,16 @@ function useDomainChoice(enabled: boolean) {
   const [picked, setPicked] = useState('');
   const [override, setOverride] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
-    if (enabled) void api<DomainList>('/domains').then(setList).catch(failure => setError((failure as Error).message));
-  }, [enabled]);
+  const reload = useCallback(() => {
+    setError('');
+    void api<DomainList>('/domains').then(setList).catch(failure => setError((failure as Error).message));
+  }, []);
+  useEffect(() => { if (enabled) reload(); }, [enabled, reload]);
   const choices = list ? domainChoices(list) : [];
-  const chosen = picked || list?.primary || '';
+  // A picked domain that has since been removed falls back to the primary.
+  const chosen = choices.some(choice => choice.name === picked) ? picked : list?.primary ?? '';
   const pending = !!choices.find(choice => choice.name === chosen)?.pending;
-  return { choices, chosen, pending, override, setOverride, error, choose: (name: string) => { setPicked(name); setOverride(false); } };
+  return { choices, chosen, pending, override, setOverride, error, reload, choose: (name: string) => { setPicked(name); setOverride(false); } };
 }
 
 type Connection = { host: string; port: number; security: string; username: string; password: string };

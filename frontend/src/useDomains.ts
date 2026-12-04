@@ -9,9 +9,11 @@ export function useDomains(authorize: Authorize, notify: Notify) {
   const [list, setList] = useState<DomainList | null>(() => cached<DomainList>('/domains') ?? null);
   const [checking, setChecking] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try { setList(await api<DomainList>('/domains')); setError(''); }
-    catch (failure) { setError((failure as Error).message); }
+    // A read cut off by a sign-in step is not a failure; the next refresh follows.
+    catch (failure) { if ((failure as Error).name !== 'AbortError') setError((failure as Error).message); }
   }, []);
   useEffect(() => { void load(); const timer = window.setInterval(() => { void load(); }, REFRESH_MILLISECONDS); return () => window.clearInterval(timer); }, [load]);
   async function check(name: string) {
@@ -22,11 +24,16 @@ export function useDomains(authorize: Authorize, notify: Notify) {
     } catch (failure) { setError((failure as Error).message); }
     finally { setChecking(names => names.filter(item => item !== name)); }
   }
-  function add(name: string, onAdded: () => void) {
-    authorize(async () => { await api<MailDomain>('/domains', { name }); onAdded(); notify('Domain added'); await load(); });
+  // One change at a time, so a double click cannot send it twice.
+  function change(operation: () => Promise<unknown>, done: () => void, message: string) {
+    authorize(async () => {
+      setBusy(true);
+      try { await operation(); done(); notify(message); await load(); }
+      finally { setBusy(false); }
+    });
   }
-  function remove(name: string, onRemoved: () => void) {
-    authorize(async () => { await api(`/domains/${encodeURIComponent(name)}`, {}, 'DELETE'); onRemoved(); notify('Domain removed'); await load(); });
-  }
-  return { list, checking, error, load, check, add, remove };
+  const add = (name: string, onAdded: () => void) => change(() => api<MailDomain>('/domains', { name }), onAdded, 'Domain added');
+  const remove = (name: string, onRemoved: () => void) =>
+    change(() => api(`/domains/${encodeURIComponent(name)}`, {}, 'DELETE'), onRemoved, 'Domain removed');
+  return { list, checking, busy, error, load, check, add, remove };
 }

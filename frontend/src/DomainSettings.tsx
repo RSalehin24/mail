@@ -23,9 +23,9 @@ export function DomainSettings({ authorize, notify }: { authorize: Authorize; no
     {!list && !domains.error && <LoadingState label="Loading domains…"/>}
     {list?.domains.map(domain => <DomainRow key={domain.name} domain={domain} checking={domains.checking.includes(domain.name)}
       openRecords={domain.name === added} onCheck={() => { void domains.check(domain.name); }} onDelete={() => setDeleting(domain.name)}/>)}
-    {adding && list && <AddDomainDialog list={list} onClose={() => setAdding(false)}
+    {adding && list && <AddDomainDialog list={list} busy={domains.busy} onClose={() => setAdding(false)}
       onAdd={name => domains.add(name, () => { setAdding(false); setAdded(name); })}/>}
-    {deleting && <DeleteDomainDialog name={deleting} onClose={() => setDeleting('')}
+    {deleting && <DeleteDomainDialog name={deleting} busy={domains.busy} onClose={() => setDeleting('')}
       onDelete={() => domains.remove(deleting, () => setDeleting(''))}/>}
   </Stack>;
 }

@@ -56,7 +56,8 @@ export function RecoverySettings({ authorize, notify, section = 'deletion' }: { 
   function saveProtection() {
     if (!policy) return;
     const address = email.trim().toLowerCase();
-    if (!domainList || !onListedDomain(address, domainList)) { setError('Enter a mailbox address on one of your domains.'); return; }
+    if (!domainList) { setError('Your domains could not be loaded. Reload the page and try again.'); return; }
+    if (!onListedDomain(address, domainList)) { setError('Enter a mailbox address on one of your domains.'); return; }
     if (!editing && address in policy.protected) { setError('This mailbox is already protected. Use Edit reason to change it.'); return; }
     savePolicy({ ...policy, protected: { ...policy.protected, [address]: reason.trim() } }, editing ? 'Protection reason saved.' : 'Mailbox protection added.', resetForm);
   }

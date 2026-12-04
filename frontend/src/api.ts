@@ -111,6 +111,11 @@ async function request<T>(path: string, body?: unknown, method = 'POST', signal?
       throw new ApiError(response.status === 503 ? 'service_temporarily_unavailable' : 'invalid_server_response', response.status);
     }
     if (!response.ok) {
+      // Another tab signed in again, so this tab's token is stale: the server refused before
+      // doing anything, so fetch the current token once and send again.
+      if (body !== undefined && response.status === 403 && result.error === 'invalid_csrf_token' && attempt === 0) {
+        await request('/session'); continue;
+      }
       if (body === undefined && response.status === 503 && attempt === 0 && ['work_overloaded', 'work_unavailable'].includes(result.error)) {
         await new Promise(resolve => setTimeout(resolve, 1000)); continue;
       }
