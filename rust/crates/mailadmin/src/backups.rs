@@ -18,6 +18,7 @@ use mailadmin_store::Store;
 use crate::config::{self, Backup, Config};
 use crate::data_directory;
 use crate::secrets::{self, Secrets};
+use crate::settings::BackupSecrets;
 
 const USAGE: &str =
     "usage: restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR";
@@ -35,9 +36,17 @@ type BucketAndPassword = (Arc<dyn Objects>, Secret<String>);
 /// The bucket `[backup]` names, with the keys from the secrets file.
 fn bucket(backup: &Backup, secrets: &Secrets) -> Result<BucketAndPassword, Box<dyn Error>> {
     let needed = "[backup] needs backup_password, r2_access_key_id and r2_secret_access_key";
-    let password = secrets.backup_password.clone().ok_or(needed)?;
-    let key_id = secrets.r2_access_key_id.clone().ok_or(needed)?;
-    let secret = secrets.r2_secret_access_key.clone().ok_or(needed)?;
+    let keys = BackupSecrets {
+        password: secrets.backup_password.clone().ok_or(needed)?,
+        key_id: secrets.r2_access_key_id.clone().ok_or(needed)?,
+        secret: secrets.r2_secret_access_key.clone().ok_or(needed)?,
+    };
+    bucket_with(backup, &keys)
+}
+
+/// The bucket with its keys and password.
+fn bucket_with(backup: &Backup, keys: &BackupSecrets) -> Result<BucketAndPassword, Box<dyn Error>> {
+    let (password, key_id, secret) = (keys.password.clone(), &keys.key_id, keys.secret.clone());
     let address = BucketAddress {
         endpoint: backup.endpoint.clone(),
         bucket: backup.bucket.clone(),
@@ -50,6 +59,15 @@ fn bucket(backup: &Backup, secrets: &Secrets) -> Result<BucketAndPassword, Box<d
     let https = HttpsClient::new(&*trusted_roots()?, BUCKET_LIMITS);
     let bucket: Arc<dyn Objects> = Arc::new(Bucket::new(address, credentials, https));
     Ok((Arc::new(Prefixed::new(bucket, &backup.prefix)), password))
+}
+
+/// The engine for the saved backup settings.
+pub fn engine_with(
+    (backup, keys): (&Backup, &BackupSecrets),
+    data_directory: &Path,
+) -> Result<Engine, Box<dyn Error>> {
+    let (objects, password) = bucket_with(backup, keys)?;
+    Ok(Engine::new(objects, password, data_directory.to_owned()))
 }
 
 /// The engine `[backup]` asks for, if any.

@@ -35,10 +35,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::backups;
-use crate::certificates::{self, Renewal, renew_certificates};
+use crate::certificates::{self, Renewal, RenewalParts, renew_certificates};
 use crate::config::{self, Config, Tls};
 use crate::dns_update::Updater;
 use crate::secrets::{self, Secrets};
+use crate::settings::Settings;
 use mailadmin_backup::run_backups;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
@@ -91,17 +92,46 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     } else {
         Secrets::default()
     };
-    let address_update = Updater::from(&config, &secrets)?;
-    let store = Arc::new(Mutex::new(open_store(&config)?));
-    let backups = backups::engine(&config, &secrets)?;
+    let mut store = open_store(&config)?;
+    // Made by `mailadmin bootstrap`; the dashboard needs them, the queue uses them if there.
+    let keys = SecretKeys::load(&config.data_directory).map(Arc::new);
+    let now = unix_now()?;
+    let settings = Settings::resolve(
+        &mut store,
+        keys.as_ref().ok().map(|keys| &**keys),
+        (&config, &secrets),
+        now,
+    )?;
+    store.ensure_primary_domain(&settings.site.primary_domain, now)?;
+    let site = &settings.site;
+    let store = Arc::new(Mutex::new(store));
+    let address_update = match (&settings.cloudflare, settings.dns_update) {
+        (Some((zone, token)), true) => {
+            Some(Updater::from_parts((zone, token.clone()), &site.mail_host)?)
+        }
+        _ => None,
+    };
+    let backups = settings
+        .backup
+        .as_ref()
+        .map(|(backup, keys)| backups::engine_with((backup, keys), &config.data_directory))
+        .transpose()?;
     let store_for_backups = Arc::clone(&store);
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
     if let Some(tls) = &tls {
         certificates::adopt_saved(&config.data_directory, tls);
     }
-    let renewal = match &tls {
-        Some(tls) => Renewal::from(&config, &secrets, Arc::clone(tls))?,
-        None => None,
+    let renewal = match (&tls, settings.acme, &settings.cloudflare) {
+        (Some(tls), Some(service), Some((zone, token))) => {
+            let parts = RenewalParts {
+                service,
+                cloudflare: (zone, token.clone()),
+                host: &site.mail_host,
+                data_directory: &config.data_directory,
+            };
+            Some(Renewal::from_parts(parts, Arc::clone(tls))?)
+        }
+        _ => None,
     };
     let listeners = Listeners {
         smtp: bind(config.smtp_listen).await?,
@@ -111,8 +141,6 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     };
     // One hasher for every listener: one password hash at a time (64 MiB each).
     let hasher = Arc::new(PasswordHasher::new());
-    // Made by `mailadmin bootstrap`; the dashboard needs them, the queue uses them if there.
-    let keys = SecretKeys::load(&config.data_directory).map(Arc::new);
     let web = match (listeners.web, &tls) {
         (Some(listener), Some(tls)) => {
             let keys = keys.as_ref().map_err(|error| {
@@ -124,12 +152,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 keys: Arc::clone(keys),
                 tls: Arc::clone(tls),
             };
-            Some(web_server(&config, listener, shared)?)
+            Some(web_server((&config, &settings), listener, shared)?)
         }
         _ => None,
     };
     let changes = Changes::new();
-    let worker = queue_worker(&config, (&store, keys.as_ref().ok()), &changes)?;
+    let worker = queue_worker(&site.mail_host, (&store, keys.as_ref().ok()), &changes)?;
     let delivery = LocalDelivery::new(
         Storage {
             store: Arc::clone(&store),
@@ -137,13 +165,13 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             changes: changes.clone(),
         },
         DeliverySettings {
-            hostname: config.hostname.clone(),
-            postmaster: config.postmaster.clone(),
+            hostname: site.mail_host.clone(),
+            postmaster: site.postmaster.clone(),
         },
-        SenderChecker::system(&config.hostname)?,
+        SenderChecker::system(&site.mail_host)?,
     )?;
     let smtp = SmtpServer::new(
-        smtp_settings(&config.hostname, Listener::Inbound),
+        smtp_settings(&site.mail_host, Listener::Inbound),
         delivery,
         tls.clone(),
     );
@@ -156,16 +184,16 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 spool_directory: &config.data_directory.join("spool"),
                 changes: changes.clone(),
             };
-            let settings = SubmissionSettings {
-                hostname: config.hostname.clone(),
-                postmaster: config.postmaster.clone(),
+            let submission_settings = SubmissionSettings {
+                hostname: site.mail_host.clone(),
+                postmaster: site.postmaster.clone(),
                 rate: RateLimits::default(),
             };
-            let submission = Submission::new(storage, sign_in.clone(), settings)?;
-            let settings = smtp_settings(&config.hostname, Listener::Submission);
+            let submission = Submission::new(storage, sign_in.clone(), submission_settings)?;
+            let listener_settings = smtp_settings(&site.mail_host, Listener::Submission);
             announce("submission", &listener)?;
             Some((
-                SmtpServer::new(settings, submission, Some(Arc::clone(tls))),
+                SmtpServer::new(listener_settings, submission, Some(Arc::clone(tls))),
                 listener,
             ))
         }
@@ -273,14 +301,12 @@ struct Web {
 
 /// The dashboard over the shared store, hasher and certificate, with the embedded web UI.
 fn web_server(
-    config: &Config,
+    (config, settings): (&Config, &Settings),
     listener: TcpListener,
     shared: Shared,
 ) -> Result<Web, Box<dyn Error>> {
-    let owner = config
-        .web_owner
-        .as_ref()
-        .ok_or("[web] needs an owner address")?;
+    let site = &settings.site;
+    let owner = site.owner.as_ref().ok_or("[web] needs an owner address")?;
     let Shared {
         store,
         hasher,
@@ -293,17 +319,17 @@ fn web_server(
         Arc::clone(&hasher),
         owner.as_str(),
     )
-    .with_email_codes(config.postmaster.as_str());
+    .with_email_codes(site.postmaster.as_str());
     let domains = DomainsDesk::new(
         Arc::clone(&store),
         Arc::new(SystemDns::new()?),
-        (&config.primary_domain, &config.hostname),
+        (&site.primary_domain, &site.mail_host),
     );
     let roots = trusted_roots()?;
     let source = SavedRelaySource::new(
         Arc::clone(&store),
         Arc::clone(&keys),
-        (&config.hostname, Arc::clone(&roots)),
+        (&site.mail_host, Arc::clone(&roots)),
     );
     let recovery = RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys));
     let relay = RelayDesk::new(DeskParts {
@@ -312,22 +338,22 @@ fn web_server(
         keys: Arc::clone(&keys),
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
         owner: owner.as_str().to_owned(),
-        code_sender: config.postmaster.as_str().to_owned(),
-        hostname: config.hostname.clone(),
+        code_sender: site.postmaster.as_str().to_owned(),
+        hostname: site.mail_host.clone(),
     });
     let monitor = Monitor::new(MonitorParts {
         store: Arc::clone(&store),
         relay: relay.clone(),
         tls: Arc::clone(&tls),
         data_directory: config.data_directory.clone(),
-        backups: config.backup.is_some(),
+        backups: settings.backup.is_some(),
     });
     let dns_setup = DnsSetup::new(SetupParts {
         store: Arc::clone(&store),
         keys,
         relay: relay.clone(),
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
-        mail_host: config.hostname.clone(),
+        mail_host: site.mail_host.clone(),
     });
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
@@ -340,10 +366,10 @@ fn web_server(
         monitor: monitor.clone(),
         recovery,
         backups: BackupsDesk::new(Arc::clone(&store)),
-        hostname: config.hostname.clone(),
+        hostname: site.mail_host.clone(),
     };
     let routes = router(
-        Boundary::new(&config.hostname, BoundaryLimits::default()),
+        Boundary::new(&site.mail_host, BoundaryLimits::default()),
         dashboard,
     );
     let server = HttpsServer::new(HttpsSettings::default(), routes, tls);
@@ -394,8 +420,6 @@ fn open_store(config: &Config) -> Result<Store, Box<dyn Error>> {
             "entries the store did not create were left alone"
         );
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    store.ensure_primary_domain(&config.primary_domain, i64::try_from(now.as_secs())?)?;
     store.keep_reserve()?;
     Ok(store)
 }
@@ -413,7 +437,7 @@ pub(crate) fn load_tls(tls: &Tls) -> Result<Arc<TlsSource>, Box<dyn Error>> {
 /// `None` without the sealing keys, which `mailadmin bootstrap` creates (mail then waits in
 /// the queue).
 fn queue_worker(
-    config: &Config,
+    hostname: &str,
     (store, keys): (&Arc<Mutex<Store>>, Option<&Arc<SecretKeys>>),
     changes: &Changes,
 ) -> Result<Option<QueueWorker>, Box<dyn Error>> {
@@ -427,12 +451,12 @@ fn queue_worker(
     let relay = SavedRelaySource::new(
         Arc::clone(store),
         Arc::clone(keys),
-        (&config.hostname, trusted_roots()?),
+        (hostname, trusted_roots()?),
     );
     Ok(Some(QueueWorker::new(Sending {
         store: Arc::clone(store),
         relay: Arc::new(relay),
-        hostname: config.hostname.clone(),
+        hostname: hostname.to_owned(),
         changes: changes.clone(),
     })))
 }
@@ -458,4 +482,9 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
             _ = interrupt.recv() => {}
         }
     })
+}
+
+fn unix_now() -> Result<i64, Box<dyn Error>> {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(i64::try_from(elapsed.as_secs())?)
 }

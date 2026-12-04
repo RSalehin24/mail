@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use mailadmin_core::Secret;
 use mailadmin_net::{
-    AcmeClient, CloudflareDns, HttpsClient, HttpsLimits, Issued, TlsSource, trusted_roots,
-    write_private,
+    AcmeClient, AcmeDirectory, CloudflareDns, HttpsClient, HttpsLimits, Issued, TlsSource,
+    trusted_roots, write_private,
 };
 
 use crate::config::{self, Config};
@@ -27,6 +28,18 @@ const MAX_JITTER_SECONDS: u64 = 60 * 60;
 const DIRECTORY: &str = "tls";
 const CHAIN: &str = "chain.pem";
 const KEY: &str = "key.pem";
+
+/// What a renewal is made from.
+pub struct RenewalParts<'a> {
+    /// Let's Encrypt staging or production.
+    pub service: AcmeDirectory,
+    /// The Cloudflare zone and its DNS-edit token.
+    pub cloudflare: (&'a str, Secret<String>),
+    /// The certificate's host name.
+    pub host: &'a str,
+    /// Where `tls/` lives.
+    pub data_directory: &'a Path,
+}
 
 /// Everything a renewal needs.
 pub struct Renewal {
@@ -51,16 +64,31 @@ impl Renewal {
             .cloudflare_dns_token
             .clone()
             .ok_or("[acme] needs cloudflare_dns_token in the secrets file")?;
+        let parts = RenewalParts {
+            service: acme.directory,
+            cloudflare: (&acme.zone_id, token),
+            host: &config.hostname,
+            data_directory: &config.data_directory,
+        };
+        Self::from_parts(parts, tls).map(Some)
+    }
+
+    /// The renewal for `parts.host` with the zone and token in `parts`.
+    pub fn from_parts(
+        parts: RenewalParts<'_>,
+        tls: Arc<TlsSource>,
+    ) -> Result<Self, Box<dyn Error>> {
         let roots = trusted_roots()?;
         let https = HttpsClient::new(&roots, HttpsLimits::default());
-        let directory = config.data_directory.join(DIRECTORY);
-        Ok(Some(Self {
-            client: AcmeClient::new(https.clone(), acme.directory, &directory),
-            dns: CloudflareDns::new(https, &acme.zone_id, token),
-            host: config.hostname.clone(),
+        let directory = parts.data_directory.join(DIRECTORY);
+        let (zone_id, token) = parts.cloudflare;
+        Ok(Self {
+            client: AcmeClient::new(https.clone(), parts.service, &directory),
+            dns: CloudflareDns::new(https, zone_id, token),
+            host: parts.host.to_owned(),
             tls,
             directory,
-        }))
+        })
     }
 
     /// Days left on the certificate being served.

@@ -162,7 +162,7 @@ R0 9 h 30 min, R1 17 h 30 min, R2 31 h 30 min, R3 66 h, R4 28 h, R5 121 h, R6 5 
 ## 10. R9 Product: one install per customer, setup on the IP, webmail (D-239; design 11-PRODUCT)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 10.1 | Settings in the database; `config.toml` reduced to data directory and listeners; migration from today's file | todo | 7.15 | 8 h 0 min | today's VM config migrates; check-config and tests pass | |
+| 10.1 | Settings in the database; `config.toml` reduced to data directory and listeners; migration from today's file | doing (settings resolved from the database with a one-time import, D-241; config without site keys comes with 10.2) | 7.15 | 8 h 0 min | today's VM config migrates; check-config and tests pass | |
 | 10.2 | Setup mode on the IP: self-signed certificate, one-time code, wizard (owner, domain and Cloudflare, certificate, records, Brevo, backups, finish), IP access closed after | todo | 10.1 | 16 h 0 min | a clean data directory is set up end to end against doubles | |
 | 10.3 | Host routing on 443: `admin.mail.<domain>` dashboard, `mail.<domain>` webmail, others refused | todo | 10.2 | 3 h 0 min | routing tests | |
 | 10.4 | Webmail API: sign-in, list, read, compose and send, drafts, folders, labels, flags, search, attachments, live updates | todo | 10.3 | 40 h 0 min | API tests and a break-test | FTS5 check |

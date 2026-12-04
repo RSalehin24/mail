@@ -16,6 +16,7 @@ mod restore_mailbox;
 mod secrets;
 mod selftest;
 mod serve;
+mod settings;
 mod ui;
 
 use std::io::Write as _;

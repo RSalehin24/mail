@@ -366,6 +366,42 @@ impl DnsSetup {
     }
 }
 
+/// The saved Cloudflare zone and token, opened (R9 10.1: the boot update and certificates use
+/// the same sealed token as the subdomain records).
+pub fn read_provider(
+    store: &Store,
+    keys: &SecretKeys,
+) -> Result<Option<(String, Secret<String>)>, SetupError> {
+    let Some(saved) = store.dns_provider().map_err(|_| SetupError::Internal)? else {
+        return Ok(None);
+    };
+    let bytes = keys
+        .open(&saved.token, TOKEN_PURPOSE)
+        .map_err(|_| SetupError::Internal)?;
+    let token = String::from_utf8(bytes).map_err(|_| SetupError::Internal)?;
+    Ok(Some((saved.zone_id, Secret::new(token))))
+}
+
+/// Saves a zone and token (sealed) without the checks of the dashboard path; for importing a
+/// token an older configuration file held.
+pub fn import_provider(
+    store: &mut Store,
+    keys: &SecretKeys,
+    (zone_id, token): (&str, &Secret<String>),
+    now: i64,
+) -> Result<(), SetupError> {
+    if !is_cloudflare_id(zone_id) {
+        return Err(SetupError::Invalid);
+    }
+    let sealed = keys
+        .seal(token.expose().as_bytes(), TOKEN_PURPOSE)
+        .map_err(|_| SetupError::Internal)?;
+    store
+        .save_dns_provider((zone_id, &sealed), now)
+        .map(drop)
+        .map_err(|_| SetupError::Internal)
+}
+
 /// Retries domains waiting for Brevo every minute until `shutdown` completes.
 pub async fn retry_setups(setup: DnsSetup, shutdown: impl std::future::Future<Output = ()>) {
     tokio::pin!(shutdown);

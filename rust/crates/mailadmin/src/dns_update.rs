@@ -9,6 +9,8 @@ use mailadmin_net::{
     update_at_start, update_record,
 };
 
+use mailadmin_core::Secret;
+
 use crate::config::{self, Config};
 use crate::secrets::{self, Secrets};
 
@@ -31,16 +33,24 @@ impl Updater {
             .cloudflare_dns_token
             .clone()
             .ok_or("[dns_update] needs cloudflare_dns_token in the secrets file")?;
+        Self::from_parts((&update.zone_id, token), &update.record_name).map(Some)
+    }
+
+    /// The updater for `record_name` in the zone, with its token.
+    pub fn from_parts(
+        (zone_id, token): (&str, Secret<String>),
+        record_name: &str,
+    ) -> Result<Self, Box<dyn Error>> {
         let roots = trusted_roots()?;
-        Ok(Some(Self {
+        Ok(Self {
             metadata: GoogleMetadata::new(&roots),
             zone: CloudflareDns::new(
                 HttpsClient::new(&roots, HttpsLimits::default()),
-                &update.zone_id,
+                zone_id,
                 token,
             ),
-            record_name: update.record_name.clone(),
-        }))
+            record_name: record_name.to_owned(),
+        })
     }
 
     /// At service start: five attempts 15 s apart; the outcome is logged.
