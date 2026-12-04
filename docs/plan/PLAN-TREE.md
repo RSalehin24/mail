@@ -132,8 +132,8 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 ## 8. R6 First deployment (08 section 5; no shadow period, D-145)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 8.1 | Prepare the host: user, directories, `mailadmin.service`, config and secrets from the restore point | todo | 7.14 | 1 h 30 min | `check-config` passes on the VM | credentials approval |
-| 8.2 | Dry start on loopback: create the test mailbox, tunnelled IMAP, SMTP and dashboard checks, native backup and scratch restore | todo | 8.1 | 2 h 30 min | all self-tests pass | |
+| 8.1 | Prepare the host: user, directories, `mailadmin.service`, config and secrets from the restore point | done 2026-12-05 (`check-config` passes on the VM; release `0.0.1-754291a`; first backup to R2 `native/` verified) | 7.14 | 1 h 30 min | `check-config` passes on the VM | credentials approval |
+| 8.2 | Dry start on loopback: create the test mailbox, tunnelled IMAP, SMTP and dashboard checks, native backup and scratch restore | doing (running loopback-only since 2026-12-05; tests and go-live wait for the owner, D-239) | 8.1 | 2 h 30 min | all self-tests pass | |
 | 8.3 | Go live on the real ports, production certificate, Cloudflare Worker update | todo | 8.2 | 1 h 0 min | ports answer, certificate valid | T3 approvals |
 | | **R6 total** | | | 5 h 0 min | | |
 
@@ -158,3 +158,14 @@ No nodes. Subdomain mail (`library`, `cloud`) arrives with the Rust cutover; the
 
 ## 11. Totals (working time)
 R0 9 h 30 min, R1 17 h 30 min, R2 31 h 30 min, R3 66 h, R4 28 h, R5 121 h, R6 5 h, R7 7 h 10 min, R8 remaining 2 h = **287 h 40 min** (about 7 weeks of full-time work; realistic calendar time is 3 to 5 months with reviews, spread of plus or minus 35%, and IMAP the largest uncertainty). No interim path (D-141).
+
+## 10. R9 Product: one install per customer, setup on the IP, webmail (D-239; design 11-PRODUCT)
+| Id | Title | Status | Depends | Size | Exit criteria | Decision |
+|---|---|---|---|---|---|---|
+| 10.1 | Settings in the database; `config.toml` reduced to data directory and listeners; migration from today's file | todo | 7.15 | 8 h 0 min | today's VM config migrates; check-config and tests pass | |
+| 10.2 | Setup mode on the IP: self-signed certificate, one-time code, wizard (owner, domain and Cloudflare, certificate, records, Brevo, backups, finish), IP access closed after | todo | 10.1 | 16 h 0 min | a clean data directory is set up end to end against doubles | |
+| 10.3 | Host routing on 443: `admin.mail.<domain>` dashboard, `mail.<domain>` webmail, others refused | todo | 10.2 | 3 h 0 min | routing tests | |
+| 10.4 | Webmail API: sign-in, list, read, compose and send, drafts, folders, labels, flags, search, attachments, live updates | todo | 10.3 | 40 h 0 min | API tests and a break-test | FTS5 check |
+| 10.5 | Webmail UI (same design system) with browser checks; HTML reading path security review | todo | 10.4 | 40 h 0 min | browser checks, review findings fixed | |
+| 10.6 | Install command and customer guide; clean-VM install test | todo | 10.5 | 6 h 0 min | a fresh VM reaches a working mailbox through the wizard | live approval |
+| | **R9 total** | | | 113 h 0 min | | |

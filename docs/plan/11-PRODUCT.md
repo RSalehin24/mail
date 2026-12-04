@@ -1,0 +1,79 @@
+# 11 Product: one install per customer, setup on the IP, webmail (R9)
+Status: Draft for owner review (D-239, 2026-12-05).
+
+## 1. Goal
+Sell the mail server to small companies (10 to 20 employees, owner 2026-12-05) as one install
+per customer: each runs the single static binary on their own free-tier VM with their own free
+Cloudflare, Brevo and R2 accounts, so running cost stays at zero for each customer. Everything
+is set up from the browser; nobody edits files on the server.
+
+## 2. What a customer does
+1. Creates a free-tier VM (e2-micro, Standard network tier) and runs one install command
+   (downloads the binary, creates the `mailadmin` user and unit, starts it).
+2. Opens `https://<VM IP>` (self-signed certificate; the page shows its fingerprint, and the
+   install command prints the same fingerprint and a one-time setup code).
+3. The setup wizard, step by step:
+   1. Owner account: email, master password, authenticator (as today's first-run setup).
+   2. Domain and Cloudflare token: the server finds the zone, creates the A records
+      `mail.<domain>` and `admin.mail.<domain>` (pointing at the VM's IP).
+   3. Certificate: ACME DNS-01 (7.1) for both names.
+   4. Mail records: MX to `mail.<domain>`, SPF, DMARC if missing (7.15 for the primary).
+   5. Brevo: SMTP login and key (sending) and API key (domain authentication, credits).
+   6. Backups (optional): R2 endpoint, bucket and key, backup password with a "write it
+      down" step.
+   7. Finish: the dashboard moves to `https://admin.mail.<domain>`; access by IP is closed.
+4. Creates mailboxes; employees use webmail at `https://mail.<domain>` or any mail app.
+
+## 3. Server changes
+1. **Settings in the database, not `config.toml`.** The file keeps only what the process needs
+   before the database opens (data directory, listen addresses). Domain, host names, Cloudflare
+   zone and token, Brevo, backup bucket and keys move into the database, sealed where secret.
+   A running server applies changes without a restart where it can (listeners on 25, 587, 993
+   and 443 are always bound; they refuse service until setup is finished).
+2. **Setup mode.** Until the wizard finishes: 443 serves only the wizard, answering any host
+   or the bare IP, with a self-signed certificate made at start (rcgen); 25, 587 and 993 refuse
+   politely. After it finishes: 443 routes by host name (`admin.mail.<domain>` to the
+   dashboard, `mail.<domain>` to webmail); anything else, including the bare IP, is refused.
+3. **Dynamic IP.** The boot update (7.11) keeps both A records on the VM's address.
+4. **Certificates.** One certificate with both names, renewed by 7.1.
+
+## 4. Webmail (mail.<domain>)
+Mailbox users sign in with their mailbox address and password (the same throttles as IMAP).
+The page talks to the store through a small JSON API, not IMAP.
+1. Inbox list with paging, unread, star and labels; conversation view.
+2. Reading: plain text, or HTML inside a sandboxed frame (no scripts, no forms) under a
+   content policy that blocks remote content; remote images stay off until the user allows
+   them once per message. Attachments download one by one.
+3. Compose, reply, reply all, forward, drafts, attachments (size cap); sending goes into the
+   same queue as SMTP submission, so the From checks and Brevo relay are shared.
+4. Folders (Inbox, Sent, Drafts, Junk, Trash, Archive) and labels (IMAP keywords, so mail apps
+   see them too); move, delete, mark read.
+5. Search: sender, recipient, subject and body through a full-text index in SQLite (to be
+   checked: the bundled SQLite's FTS5).
+6. Live updates while the page is open (server-sent events from the store's change feed).
+7. Settings: password change, display name, signature.
+
+## 5. Free-tier limits for 10 to 20 users (the customer should know these)
+| Limit | Free amount | What it means |
+|---|---|---|
+| Memory | 1 GB | enough; the server uses about 11 MB idle (measured 2026-12-05) |
+| Disk | 30 GB | about 1 to 1.5 GB of mail per user for 20 users |
+| Outgoing mail (Brevo) | 300 per day | about 15 a day each for 20 users |
+| Network egress (Google) | 1 GB a month | the tightest: webmail pages, downloaded attachments and phone IMAP syncs count; heavy users go over and pay about USD 0.12 per GB |
+| Backups (R2) | 10 GB | enough for one install |
+Incoming traffic is free. The dashboard shows egress and Brevo use against these limits.
+
+## 6. Order of work (PLAN-TREE section 10)
+1. Settings in the database; `config.toml` reduced (migration from today's file).
+2. Setup mode on the IP and the wizard (owner, domain, Cloudflare, certificate, records,
+   Brevo, backups, finish and IP lock).
+3. Host routing on 443 (dashboard and webmail).
+4. Webmail API and UI (sections 4.1 to 4.7), with browser checks and a security review of the
+   HTML reading path.
+5. Install command and customer guide; a clean-VM install test.
+6. Then rsalehin24.me moves to the product build (its keys are already in place).
+
+## 7. Open questions for the owner
+1. Product name, and whether the customer guide is in English only.
+2. Whether customers may skip backups.
+3. Whether to show the free-tier usage (egress, Brevo) as warnings or only numbers.
