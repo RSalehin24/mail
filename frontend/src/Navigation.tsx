@@ -2,7 +2,7 @@ import { Icon, type IconName } from './icons';
 import { navigate } from './navigation';
 import { Tooltip } from './overlays';
 
-export type View = 'overview' | 'mailboxes' | 'forwarding' | 'deleted' | 'incoming' | 'backups' | 'outgoing' | 'server' | 'settings' | 'domains';
+export type View = 'overview' | 'mailboxes' | 'forwarding' | 'deleted' | 'incoming' | 'backups' | 'outgoing' | 'server' | 'settings' | 'domains' | 'setup';
 interface Item { view: View; label: string; path: string; icon: IconName }
 
 // One list drives the desktop rail and the mobile drawer.
@@ -21,9 +21,13 @@ export const NAVIGATION_ITEMS: Item[] = [
 
 // Icon and label side by side; `compact` shows the icons only (the label stays for screen
 // readers and appears as a tooltip).
-export function NavigationList({ current, onNavigate, compact = false }: { current: View; onNavigate?: () => void; compact?: boolean }) {
+// Shown first while setup is not finished (R9 10.2).
+const SETUP_ITEM: Item = { view: 'setup', label: 'Setup', path: '/setup', icon: 'AddCircleOutlineRounded' };
+
+export function NavigationList({ current, onNavigate, compact = false, setupPending = false }: { current: View; onNavigate?: () => void; compact?: boolean; setupPending?: boolean }) {
+  const items = setupPending ? [SETUP_ITEM, ...NAVIGATION_ITEMS] : NAVIGATION_ITEMS;
   return <nav aria-label="Main" className="nav-list">
-    {NAVIGATION_ITEMS.map(item => {
+    {items.map(item => {
       const button = <button key={item.view} type="button" className="nav-item" aria-current={item.view === current ? 'page' : undefined}
         onClick={() => { navigate(item.path); onNavigate?.(); }}><Icon name={item.icon} size={22}/><span className={compact ? 'visually-hidden' : undefined}>{item.label}</span></button>;
       return compact ? <Tooltip key={item.view} title={item.label} placement="right">{button}</Tooltip> : button;

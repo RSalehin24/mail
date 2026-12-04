@@ -246,7 +246,6 @@ fn acme(file: AcmeFile) -> Result<Acme, Box<dyn Error>> {
 }
 
 const REGION_MAX_LENGTH: usize = 32;
-const PREFIX_MAX_LENGTH: usize = 64;
 
 fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
     if !is_domain(&file.endpoint) || file.endpoint != file.endpoint.to_ascii_lowercase() {
@@ -270,20 +269,7 @@ fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
         return Err("[backup] region must be 1 to 32 lower-case letters, digits or '-'".into());
     }
     let prefix = file.prefix.unwrap_or_default();
-    // Folders of lower-case letters, digits and '-', each ending in '/': never `..` or `/x`.
-    let prefix_ok = prefix.is_empty()
-        || (prefix.len() <= PREFIX_MAX_LENGTH
-            && prefix.ends_with('/')
-            && prefix
-                .strip_suffix('/')
-                .unwrap_or_default()
-                .split('/')
-                .all(|part| {
-                    !part.is_empty()
-                        && part.bytes().all(|byte| {
-                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                        })
-                }));
+    let prefix_ok = mailadmin_web::site_setup::is_backup_prefix(&prefix);
     if !prefix_ok {
         return Err(
             "[backup] prefix must be folders of lower-case letters, digits or '-', ending in '/'"

@@ -6,15 +6,10 @@
 
 mod support;
 
-use std::sync::Arc;
-
 use mailadmin_core::Secret;
-use mailadmin_net::HttpsClient;
-use mailadmin_web::dns_setup::{ApiAddresses, DnsSetup, SetupError, SetupParts};
-use mailadmin_web::http::Assets;
-use mailadmin_web::relay_desk::{QUOTA_LIMITS, RelayInput};
+use mailadmin_web::dns_setup::SetupError;
 use serde_json::json;
-use support::fake_apis::{Fake, Shared, brevo_values, serve_fake_apis};
+use support::fake_apis::{FakeWorld, brevo_values, fake_world};
 
 const ZONE: &str = "0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "cloudflare-token-1";
@@ -22,62 +17,23 @@ const API_KEY: &str = "brevo-api-key-1";
 const LIBRARY: &str = "library.rsalehin24.me";
 const NOW: i64 = 1_800_000_000;
 
-struct World {
-    setup: DnsSetup,
-    parts: support::Parts,
-    fake: Shared,
-    _directory: tempfile::TempDir,
+async fn world(with_brevo_key: bool) -> FakeWorld {
+    let world = fake_world((TOKEN, API_KEY), with_brevo_key).await;
+    world
+        .parts
+        .dashboard
+        .domains
+        .add(LIBRARY, NOW)
+        .expect("domain");
+    world
 }
 
-async fn world(with_brevo_key: bool) -> World {
-    let directory = tempfile::tempdir().expect("dir");
-    let fake: Shared = Arc::new(std::sync::Mutex::new(Fake {
-        token: Some(TOKEN.to_owned()),
-        api_key: Some(API_KEY.to_owned()),
-        ..Fake::default()
-    }));
-    let apis = serve_fake_apis(directory.path(), Arc::clone(&fake)).await;
-    let (base, roots) = (apis.base, apis.roots);
-    let data = directory.path().join("data");
-    std::fs::create_dir_all(&data).expect("data");
-    let (parts, _) = support::awaiting_setup_with(&data, (Assets::empty(), Arc::clone(&roots)));
-    if with_brevo_key {
-        let input = RelayInput {
-            host: "smtp-relay.brevo.com".to_owned(),
-            port: 587,
-            tls_mode: "starttls".to_owned(),
-            username: "owner@example.org".to_owned(),
-            credential: Some(Secret::new("smtp-key".to_owned())),
-            api_key: Some(Secret::new(API_KEY.to_owned())),
-        };
-        parts.dashboard.relay.save(&input, NOW).expect("relay");
-    }
-    parts.dashboard.domains.add(LIBRARY, NOW).expect("domain");
-    let setup = DnsSetup::new(SetupParts {
-        store: Arc::clone(&parts.store),
-        keys: Arc::clone(&parts.keys),
-        relay: parts.dashboard.relay.clone(),
-        https: HttpsClient::new(&roots, QUOTA_LIMITS),
-        mail_host: "mail.rsalehin24.me".to_owned(),
-    })
-    .with_apis(ApiAddresses {
-        cloudflare: Some(format!("{base}/client/v4")),
-        brevo: Some(format!("{base}/v3")),
-    });
-    World {
-        setup,
-        parts,
-        fake,
-        _directory: directory,
-    }
-}
-
-fn setup_of(world: &World) -> (String, String) {
+fn setup_of(world: &FakeWorld) -> (String, String) {
     let domain = world.parts.dashboard.domains.get(LIBRARY).expect("domain");
     (domain.setup, domain.setup_error)
 }
 
-fn published(world: &World) -> Vec<(String, String, String)> {
+fn published(world: &FakeWorld) -> Vec<(String, String, String)> {
     let mut records: Vec<_> = world
         .fake
         .lock()

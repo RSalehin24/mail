@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use mailadmin_auth::{PasswordHasher, SenderChecker};
 use mailadmin_net::{
-    Changes, ConnectionLimits, DeliverySettings, HttpsClient, ImapBackend, ImapServer,
-    ImapSettings, LocalDelivery, QueueWorker, RateLimits, Sending, SignIn, SmtpServer,
-    SmtpSettings, Storage, Submission, SubmissionSettings, SystemDns, Timeouts, TlsSource,
-    trusted_roots,
+    Changes, ConnectionLimits, DeliverySettings, GoogleMetadata, HttpsClient, HttpsLimits,
+    ImapBackend, ImapServer, ImapSettings, LocalDelivery, QueueWorker, RateLimits, Sending, SignIn,
+    SmtpServer, SmtpSettings, Storage, Submission, SubmissionSettings, SystemDns, Timeouts,
+    TlsSource, trusted_roots,
 };
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
@@ -40,8 +40,9 @@ use crate::config::{self, Config, Tls};
 use crate::dns_update::Updater;
 use crate::secrets::{self, Secrets};
 use crate::settings::Settings;
-use crate::setup_mode::serve_setup;
+use crate::setup_mode::{RestartRequested, serve_setup};
 use mailadmin_backup::run_backups;
+use mailadmin_web::site_setup::{SiteSetup, SiteSetupParts};
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -146,6 +147,8 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     };
     // One hasher for every listener: one password hash at a time (64 MiB each).
     let hasher = Arc::new(PasswordHasher::new());
+    // Set when setup is finished, so the server restarts answering by its names only.
+    let (restart, _) = watch::channel(false);
     let web = match (listeners.web, &tls) {
         (Some(listener), Some(tls)) => {
             let keys = keys.as_ref().map_err(|error| {
@@ -156,6 +159,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 hasher: Arc::clone(&hasher),
                 keys: Arc::clone(keys),
                 tls: Arc::clone(tls),
+                restart: restart.clone(),
             };
             Some(web_server((&config, &settings), listener, shared)?)
         }
@@ -207,8 +211,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     // One signal, heard by every listener.
     let (stop, stopped) = watch::channel(false);
     let shutdown = shutdown_signal()?;
+    let mut finished = restart.subscribe();
     tokio::spawn(async move {
-        shutdown.await;
+        tokio::select! {
+            () = shutdown => {}
+            _ = finished.wait_for(|finished| *finished) => {}
+        }
         stop.send_replace(true);
     });
     let web = async {
@@ -284,6 +292,9 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         web
     );
     tracing::info!("stopped");
+    if *restart.borrow() {
+        return Err(Box::new(RestartRequested));
+    }
     Ok(())
 }
 
@@ -293,6 +304,8 @@ struct Shared {
     hasher: Arc<PasswordHasher>,
     keys: Arc<SecretKeys>,
     tls: Arc<TlsSource>,
+    /// Set when setup is finished: the server restarts to answer by its names only.
+    restart: watch::Sender<bool>,
 }
 
 /// The dashboard and the background work that belongs to it.
@@ -317,6 +330,7 @@ fn web_server(
         hasher,
         keys,
         tls,
+        restart,
     } = shared;
     let auth = Authenticator::new(
         Arc::clone(&store),
@@ -355,11 +369,12 @@ fn web_server(
     });
     let dns_setup = DnsSetup::new(SetupParts {
         store: Arc::clone(&store),
-        keys,
+        keys: Arc::clone(&keys),
         relay: relay.clone(),
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
         mail_host: site.mail_host.clone(),
     });
+    let relay_for_setup = relay.clone();
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
         auth,
@@ -372,6 +387,17 @@ fn web_server(
         recovery,
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: site.mail_host.clone(),
+        site_setup: Some(SiteSetup::new(SiteSetupParts {
+            store: Arc::clone(&store),
+            keys: Arc::clone(&keys),
+            dns: dns_setup.clone(),
+            relay: relay_for_setup,
+            tls: Arc::clone(&tls),
+            data_directory: config.data_directory.clone(),
+            https: HttpsClient::new(&roots, HttpsLimits::default()),
+            address: Arc::new(GoogleMetadata::new(&roots)),
+            restart,
+        })),
     };
     let routes = router(
         if settings.finished {

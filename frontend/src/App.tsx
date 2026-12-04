@@ -19,6 +19,7 @@ import { IncomingDelivery } from './IncomingDelivery';
 import { NavigationList } from './Navigation';
 import { DomainSettings } from './DomainSettings';
 import { SetupSite } from './SetupSite';
+import { SetupChecklist, useChecklist } from './SetupChecklist';
 import { useCompactRail } from './theme';
 import { DomainScopeProvider, DomainSwitcher } from './domainScope';
 
@@ -33,7 +34,7 @@ export function App() {
   }, []);
   const [sessionError, setSessionError] = useState('');
   const path = usePath();
-  const view = path === '/' ? 'overview' : path === '/forwarding' ? 'forwarding' : path === '/settings' ? 'settings' : path === '/server' ? 'server' : path === '/deleted' ? 'deleted' : path === '/outgoing' ? 'outgoing' : path === '/incoming' ? 'incoming' : path === '/backups' ? 'backups' : path === '/domains' ? 'domains' : 'mailboxes';
+  const view = path === '/' ? 'overview' : path === '/forwarding' ? 'forwarding' : path === '/settings' ? 'settings' : path === '/server' ? 'server' : path === '/deleted' ? 'deleted' : path === '/outgoing' ? 'outgoing' : path === '/incoming' ? 'incoming' : path === '/backups' ? 'backups' : path === '/domains' ? 'domains' : path === '/setup' ? 'setup' : 'mailboxes';
   const match = /^\/mailboxes\/([^/]+)\/(details|configuration|connections)$/.exec(path);
   const [toast, setToast] = useState<{ text: string; severity: 'success' | 'error' } | null>(null);
   const notify = useCallback((text: string) => setToast(text ? { text, severity: 'success' } : null), []);
@@ -44,6 +45,8 @@ export function App() {
   const [navigation, setNavigation] = useState(false);
   const closeNavigation = useCallback(() => setNavigation(false), []);
   const [compactRail, chooseCompactRail] = useCompactRail();
+  const setup = useChecklist(authenticated);
+  const setupPending = !!setup.checklist && !setup.checklist.steps.finished;
   const pending = useRef<(() => Promise<void>) | null>(null);
   const checkSession = useCallback(async () => {
     setSessionError(''); setReady(false);
@@ -89,6 +92,7 @@ export function App() {
     : view === 'outgoing' ? <OutgoingDelivery authorize={authorize} notify={notify}/>
     : view === 'server' ? <ServerPage/>
     : view === 'domains' ? <DomainSettings authorize={authorize} notify={notify}/>
+    : view === 'setup' ? <SetupChecklist authorize={authorize} notify={notify}/>
     : view === 'settings' ? <SettingsView authorize={authorize} notify={notify} onRevoked={revoke}/>
     : view === 'overview' ? <Overview/>
     : path === '/mailboxes' ? <Dashboard authorize={authorize} notify={notify}/>
@@ -104,14 +108,14 @@ export function App() {
   const signedIn = authenticated || !ready || !!sessionError;
   if (siteRequired) return <SetupSite/>;
   return <DomainScopeProvider active={authenticated} refreshKey={path}>
-    {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation}/></Drawer>}
+    {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation} setupPending={setupPending}/></Drawer>}
     <div className="shell">
       {authenticated && <aside className={compactRail ? 'rail compact' : 'rail'}>
         <div className="rail-head">
           <IconButton label={compactRail ? 'Show navigation labels' : 'Hide navigation labels'} icon="MenuOutlined" className="rail-toggle" aria-expanded={!compactRail} onClick={() => chooseCompactRail(!compactRail)}/>
           {!compactRail && <span className="rail-name">Mail Admin</span>}
         </div>
-        <NavigationList current={view} compact={compactRail}/>
+        <NavigationList current={view} compact={compactRail} setupPending={setupPending}/>
       </aside>}
       <div className="main">
         {topBar}

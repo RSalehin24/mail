@@ -119,12 +119,15 @@ async fn list_records(
         );
     }
     let name = query.get("name").cloned().unwrap_or_default();
+    let wanted = query.get("type").cloned();
     let fake = fake.lock().expect("fake");
     let result: Vec<Value> = fake
         .records
         .iter()
-        .filter(|(_, (_, found, _))| *found == name)
-        .map(|(id, (kind, found, content))| json!({ "id": id, "type": kind, "name": found, "content": content }))
+        .filter(|(_, (kind, found, _))| *found == name && wanted.as_ref().is_none_or(|wanted| wanted == kind))
+        .map(|(id, (kind, found, content))| {
+            json!({ "id": id, "type": kind, "name": found, "content": content, "ttl": 1, "proxied": false })
+        })
         .collect();
     (
         StatusCode::OK,
@@ -154,6 +157,39 @@ async fn create_record(
     let id = format!("{:032x}", fake.next_id);
     fake.records
         .insert(id.clone(), (text("type"), text("name"), text("content")));
+    sync_dns(&fake);
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "success": true, "result": { "id": id } })),
+    )
+}
+
+/// `PUT dns_records/{id}`: replaces a record's content (the boot update and setup use it).
+async fn update_record(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    UrlPath((_, id)): UrlPath<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, axum::Json<Value>) {
+    if !cloudflare_allowed(&fake, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({ "success": false })),
+        );
+    }
+    let content = body
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut fake = fake.lock().expect("fake");
+    let Some(record) = fake.records.get_mut(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({ "success": false })),
+        );
+    };
+    record.2 = content;
     sync_dns(&fake);
     (
         StatusCode::OK,
@@ -288,7 +324,7 @@ pub async fn serve_fake_apis(directory: &Path, fake: Shared) -> FakeApis {
         )
         .route(
             "/client/v4/zones/{zone}/dns_records/{id}",
-            axum::routing::delete(delete_record),
+            axum::routing::delete(delete_record).put(update_record),
         )
         .route("/v3/senders/domains", post(add_domain))
         .route(
@@ -317,5 +353,75 @@ pub async fn serve_fake_apis(directory: &Path, fake: Shared) -> FakeApis {
     FakeApis {
         base: format!("https://localhost:{port}"),
         roots: Arc::new(config),
+    }
+}
+
+/// A dashboard's store and keys with a `DnsSetup` pointed at both doubles.
+pub struct FakeWorld {
+    /// The automatic DNS work against the doubles.
+    pub setup: mailadmin_web::dns_setup::DnsSetup,
+    /// The store, keys and dashboard.
+    pub parts: super::Parts,
+    /// What the doubles hold.
+    pub fake: Shared,
+    /// A client configuration that trusts the doubles.
+    pub roots: Arc<ClientConfig>,
+    _directory: tempfile::TempDir,
+}
+
+/// The doubles accepting exactly `(token, api_key)`, and a dashboard whose relay holds
+/// `api_key` when `with_brevo_key`.
+pub async fn fake_world((token, api_key): (&str, &str), with_brevo_key: bool) -> FakeWorld {
+    use mailadmin_core::Secret;
+    use mailadmin_web::dns_setup::{ApiAddresses, DnsSetup, SetupParts};
+    use mailadmin_web::relay_desk::{QUOTA_LIMITS, RelayInput};
+    let directory = tempfile::tempdir().expect("dir");
+    let fake: Shared = Arc::new(Mutex::new(Fake {
+        token: Some(token.to_owned()),
+        api_key: Some(api_key.to_owned()),
+        ..Fake::default()
+    }));
+    let apis = serve_fake_apis(directory.path(), Arc::clone(&fake)).await;
+    let data = directory.path().join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let (parts, _) = super::awaiting_setup_with(
+        &data,
+        (
+            mailadmin_web::http::Assets::empty(),
+            Arc::clone(&apis.roots),
+        ),
+    );
+    if with_brevo_key {
+        let input = RelayInput {
+            host: "smtp-relay.brevo.com".to_owned(),
+            port: 587,
+            tls_mode: "starttls".to_owned(),
+            username: "owner@example.org".to_owned(),
+            credential: Some(Secret::new("smtp-key".to_owned())),
+            api_key: Some(Secret::new(api_key.to_owned())),
+        };
+        parts
+            .dashboard
+            .relay
+            .save(&input, 1_800_000_000)
+            .expect("relay");
+    }
+    let setup = DnsSetup::new(SetupParts {
+        store: Arc::clone(&parts.store),
+        keys: Arc::clone(&parts.keys),
+        relay: parts.dashboard.relay.clone(),
+        https: mailadmin_net::HttpsClient::new(&apis.roots, QUOTA_LIMITS),
+        mail_host: "mail.rsalehin24.me".to_owned(),
+    })
+    .with_apis(ApiAddresses {
+        cloudflare: Some(format!("{}/client/v4", apis.base)),
+        brevo: Some(format!("{}/v3", apis.base)),
+    });
+    FakeWorld {
+        setup,
+        parts,
+        fake,
+        roots: apis.roots,
+        _directory: directory,
     }
 }

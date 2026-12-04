@@ -317,7 +317,7 @@ impl DnsSetup {
         Ok(())
     }
 
-    fn cloudflare(&self) -> Result<Option<CloudflareDns>, SetupError> {
+    pub(crate) fn cloudflare(&self) -> Result<Option<CloudflareDns>, SetupError> {
         let Some(saved) = self
             .lock()?
             .dns_provider()

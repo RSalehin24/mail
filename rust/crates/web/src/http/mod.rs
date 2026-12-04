@@ -14,6 +14,7 @@ mod relay_routes;
 mod router;
 mod server;
 mod setup_routes;
+mod site_setup_routes;
 mod state;
 
 pub use assets::Assets;

@@ -23,6 +23,7 @@ use crate::monitor::Monitor;
 use crate::recovery::RecoveryDesk;
 use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
+use crate::site_setup::SiteSetup;
 
 /// The session cookie (01-FRONTEND section 2.1): host-only, HTTPS-only, never readable by JS.
 pub(crate) const COOKIE: &str = "__Host-mail_admin";
@@ -45,6 +46,8 @@ pub struct Dashboard {
     pub domains: DomainsDesk,
     /// Automatic DNS and Brevo setup of subdomains (7.15).
     pub dns_setup: DnsSetup,
+    /// The Setup checklist (R9 10.2); `None` where the server has no such work (tests).
+    pub site_setup: Option<SiteSetup>,
     /// Host numbers and alerts.
     pub monitor: Monitor,
     /// Deleted mailboxes.

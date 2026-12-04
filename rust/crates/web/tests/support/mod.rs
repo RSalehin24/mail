@@ -227,6 +227,7 @@ fn over(
             (DOMAIN, HOST),
         ),
         dns_setup,
+        site_setup: None,
         monitor,
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         backups: BackupsDesk::new(Arc::clone(&store)),

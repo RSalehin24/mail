@@ -16,6 +16,7 @@ pub mod recovery;
 pub mod relay;
 pub mod relay_desk;
 pub mod sign_in;
+pub mod site_setup;
 mod totp;
 
 pub use enrollment::{
