@@ -5,7 +5,7 @@ use std::error::Error;
 use std::path::Path;
 
 use mailadmin_net::{
-    CloudflareDns, GoogleMetadata, HttpsClient, HttpsLimits, Updated, trusted_roots,
+    CloudflareDns, GoogleMetadata, HttpsClient, HttpsLimits, UpdateError, Updated, trusted_roots,
     update_at_start, update_record,
 };
 
@@ -21,6 +21,9 @@ pub struct Updater {
     metadata: GoogleMetadata,
     zone: CloudflareDns,
     record_name: String,
+    /// Names kept on the address too when their record exists (the dashboard's
+    /// `admin.mail.<domain>`, R9 10.2); a name without a record is left alone.
+    also: Vec<String>,
 }
 
 impl Updater {
@@ -50,12 +53,33 @@ impl Updater {
                 token,
             ),
             record_name: record_name.to_owned(),
+            also: Vec::new(),
         })
+    }
+
+    /// The same, also keeping `names` on the address where their A record exists.
+    #[must_use]
+    pub fn with_also(mut self, names: &[String]) -> Self {
+        self.also = names.to_vec();
+        self
     }
 
     /// At service start: five attempts 15 s apart; the outcome is logged.
     pub async fn at_start(&self) {
         let _logged = update_at_start((&self.metadata, &self.zone), &self.record_name).await;
+        for name in &self.also {
+            match update_record((&self.metadata, &self.zone), name, false).await {
+                Ok(updated) => {
+                    tracing::info!(component = "dns_update", record = %name, outcome = ?updated, "address record checked")
+                }
+                Err(UpdateError::RecordCount(0)) => {
+                    tracing::info!(component = "dns_update", record = %name, "no A record yet; left alone");
+                }
+                Err(error) => {
+                    tracing::warn!(component = "dns_update", record = %name, %error, "address update failed")
+                }
+            }
+        }
     }
 
     async fn once(&self, dry_run: bool) -> Result<String, Box<dyn Error>> {

@@ -114,9 +114,10 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     let site = &settings.site;
     let store = Arc::new(Mutex::new(store));
     let address_update = match (&settings.cloudflare, settings.dns_update) {
-        (Some((zone, token)), true) => {
-            Some(Updater::from_parts((zone, token.clone()), &site.mail_host)?)
-        }
+        (Some((zone, token)), true) => Some(
+            Updater::from_parts((zone, token.clone()), &site.mail_host)?
+                .with_also(std::slice::from_ref(&site.admin_host)),
+        ),
         _ => None,
     };
     let backups = settings
