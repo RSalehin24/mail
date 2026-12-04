@@ -30,6 +30,7 @@ mod sign_in;
 mod site;
 mod snapshot;
 mod store;
+mod webmail;
 
 pub use accounts::AccountId;
 pub use admin::{Admin, Expiring, Initialization};
@@ -54,6 +55,7 @@ pub use sign_in::{
 pub use site::{BackupSettings, SiteSettings};
 pub use snapshot::{DATABASE_FILE, referenced_files, snapshot_database};
 pub use store::{RepairReport, Store};
+pub use webmail::{FolderCounts, IndexEntry, Listed, Page, SearchText, WebmailSession};
 
 #[cfg(test)]
 mod backup_catalog_tests;
@@ -81,3 +83,5 @@ mod relay_tests;
 mod sign_in_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod webmail_tests;

@@ -93,6 +93,9 @@ pub enum StoreError {
     /// A request id already used for another action or mailbox.
     #[error("request id already used for another request")]
     RequestConflict,
+    /// The account already has a label by that name.
+    #[error("label exists")]
+    LabelExists,
 }
 
 impl StoreError {

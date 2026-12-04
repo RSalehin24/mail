@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     DNS_AUTOMATION_SCHEMA,
     SITE_SCHEMA,
     SETUP_FINISHED_SCHEMA,
+    WEBMAIL_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -347,6 +348,45 @@ const SETUP_FINISHED_SCHEMA: &str = "
 ALTER TABLE site_settings ADD COLUMN finished INTEGER NOT NULL DEFAULT 1 CHECK (finished IN (0, 1));
 ";
 
+/// Webmail (R9 10.4, 11-PRODUCT 4a): a header index and full-text search per message, labels,
+/// and the mailbox users' sessions. Index rows go with their message; the search row through
+/// a trigger (FTS5 tables take no foreign keys).
+const WEBMAIL_SCHEMA: &str = "
+CREATE TABLE message_index (
+    message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+    from_name TEXT NOT NULL,
+    from_address TEXT NOT NULL,
+    recipients TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    date INTEGER NOT NULL,
+    snippet TEXT NOT NULL,
+    attachments INTEGER NOT NULL CHECK (attachments IN (0, 1)),
+    thread TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE message_search USING fts5(subject, people, body, tokenize = 'unicode61');
+CREATE TRIGGER message_search_follows AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid = old.id;
+END;
+CREATE TABLE labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    UNIQUE (account_id, name)
+);
+CREATE TABLE message_labels (
+    message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    label_id INTEGER NOT NULL REFERENCES labels (id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, label_id)
+);
+CREATE TABLE webmail_sessions (
+    token_hash TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    last_activity INTEGER NOT NULL,
+    absolute_expiry INTEGER NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -392,7 +432,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 14);
+        assert_eq!(read("PRAGMA user_version"), 15);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

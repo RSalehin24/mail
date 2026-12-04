@@ -1,0 +1,220 @@
+//! Webmail storage (R9 10.4): the index and search, pages, counts, labels and sessions.
+
+use crate::tests::{NOW, address, fixture};
+use crate::{AccountId, Flags, IndexEntry, NewMessage, SearchText, StoreError, WebmailSession};
+
+fn deliver(fixture: &mut crate::tests::Fixture, date: i64, flags: Flags) -> i64 {
+    let bytes = format!("Subject: message {date}\r\n\r\nbody {date}\r\n");
+    let uid = fixture
+        .store
+        .deliver(
+            fixture.inbox,
+            NewMessage {
+                bytes: bytes.as_bytes(),
+                internal_date: date,
+                flags,
+            },
+        )
+        .expect("deliver");
+    fixture
+        .store
+        .message_id(fixture.inbox, uid)
+        .expect("read")
+        .expect("message")
+}
+
+fn entry(subject: &str) -> (IndexEntry, SearchText) {
+    (
+        IndexEntry {
+            subject: subject.to_owned(),
+            from_address: "sender@example.org".to_owned(),
+            ..IndexEntry::default()
+        },
+        SearchText {
+            subject: subject.to_owned(),
+            people: "sender@example.org".to_owned(),
+            body: format!("{subject} body"),
+        },
+    )
+}
+
+fn account(fixture: &crate::tests::Fixture) -> AccountId {
+    fixture
+        .store
+        .find_account(&address("mail@rsalehin24.me"))
+        .expect("read")
+        .expect("account")
+}
+
+#[test]
+fn unindexed_messages_are_listed_until_indexed_and_search_finds_words() {
+    let mut fixture = fixture();
+    let first = deliver(&mut fixture, NOW, Flags::default());
+    let second = deliver(&mut fixture, NOW + 1, Flags::SEEN);
+    let waiting: Vec<i64> = fixture
+        .store
+        .unindexed(10)
+        .expect("unindexed")
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    assert_eq!(waiting, [second, first]);
+    let (index, search) = entry("Quarterly invoice");
+    fixture
+        .store
+        .save_index(first, (&index, &search))
+        .expect("index");
+    let (index, search) = entry("Lunch plans");
+    fixture
+        .store
+        .save_index(second, (&index, &search))
+        .expect("index");
+    assert!(fixture.store.unindexed(10).expect("unindexed").is_empty());
+
+    let account = account(&fixture);
+    let found = fixture
+        .store
+        .search_page(account, "invoice", (0, 10))
+        .expect("search");
+    assert_eq!(
+        (found.total, found.items.first().map(|item| item.id)),
+        (1, Some(first))
+    );
+    // Search words are never read as FTS syntax.
+    for odd in ["\"", "invoice OR", "NEAR(a b)", "*", "subject:x"] {
+        fixture
+            .store
+            .search_page(account, odd, (0, 10))
+            .expect("no syntax error");
+    }
+    assert_eq!(
+        fixture
+            .store
+            .search_page(account, "   ", (0, 10))
+            .expect("empty")
+            .total,
+        0
+    );
+
+    let page = fixture
+        .store
+        .folder_page(fixture.inbox, (0, 1))
+        .expect("page");
+    assert_eq!(page.total, 2);
+    assert_eq!(
+        page.items
+            .first()
+            .and_then(|item| item.index.as_ref())
+            .map(|index| index.subject.as_str()),
+        Some("Lunch plans")
+    );
+    let counts = fixture.store.folder_counts(account).expect("counts");
+    let inbox = counts
+        .iter()
+        .find(|counts| counts.folder == fixture.inbox)
+        .expect("inbox");
+    assert_eq!((inbox.unread, inbox.total), (1, 2));
+
+    // Removing a message removes its index and search rows.
+    let uid = fixture
+        .store
+        .message_place(first)
+        .expect("place")
+        .expect("found")
+        .2;
+    fixture.store.remove(fixture.inbox, uid).expect("remove");
+    assert_eq!(
+        fixture
+            .store
+            .search_page(account, "invoice", (0, 10))
+            .expect("search")
+            .total,
+        0
+    );
+}
+
+#[test]
+fn labels_belong_to_one_account_and_list_their_messages() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let message = deliver(&mut fixture, NOW, Flags::default());
+    let work = fixture.store.create_label(account, "Work").expect("label");
+    assert!(matches!(
+        fixture.store.create_label(account, "Work"),
+        Err(StoreError::LabelExists)
+    ));
+    fixture
+        .store
+        .set_label((account, work), message, true)
+        .expect("on");
+    assert_eq!(
+        fixture.store.message_labels(message).expect("labels"),
+        [work]
+    );
+    assert_eq!(
+        fixture
+            .store
+            .label_page((account, work), (0, 10))
+            .expect("page")
+            .total,
+        1
+    );
+    // Another account's label or message is refused.
+    let other = AccountId(account.0 + 100);
+    assert!(matches!(
+        fixture.store.set_label((other, work), message, true),
+        Err(StoreError::NotFound)
+    ));
+    fixture
+        .store
+        .change_label((account, work), Some("Clients"))
+        .expect("rename");
+    assert_eq!(
+        fixture.store.labels(account).expect("labels"),
+        [(work, "Clients".to_owned())]
+    );
+    fixture
+        .store
+        .change_label((account, work), None)
+        .expect("delete");
+    assert!(
+        fixture
+            .store
+            .message_labels(message)
+            .expect("labels")
+            .is_empty()
+    );
+    assert!(matches!(
+        fixture.store.change_label((account, work), None),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn sessions_are_kept_touched_and_ended() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let session = WebmailSession {
+        account,
+        last_activity: NOW,
+        absolute_expiry: NOW + 3600,
+    };
+    fixture
+        .store
+        .create_webmail_session("hash", &session, NOW)
+        .expect("create");
+    fixture
+        .store
+        .touch_webmail_session("hash", NOW + 5)
+        .expect("touch");
+    assert_eq!(
+        fixture
+            .store
+            .webmail_session("hash")
+            .expect("read")
+            .map(|session| session.last_activity),
+        Some(NOW + 5)
+    );
+    fixture.store.end_webmail_session("hash").expect("end");
+    assert_eq!(fixture.store.webmail_session("hash").expect("read"), None);
+}
