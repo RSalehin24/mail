@@ -218,3 +218,48 @@ fn sessions_are_kept_touched_and_ended() {
     fixture.store.end_webmail_session("hash").expect("end");
     assert_eq!(fixture.store.webmail_session("hash").expect("read"), None);
 }
+
+#[test]
+fn a_label_is_a_keyword_and_moves_with_its_message() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let message = deliver(&mut fixture, NOW, Flags::default());
+    let label = fixture
+        .store
+        .create_label(account, "Clients")
+        .expect("label");
+    fixture
+        .store
+        .set_label((account, label), message, true)
+        .expect("on");
+    let archive = fixture
+        .store
+        .create_folder(account, "Archive-2026", NOW)
+        .expect("folder");
+    let (_, inbox, uid) = fixture
+        .store
+        .message_place(message)
+        .expect("place")
+        .expect("found");
+    let moved = fixture
+        .store
+        .move_messages(inbox, &[uid], archive)
+        .expect("move");
+    let moved_id = fixture
+        .store
+        .message_id(archive, *moved.first().expect("uid"))
+        .expect("read")
+        .expect("moved");
+    assert_eq!(
+        fixture.store.message_labels(moved_id).expect("labels"),
+        [label]
+    );
+    assert_eq!(
+        fixture
+            .store
+            .label_page((account, label), (0, 10))
+            .expect("page")
+            .total,
+        1
+    );
+}

@@ -69,7 +69,8 @@ The page talks to the store through a small JSON API, not IMAP.
 1. **Store (migration 15):** `message_index` (one row per message: from name and address, to,
    subject, date, snippet, has attachments, thread key from Message-ID/References), an FTS5
    table `message_search` (subject, people, body text; rowid = message id), `labels`
-   (per account) and `message_labels`. Rows go with their message (foreign keys cascade).
+   (per account; a label on a message is the IMAP keyword of that name, so mail clients
+   show it and it moves with the message). Rows go with their message (foreign keys cascade).
 2. **Indexer (web crate, mail-parser):** fills missing index and search rows from the message
    files: on demand when a list is read, and in the background after deliveries (the store's
    change feed). Delivery paths stay unchanged; an unindexed message shows once indexed.

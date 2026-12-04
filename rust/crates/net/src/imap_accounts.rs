@@ -19,7 +19,7 @@ pub(crate) const PER_ACCOUNT: usize = 15;
 
 /// Why a sign-in was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     /// Wrong address or password.
     Wrong,
     /// Too many recent failures; nothing was checked.
@@ -119,6 +119,18 @@ impl SignIn {
             account,
             shared: Arc::clone(&self.shared),
         })
+    }
+
+    /// The webmail's sign-in (R9 10.4): the same throttle and hash as the mail listeners, but
+    /// no connection slot is held afterwards (the webmail keeps its own sessions).
+    pub async fn check_password(
+        &self,
+        (address, password): (Option<Address>, Secret<String>),
+        peer: IpAddr,
+    ) -> Result<AccountId, Refusal> {
+        self.check((address, password), peer)
+            .await
+            .map(|session| session.account)
     }
 
     /// Counts a failed sign-in for the monitors (7.9); a store failure only costs the count.

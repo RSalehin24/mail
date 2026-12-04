@@ -40,7 +40,7 @@ pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};
 pub use domain_dns::{Answer, DomainDns, Lookup, SystemDns};
 pub use https_client::{HttpsClient, HttpsError, HttpsLimits, HttpsReply};
-pub use imap_accounts::SignIn;
+pub use imap_accounts::{Refusal, SignIn};
 pub use imap_connection::ImapTimeouts;
 pub use imap_server::{ImapBackend, ImapServer, ImapSettings};
 pub use judge::Judge;

@@ -160,24 +160,23 @@ impl Store {
         Ok(Page { items, total })
     }
 
-    /// A page of one label's messages in `account`, newest first.
+    /// A page of one label's messages in `account`, newest first. A label on a message is
+    /// the IMAP keyword of the same name, so mail clients show it too.
     pub fn label_page(
         &self,
         (account, label): (AccountId, i64),
         (offset, limit): (i64, i64),
     ) -> Result<Page, StoreError> {
+        let scope = "FROM messages m JOIN folders f ON f.id = m.folder_id AND f.account_id = ?1
+             JOIN labels b ON b.id = ?2 AND b.account_id = ?1
+             JOIN keywords k ON k.message_id = m.id AND k.keyword = b.name
+             LEFT JOIN message_index i ON i.message_id = m.id";
         let items = self.listed(
-            &format!(
-                "SELECT {LISTED} FROM messages m LEFT JOIN message_index i ON i.message_id = m.id
-                 JOIN message_labels l ON l.message_id = m.id
-                 JOIN labels b ON b.id = l.label_id AND b.account_id = ?1
-                 WHERE l.label_id = ?2 ORDER BY m.internal_date DESC, m.id DESC LIMIT ?3 OFFSET ?4"
-            ),
+            &format!("SELECT {LISTED} {scope} ORDER BY m.internal_date DESC, m.id DESC LIMIT ?3 OFFSET ?4"),
             params![account.0, label, limit, offset],
         )?;
         let total = self.connection.query_row(
-            "SELECT count(*) FROM message_labels l JOIN labels b ON b.id = l.label_id
-             WHERE b.account_id = ?1 AND l.label_id = ?2",
+            &format!("SELECT count(*) {scope}"),
             params![account.0, label],
             |row| row.get(0),
         )?;
@@ -293,35 +292,55 @@ impl Store {
         Ok(self.connection.last_insert_rowid())
     }
 
-    /// Renames or deletes one of `account`'s labels (`None` deletes it).
+    /// Renames or deletes one of `account`'s labels (`None` deletes it), with the keyword on
+    /// every message of the account.
     pub fn change_label(
         &mut self,
         (account, label): (AccountId, i64),
         name: Option<&str>,
     ) -> Result<(), StoreError> {
-        let changed = match name {
-            Some(name) => self.connection.execute(
-                "UPDATE labels SET name = ?3 WHERE id = ?2 AND account_id = ?1",
-                params![account.0, label, name],
-            ),
-            None => self.connection.execute(
-                "DELETE FROM labels WHERE id = ?2 AND account_id = ?1",
-                params![account.0, label],
-            ),
-        }
-        .map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(failure, _)
-                if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                StoreError::LabelExists
+        let transaction = self.immediate()?;
+        let old: String = transaction
+            .query_row(
+                "SELECT name FROM labels WHERE id = ?1 AND account_id = ?2",
+                params![label, account.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        let of_account =
+            "message_id IN (SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
+                                         WHERE f.account_id = ?1)";
+        match name {
+            Some(name) => {
+                let taken: i64 = transaction.query_row(
+                    "SELECT count(*) FROM labels WHERE account_id = ?1 AND name = ?2 AND id <> ?3",
+                    params![account.0, name, label],
+                    |row| row.get(0),
+                )?;
+                if taken > 0 {
+                    return Err(StoreError::LabelExists);
+                }
+                transaction.execute(
+                    "UPDATE labels SET name = ?2 WHERE id = ?1",
+                    params![label, name],
+                )?;
+                transaction.execute(
+                    &format!("UPDATE OR IGNORE keywords SET keyword = ?3 WHERE keyword = ?2 AND {of_account}"),
+                    params![account.0, old, name],
+                )?;
             }
-            other => StoreError::from(other),
-        })?;
-        if changed == 0 {
-            Err(StoreError::NotFound)
-        } else {
-            Ok(())
+            None => {
+                transaction.execute("DELETE FROM labels WHERE id = ?1", [label])?;
+            }
         }
+        // What a rename could not move (the message had both) and a deleted label's keywords.
+        transaction.execute(
+            &format!("DELETE FROM keywords WHERE keyword = ?2 AND {of_account}"),
+            params![account.0, old],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Puts message `id` under a label of the same account, or takes it off.
@@ -332,30 +351,33 @@ impl Store {
         on: bool,
     ) -> Result<(), StoreError> {
         let owner = self.message_place(id)?.map(|(owner, _, _)| owner);
-        let label_owner: Option<i64> = self
+        let name: Option<String> = self
             .connection
             .query_row(
-                "SELECT account_id FROM labels WHERE id = ?1",
-                [label],
+                "SELECT name FROM labels WHERE id = ?1 AND account_id = ?2",
+                params![label, account.0],
                 |row| row.get(0),
             )
             .optional()?;
-        if owner != Some(account) || label_owner != Some(account.0) {
+        let (Some(name), true) = (name, owner == Some(account)) else {
             return Err(StoreError::NotFound);
-        }
-        let sql = if on {
-            "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)"
-        } else {
-            "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2"
         };
-        self.connection.execute(sql, params![id, label])?;
+        let sql = if on {
+            "INSERT OR IGNORE INTO keywords (message_id, keyword) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM keywords WHERE message_id = ?1 AND keyword = ?2"
+        };
+        self.connection.execute(sql, params![id, name])?;
         Ok(())
     }
 
-    /// The label ids on message `id`.
+    /// The ids of the account's labels on message `id`.
     pub fn message_labels(&self, id: i64) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT label_id FROM message_labels WHERE message_id = ?1 ORDER BY label_id",
+            "SELECT b.id FROM keywords k
+             JOIN messages m ON m.id = k.message_id JOIN folders f ON f.id = m.folder_id
+             JOIN labels b ON b.account_id = f.account_id AND b.name = k.keyword
+             WHERE k.message_id = ?1 ORDER BY b.id",
         )?;
         let rows = statement.query_map([id], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
