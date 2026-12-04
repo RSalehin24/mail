@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     RECOVERY_SCHEMA,
     BACKUP_SCHEMA,
     DNS_AUTOMATION_SCHEMA,
+    SITE_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -313,6 +314,32 @@ ALTER TABLE domains ADD COLUMN setup TEXT NOT NULL DEFAULT 'manual'
 ALTER TABLE domains ADD COLUMN setup_error TEXT NOT NULL DEFAULT '';
 ";
 
+/// The product's settings in the database (R9 10.1, D-239): the site (domain, host names,
+/// postmaster, owner, certificate and IP update switches) and the backup bucket with its
+/// sealed secrets. `config.toml` keeps only what is needed before the database opens.
+const SITE_SCHEMA: &str = "
+CREATE TABLE site_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    primary_domain TEXT NOT NULL,
+    mail_host TEXT NOT NULL,
+    admin_host TEXT NOT NULL,
+    postmaster TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    acme_directory TEXT NOT NULL CHECK (acme_directory IN ('off', 'staging', 'production')),
+    dns_update INTEGER NOT NULL CHECK (dns_update IN (0, 1)),
+    revision INTEGER NOT NULL
+);
+CREATE TABLE backup_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    endpoint TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    region TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    sealed_secrets TEXT NOT NULL,
+    revision INTEGER NOT NULL
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -358,7 +385,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 12);
+        assert_eq!(read("PRAGMA user_version"), 13);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
@@ -368,5 +395,6 @@ mod tests {
         assert_eq!(read("SELECT count(*) FROM forwarding_rules"), 0);
         assert_eq!(read("SELECT count(*) FROM sessions"), 0);
         assert_eq!(read("SELECT count(*) FROM domain_dns_records"), 0);
+        assert_eq!(read("SELECT count(*) FROM site_settings"), 0);
     }
 }

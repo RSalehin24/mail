@@ -27,6 +27,7 @@ mod relay;
 mod reserve;
 mod schema;
 mod sign_in;
+mod site;
 mod snapshot;
 mod store;
 
@@ -50,6 +51,7 @@ pub use sign_in::{
     Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
     TotpReplacement,
 };
+pub use site::{BackupSettings, SiteSettings};
 pub use snapshot::{DATABASE_FILE, referenced_files, snapshot_database};
 pub use store::{RepairReport, Store};
 
