@@ -5,12 +5,24 @@
 
 #[path = "../../net/tests/certificates/mod.rs"]
 mod certificates;
-mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use support::{PROGRAM, config};
+const PROGRAM: &str = env!("CARGO_BIN_EXE_mailadmin");
+
+/// The smallest configuration `serve` takes, with its data directory in `directory/data`.
+fn config(directory: &Path) -> PathBuf {
+    let path = directory.join("config.toml");
+    let text = format!(
+        "hostname = \"mail.rsalehin24.me\"\nprimary_domain = \"rsalehin24.me\"\n\
+         postmaster = \"mail@rsalehin24.me\"\ndata_directory = \"{}\"\n\
+         [smtp]\nlisten = \"127.0.0.1:0\"\n",
+        directory.join("data").display()
+    );
+    std::fs::write(&path, text).expect("config");
+    path
+}
 
 fn check(config: &Path, secrets: Option<&Path>) -> Output {
     let mut command = Command::new(PROGRAM);
@@ -21,9 +33,15 @@ fn check(config: &Path, secrets: Option<&Path>) -> Output {
     command.output().expect("run")
 }
 
-/// The test configuration with a certificate valid for `days` and the dashboard on.
-fn with_tls(directory: &Path, days: u32) -> std::path::PathBuf {
-    certificates::certificate_for_days(directory, ("mail.rsalehin24.me", days));
+/// The test configuration with a certificate valid for 90 days, or for one day when `short`,
+/// and the dashboard on.
+fn with_tls(directory: &Path, short: bool) -> PathBuf {
+    let pair = if short {
+        certificates::certificate(directory, "mail.rsalehin24.me")
+    } else {
+        certificates::certificate_for_days(directory, ("mail.rsalehin24.me", 90))
+    };
+    assert!(!pair.chain.is_empty() && !pair.key.is_empty());
     let path = config(directory);
     let mut text = std::fs::read_to_string(&path).expect("config");
     text.push_str(&format!(
@@ -52,7 +70,7 @@ fn bootstrap(directory: &Path) {
 #[test]
 fn a_good_configuration_passes_and_says_what_it_checked() {
     let directory = tempfile::tempdir().expect("directory");
-    let path = with_tls(directory.path(), 90);
+    let path = with_tls(directory.path(), false);
     bootstrap(directory.path());
     let output = check(&path, None);
     let report = String::from_utf8_lossy(&output.stdout);
@@ -72,7 +90,7 @@ fn a_good_configuration_passes_and_says_what_it_checked() {
 #[test]
 fn an_unknown_key_a_short_certificate_and_missing_keys_are_refused() {
     let directory = tempfile::tempdir().expect("directory");
-    let path = with_tls(directory.path(), 90);
+    let path = with_tls(directory.path(), false);
     let output = check(&path, None);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("mailadmin bootstrap"));
@@ -87,7 +105,7 @@ fn an_unknown_key_a_short_certificate_and_missing_keys_are_refused() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("surprise"));
 
     let short = tempfile::tempdir().expect("directory");
-    let path = with_tls(short.path(), 3);
+    let path = with_tls(short.path(), true);
     bootstrap(short.path());
     let output = check(&path, None);
     assert!(!output.status.success());
