@@ -50,7 +50,8 @@ function totpCode(secret) {
 // Whether some element is described (tooltip detail, reachable without hovering) by text containing `text`.
 const DESCRIBED = text => `[...document.querySelectorAll('[aria-describedby]')].some(element => element.getAttribute('aria-describedby').split(' ').some(id => document.getElementById(id)?.textContent.includes(${JSON.stringify(text)})))`;
 
-const STORED_DATA = "Object.keys(localStorage).filter(key => key !== 'theme').length + sessionStorage.length";
+// Only display choices (theme, icon-only navigation) may be stored in the browser.
+const STORED_DATA = "Object.keys(localStorage).filter(key => !['theme', 'navigation'].includes(key)).length + sessionStorage.length";
 
 async function openMailboxes(connection) {
   await connection.click({ tag: 'button', name: 'Mailboxes' });
@@ -812,6 +813,16 @@ async function verify(connection, report) {
   assert.equal(await connection.read('location.pathname'), '/', 'Signing in always opens the Overview, even from a deep link');
   await connection.until(`document.body.textContent.includes('Healthy') && document.querySelector('a[href="/backups"]') !== null`);
   await connection.screenshot('overview');
+  // Overview lists every domain; the rail shows labels beside icons and folds to icons only.
+  await connection.until(`[...document.querySelectorAll('.overview-domains li')].map(item => item.querySelector('.overview-domain-name').textContent).join() === 'rsalehin24.me'`);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.rail .nav-item')].slice(0, 3).map(item => item.textContent)`), ['Overview', 'Domains', 'Mailboxes']);
+  const railWidth = `document.querySelector('.rail').getBoundingClientRect().width`;
+  assert.equal(await connection.read(railWidth), 232);
+  await connection.click({ tag: 'button', name: 'Hide navigation labels' });
+  await connection.until(`${railWidth} === 72 && localStorage.getItem('navigation') === 'icons'`);
+  await connection.screenshot('rail-icons');
+  await connection.click({ tag: 'button', name: 'Show navigation labels' });
+  await connection.until(`${railWidth} === 232 && localStorage.getItem('navigation') === null`);
   await openMailboxes(connection);
   assert.equal(await connection.read(`document.querySelectorAll('.desktop-table tbody tr').length`), 8);
   assert.equal(await connection.read(`document.cookie.includes('mail_admin')`), false);

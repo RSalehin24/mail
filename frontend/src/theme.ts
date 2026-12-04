@@ -24,6 +24,20 @@ function apply(mode: Mode) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
+// Whether the desktop navigation shows icons only. Like the theme it is a display choice kept in
+// the browser (localStorage key `navigation`); nothing else is stored there.
+export const RAIL_KEY = 'navigation';
+
+export function useCompactRail(): [boolean, (compact: boolean) => void] {
+  const [compact, setCompact] = useState(() => { try { return localStorage.getItem(RAIL_KEY) === 'icons'; } catch { return false; } });
+  function choose(next: boolean) {
+    try { if (next) localStorage.setItem(RAIL_KEY, 'icons'); else localStorage.removeItem(RAIL_KEY); }
+    catch { /* blocked storage: the choice lasts until the page is reloaded */ }
+    setCompact(next);
+  }
+  return [compact, choose];
+}
+
 export function useMode(): [Mode, (mode: Mode) => void] {
   const [mode, setMode] = useState<Mode>(storedMode);
   useEffect(() => {

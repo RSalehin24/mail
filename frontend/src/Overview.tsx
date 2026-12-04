@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Alert } from './kit';
 import { Tooltip } from './overlays';
 import { api, cached, type Diagnostics, type Mailbox } from './api';
+import type { DomainList } from './domains';
+import { OverviewDomains } from './OverviewDomains';
 import { formatBytes } from './ResourceCharts';
 import { formatAge, formatDate, formatDateTime } from './format';
 import { LoadingState } from './PageState';
@@ -34,8 +36,10 @@ function usageTone(percent: number): Tone { return percent >= CRITICAL_PERCENT ?
 export function Overview() {
   const [mailboxes, setMailboxes] = useState<Mailbox[] | null>(() => cached<Mailbox[]>('/accounts') ?? null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(() => cached<Diagnostics>('/diagnostics') ?? null);
+  const [domains, setDomains] = useState<DomainList | null>(() => cached<DomainList>('/domains') ?? null);
   const [error, setError] = useState('');
   useEffect(() => {
+    api<DomainList>('/domains').then(setDomains).catch(() => {});
     api<Mailbox[]>('/accounts').then(setMailboxes).catch(failure => setError((failure as Error).message));
     api<Diagnostics>('/diagnostics').then(setDiagnostics).catch(() => {});
   }, []);
@@ -65,5 +69,6 @@ export function Overview() {
   return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
     <PageHeader title="Overview" action={<Tooltip placement="left" title={summary ? `Checked ${formatAge(summary.observed_at)}` : 'Waiting for the first check'}><span tabIndex={0} className="help"><StatusDot tone={review ? 'warning' : 'success'} label={review ? `${review} to review` : 'Healthy'}/></span></Tooltip>}/>
     <StatGrid columns={3}>{cards.map(({ key, ...card }) => <StatCard key={key} {...card}/>)}</StatGrid>
+    {domains && <OverviewDomains list={domains}/>}
   </div>;
 }

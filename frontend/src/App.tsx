@@ -19,6 +19,7 @@ import { BackupSettings } from './BackupSettings';
 import { IncomingDelivery } from './IncomingDelivery';
 import { NavigationList } from './Navigation';
 import { DomainSettings } from './DomainSettings';
+import { useCompactRail } from './theme';
 import { DomainScopeProvider, DomainSwitcher } from './domainScope';
 
 export function App() {
@@ -36,6 +37,7 @@ export function App() {
   const [confirmation, setConfirmation] = useState(false);
   const [navigation, setNavigation] = useState(false);
   const closeNavigation = useCallback(() => setNavigation(false), []);
+  const [compactRail, chooseCompactRail] = useCompactRail();
   const pending = useRef<(() => Promise<void>) | null>(null);
   const checkSession = useCallback(async () => {
     setSessionError(''); setReady(false);
@@ -97,7 +99,14 @@ export function App() {
   return <DomainScopeProvider active={authenticated} refreshKey={path}>
     {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation}/></Drawer>}
     <div className="shell">
-      {authenticated && <aside className="rail"><div className="rail-mark" aria-hidden><Icon name="MailOutlineOutlined" size={24}/></div><NavigationList current={view}/></aside>}
+      {authenticated && <aside className={compactRail ? 'rail compact' : 'rail'}>
+        <div className="rail-head">
+          <IconButton label={compactRail ? 'Show navigation labels' : 'Hide navigation labels'} icon="MenuOutlined" className="rail-toggle" aria-expanded={!compactRail} onClick={() => chooseCompactRail(!compactRail)}/>
+          <span className="rail-mark" aria-hidden><Icon name="AlternateEmailRounded" size={22}/></span>
+          {!compactRail && <span className="rail-name">Mail Admin</span>}
+        </div>
+        <NavigationList current={view} compact={compactRail}/>
+      </aside>}
       <div className="main">
         {topBar}
         {!authenticated && ready && !sessionError ? <AuthView onLogin={() => { setAuthenticated(true); navigate('/'); }} onCodes={setCodes}/>

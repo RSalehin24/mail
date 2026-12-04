@@ -495,6 +495,8 @@ async fn main() {
         app
     };
     seed(&parts);
+    // Every domain checked at start, as `serve` does shortly after starting.
+    parts.dashboard.domains.check_all(now()).await;
     if preview {
         seed_preview_subdomain(&parts).await;
     }

@@ -396,13 +396,15 @@ impl DomainsDesk {
     }
 }
 
-/// Refreshes every domain's checks every six hours, each round started up to ten minutes late
+/// Refreshes every domain's checks shortly after start (so no domain shows "not checked" for
+/// hours after a restart) and then every six hours, each round started up to ten minutes late
 /// so restarts do not line up, until `shutdown` completes (04-DOMAINS section 5).
 pub async fn refresh_checks(desk: DomainsDesk, shutdown: impl std::future::Future<Output = ()>) {
     const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    const AFTER_START: Duration = Duration::from_secs(30);
     tokio::pin!(shutdown);
+    let mut pause = AFTER_START;
     loop {
-        let pause = EVERY + jitter();
         tokio::select! {
             () = &mut shutdown => return,
             () = tokio::time::sleep(pause) => {}
@@ -416,6 +418,7 @@ pub async fn refresh_checks(desk: DomainsDesk, shutdown: impl std::future::Futur
             () = &mut shutdown => return,
             () = desk.check_all(now) => {}
         }
+        pause = EVERY + jitter();
     }
 }
 
