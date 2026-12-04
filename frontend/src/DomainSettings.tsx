@@ -5,6 +5,7 @@ import { AddDomainDialog, DeleteDomainDialog } from './DomainDialogs';
 import { DomainRow } from './DomainRow';
 import { LoadingState } from './PageState';
 import { useDomains } from './useDomains';
+import { PageHeader } from './ui';
 
 // Settings > Domains: the primary domain and its subdomains with their DNS checks (01 section 5.1).
 export function DomainSettings({ authorize, notify }: { authorize: Authorize; notify: Notify }) {
@@ -14,10 +15,7 @@ export function DomainSettings({ authorize, notify }: { authorize: Authorize; no
   const [added, setAdded] = useState('');
   const { list } = domains;
   return <div className="stack">
-    <div className="row spread">
-      <h2>Domains</h2>
-      <Button kind="primary" icon="AddRounded" disabled={!list} onClick={() => setAdding(true)}>Add Domain</Button>
-    </div>
+    <PageHeader title="Domains" action={<Button kind="primary" icon="AddRounded" disabled={!list} onClick={() => setAdding(true)}>Add Domain</Button>}/>
     {domains.error && <Alert tone="error" action={<Button small onClick={() => { void domains.load(); }}>Retry</Button>}>{domains.error}</Alert>}
     {!list && !domains.error && <LoadingState label="Loading domains…"/>}
     {list?.domains.map(domain => <DomainRow key={domain.name} domain={domain} checking={domains.checking.includes(domain.name)}

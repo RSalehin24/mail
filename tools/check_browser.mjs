@@ -102,7 +102,7 @@ async function recoveryControls(connection) {
 
 async function settingsTabs(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider', 'Domains']);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider']);
   await connection.call('Page.navigate', { url: `${BASE}/settings?tab=protected` });
   await connection.until(`location.pathname === '/deleted'`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Deleted', 'Protected', 'Configure']);
@@ -606,9 +606,10 @@ async function signInWithRecoveryCode(connection, fixture, code) {
   await connection.until(`document.querySelector('h1')?.textContent === 'Overview'`);
 }
 
+// Domains is its own page with a sidebar link (D-231).
 async function openDomains(connection) {
-  await connection.call('Page.navigate', { url: `${BASE}/settings?tab=domains` });
-  await connection.until(`document.querySelector('[role=tab][aria-selected=true]')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
+  await connection.click({ tag: 'button', name: 'Domains' });
+  await connection.until(`location.pathname === '/domains' && document.querySelector('h1')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
 }
 
 async function addDomain(connection, fixture, label) {
@@ -638,7 +639,7 @@ async function domainsFlows(connection, fixture) {
   await connection.call('Emulation.setFocusEmulationEnabled', { enabled: true });
   await openDomains(connection);
   await connection.call('Page.reload');
-  await connection.until(`document.querySelector('[role=tab][aria-selected=true]')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
+  await connection.until(`location.pathname === '/domains' && document.querySelector('.nav-item[aria-current=page]')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
   const primary = DOMAIN_ROW('rsalehin24.me');
   await connection.click({ tag: 'button', name: 'Check Again rsalehin24.me' });
   await connection.until(`${CHECK_NAMES(primary)}.join() === 'MX: ok,SPF: ok,DKIM: ok,DMARC: ok'`);

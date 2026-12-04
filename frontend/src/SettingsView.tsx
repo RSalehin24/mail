@@ -4,7 +4,6 @@ import { Alert, Button, Field, Tabs } from './kit';
 import { Tooltip } from './overlays';
 import { api, cached, type Authorize, type Notify, type RelaySettings } from './api';
 import { SecuritySettings } from './SecuritySettings';
-import { DomainSettings } from './DomainSettings';
 import { AdminTable } from './AdminTable';
 import { InfoList, Section, StatusBadge, StatusDot } from './ui';
 
@@ -14,13 +13,14 @@ import { useDeliveryHistory } from './DeliveryHistoryPagination';
 import { navigate } from './navigation';
 
 const RECENT_TESTS = 3;
-const TABS = [{ value: 'security', label: 'Security' }, { value: 'outgoing', label: 'Outgoing mail provider' }, { value: 'domains', label: 'Domains' }];
+const TABS = [{ value: 'security', label: 'Security' }, { value: 'outgoing', label: 'Outgoing mail provider' }];
 
 export function SettingsView({ authorize, notify, onRevoked }: Props) {
   const names = TABS.map(item => item.value);
   const [tab, setTab] = useState(() => { const value = new URLSearchParams(location.search).get('tab'); return value && names.includes(value) ? value : 'security'; });
   useEffect(() => { const legacy = new URLSearchParams(location.search).get('tab'); if (legacy === 'deletion' || legacy === 'protected') navigate(`/deleted?tab=${legacy === 'deletion' ? 'configure' : 'protected'}`);
-    if (legacy === 'backups') navigate('/backups'); }, []);
+    if (legacy === 'backups') navigate('/backups');
+    if (legacy === 'domains') navigate('/domains'); }, []);
   function choose(value: string) { setTab(value); const url = new URL(location.href); url.searchParams.set('tab', value); history.replaceState(null, '', url); }
   return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
     <h1>Settings</h1>
@@ -28,7 +28,6 @@ export function SettingsView({ authorize, notify, onRevoked }: Props) {
     <div role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-${tab}`}>
       {tab === 'security' && <SecuritySettings authorize={authorize} onRevoked={onRevoked} onDeliverySettings={() => choose('outgoing')}/>}
       {tab === 'outgoing' && <OutgoingSettings authorize={authorize} notify={notify}/>}
-      {tab === 'domains' && <DomainSettings authorize={authorize} notify={notify}/>}
     </div>
   </div>;
 }

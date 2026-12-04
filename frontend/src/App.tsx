@@ -18,6 +18,7 @@ import { OutgoingDelivery } from './OutgoingDelivery';
 import { BackupSettings } from './BackupSettings';
 import { IncomingDelivery } from './IncomingDelivery';
 import { NavigationList } from './Navigation';
+import { DomainSettings } from './DomainSettings';
 import { DomainScopeProvider, DomainSwitcher } from './domainScope';
 
 export function App() {
@@ -25,7 +26,7 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [sessionError, setSessionError] = useState('');
   const path = usePath();
-  const view = path === '/' ? 'overview' : path === '/forwarding' ? 'forwarding' : path === '/settings' ? 'settings' : path === '/server' ? 'server' : path === '/deleted' ? 'deleted' : path === '/outgoing' ? 'outgoing' : path === '/incoming' ? 'incoming' : path === '/backups' ? 'backups' : 'mailboxes';
+  const view = path === '/' ? 'overview' : path === '/forwarding' ? 'forwarding' : path === '/settings' ? 'settings' : path === '/server' ? 'server' : path === '/deleted' ? 'deleted' : path === '/outgoing' ? 'outgoing' : path === '/incoming' ? 'incoming' : path === '/backups' ? 'backups' : path === '/domains' ? 'domains' : 'mailboxes';
   const match = /^\/mailboxes\/([^/]+)\/(details|configuration|connections)$/.exec(path);
   const [toast, setToast] = useState<{ text: string; severity: 'success' | 'error' } | null>(null);
   const notify = useCallback((text: string) => setToast(text ? { text, severity: 'success' } : null), []);
@@ -79,6 +80,7 @@ export function App() {
     : view === 'backups' ? <BackupSettings notify={notify}/>
     : view === 'outgoing' ? <OutgoingDelivery authorize={authorize} notify={notify}/>
     : view === 'server' ? <ServerPage/>
+    : view === 'domains' ? <DomainSettings authorize={authorize} notify={notify}/>
     : view === 'settings' ? <SettingsView authorize={authorize} notify={notify} onRevoked={revoke}/>
     : view === 'overview' ? <Overview/>
     : path === '/mailboxes' ? <Dashboard authorize={authorize} notify={notify}/>

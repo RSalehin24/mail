@@ -1,13 +1,14 @@
 import { Icon, type IconName } from './icons';
 import { navigate } from './navigation';
 
-export type View = 'overview' | 'mailboxes' | 'forwarding' | 'deleted' | 'incoming' | 'backups' | 'outgoing' | 'server' | 'settings';
+export type View = 'overview' | 'mailboxes' | 'forwarding' | 'deleted' | 'incoming' | 'backups' | 'outgoing' | 'server' | 'settings' | 'domains';
 interface Item { view: View; label: string; path: string; icon: IconName }
 
 // One list drives the desktop rail and the mobile drawer.
 export const NAVIGATION_ITEMS: Item[] = [
   { view: 'overview', label: 'Overview', path: '/', icon: 'GridViewOutlined' },
   { view: 'mailboxes', label: 'Mailboxes', path: '/mailboxes', icon: 'MailOutlineOutlined' },
+  { view: 'domains', label: 'Domains', path: '/domains', icon: 'LanguageRounded' },
   { view: 'forwarding', label: 'Forwarding', path: '/forwarding', icon: 'ForwardToInboxOutlined' },
   { view: 'incoming', label: 'Incoming', path: '/incoming', icon: 'MoveToInboxOutlined' },
   { view: 'outgoing', label: 'Outgoing', path: '/outgoing', icon: 'OutboxOutlined' },

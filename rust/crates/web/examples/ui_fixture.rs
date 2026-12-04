@@ -19,6 +19,11 @@ use std::net::ToSocketAddrs as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, header::CONTENT_LENGTH};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::Response;
 use mailadmin_core::{Address, Secret};
 use mailadmin_net::{Answer, DomainDns, Lookup, TlsSource};
 use mailadmin_store::{BackupRun, RecoveryPolicy, SnapshotRow};
@@ -95,6 +100,83 @@ impl DomainDns for FileDns {
     fn cname<'a>(&'a self, name: &'a str) -> Answer<'a> {
         self.answer(name, "cname")
     }
+}
+
+/// Preview only (D-231): the fixed code the owner types as the second step. The fixture swaps in
+/// the authenticator's current code, so the server's own rules (30-second steps, each step used
+/// once) stay as they are.
+const PREVIEW_CODE: &str = "000000";
+const FACTOR_PATHS: [&str; 2] = ["/api/2fa/verify", "/api/security/reauth/verify"];
+const FACTOR_BODY_LIMIT: usize = 64 * 1024;
+const TOTP_STEP_SECONDS: i64 = 30;
+
+struct PreviewCode {
+    secret: TotpSecret,
+    last_step: std::sync::Mutex<i64>,
+}
+
+impl PreviewCode {
+    /// The code of the current step, or of the next one when the current is used (the server
+    /// takes one step of clock difference); when both are used it waits for the next step.
+    async fn next(&self) -> Option<String> {
+        loop {
+            if let Some(step) = self.claim()? {
+                return self.secret.code(step);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    /// An unused step the server accepts now, if any; `None` outside means the lock failed.
+    fn claim(&self) -> Option<Option<i64>> {
+        let mut last = self.last_step.lock().ok()?;
+        let current = now() / TOTP_STEP_SECONDS;
+        let step = current.max(*last + 1);
+        if step > current + 1 {
+            return Some(None);
+        }
+        *last = step;
+        Some(Some(step))
+    }
+}
+
+async fn fixed_preview_code(
+    State(preview): State<Arc<PreviewCode>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !FACTOR_PATHS.contains(&request.uri().path()) {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let bytes = to_bytes(body, FACTOR_BODY_LIMIT)
+        .await
+        .map(|bytes| bytes.to_vec())
+        .unwrap_or_default();
+    let body = match fixed_code_body(&bytes) {
+        Some(mut fields) => match preview.next().await {
+            Some(code) => {
+                fields.insert("code".to_owned(), Value::String(code));
+                serde_json::to_vec(&fields).unwrap_or(bytes)
+            }
+            None => bytes,
+        },
+        None => bytes,
+    };
+    parts
+        .headers
+        .insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
+    next.run(Request::from_parts(parts, Body::from(body))).await
+}
+
+/// The factor body's fields when it carries the fixed code as an authenticator code.
+fn fixed_code_body(bytes: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    let Value::Object(fields) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    let is_fixed = fields.get("factor")?.as_str() == Some("totp")
+        && fields.get("code")?.as_str() == Some(PREVIEW_CODE);
+    is_fixed.then_some(fields)
 }
 
 /// A subdomain only the preview starts with, active and with one mailbox, so the owner sees the
@@ -297,7 +379,7 @@ fn print_sign_in(report: &Value) {
     println!(
         "Preview: https://{HOST}  (self-signed: in Chrome choose Advanced, then Proceed)\n\
          Master password: {PASSWORD}\n\
-         Second step: `make preview-code` prints the current 6-digit code,\n\
+         Second step: {PREVIEW_CODE} (preview only; it never expires),\n\
          or use a recovery code (each works once): {codes}\n\
          Fake data only; no mail is sent. Stop with Ctrl+C."
     );
@@ -376,6 +458,15 @@ async fn main() {
         parts.dashboard.clone(),
     );
     let enrolled = set_up(&app, token.expose()).await;
+    let app = if preview {
+        let code = PreviewCode {
+            secret: TotpSecret::from_bytes(support::base32(&enrolled.secret)),
+            last_step: std::sync::Mutex::new(enrolled.used_step),
+        };
+        app.layer(from_fn_with_state(Arc::new(code), fixed_preview_code))
+    } else {
+        app
+    };
     seed(&parts);
     if preview {
         seed_preview_subdomain(&parts).await;
