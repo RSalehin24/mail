@@ -75,26 +75,29 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The settings in the database, imported from `config` and `secrets` the first time.
+    /// The settings in the database, imported from `config` and `secrets` the first time;
+    /// `None` while the server has not been set up (no site in either).
     pub fn resolve(
         store: &mut Store,
         keys: Option<&SecretKeys>,
         (config, secrets): (&Config, &Secrets),
         now: i64,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Result<Option<Self>, Box<dyn Error>> {
         // A part the file turns on without its secret stops the start, as before R9.
         require_secrets(config, secrets)?;
-        let site = match store.site_settings()? {
-            Some(saved) => site_from(&saved)?,
-            None => {
-                let imported = site_from_config(config)?;
+        let site = match (store.site_settings()?, site_from_config(config)) {
+            (Some(saved), _) => site_from(&saved)?,
+            (None, Some(imported)) => {
                 store.save_site_settings(&imported, now)?;
                 site_from(&imported)?
             }
+            (None, None) => return Ok(None),
         };
         let saved = store.site_settings()?.ok_or("site settings vanished")?;
         let Some(keys) = keys else {
-            return Self::from_files(site, &saved, (config, secrets)).complete();
+            return Self::from_files(site, &saved, (config, secrets))
+                .complete()
+                .map(Some);
         };
         let cloudflare = match read_provider(store, keys)? {
             Some(provider) => Some(provider),
@@ -112,6 +115,7 @@ impl Settings {
             backup,
         }
         .complete()
+        .map(Some)
     }
 
     /// The IP update and certificates need the Cloudflare token: without it the server does
@@ -170,17 +174,19 @@ fn site_from(saved: &SiteSettings) -> Result<Site, Box<dyn Error>> {
     })
 }
 
-fn site_from_config(config: &Config) -> Result<SiteSettings, Box<dyn Error>> {
+/// The site a file written before R9 names, if it names one.
+fn site_from_config(config: &Config) -> Option<SiteSettings> {
+    let site = config.site.as_ref()?;
     let acme_directory = match config.acme.as_ref().map(|acme| acme.directory) {
         None => "off",
         Some(AcmeDirectory::Staging) => "staging",
         Some(AcmeDirectory::Production) => "production",
     };
-    Ok(SiteSettings {
-        primary_domain: config.primary_domain.clone(),
-        mail_host: config.hostname.clone(),
-        admin_host: format!("{ADMIN_PREFIX}{}", config.hostname),
-        postmaster: config.postmaster.as_str().to_owned(),
+    Some(SiteSettings {
+        primary_domain: site.primary_domain.clone(),
+        mail_host: site.hostname.clone(),
+        admin_host: format!("{ADMIN_PREFIX}{}", site.hostname),
+        postmaster: site.postmaster.as_str().to_owned(),
         owner: config
             .web_owner
             .as_ref()
@@ -332,7 +338,8 @@ mod tests {
             (&config(directory.path(), true), &secrets()),
             1,
         )
-        .expect("resolve");
+        .expect("resolve")
+        .expect("set up");
         assert_eq!(first.site.mail_host, "mail.rsalehin24.me");
         assert_eq!(first.site.admin_host, "admin.mail.rsalehin24.me");
         assert!(first.dns_update);
@@ -345,7 +352,8 @@ mod tests {
             (&config(directory.path(), false), &Secrets::default()),
             2,
         )
-        .expect("resolve");
+        .expect("resolve")
+        .expect("set up");
         assert_eq!(later.site, first.site);
         let (zone, token) = later.cloudflare.expect("cloudflare");
         assert_eq!(
@@ -369,6 +377,23 @@ mod tests {
                 "{secret} in clear"
             );
         }
+    }
+
+    #[test]
+    fn with_no_site_anywhere_the_server_is_not_set_up() {
+        let directory = tempfile::tempdir().expect("directory");
+        let mut store = Store::open(directory.path()).expect("store");
+        let path = directory.path().join("config.toml");
+        let text = format!(
+            "data_directory = \"{}\"\n[smtp]\nlisten = \"127.0.0.1:0\"\n",
+            directory.path().display()
+        );
+        std::fs::write(&path, text).expect("config");
+        let config = crate::config::load(&path).expect("config");
+        let resolved = Settings::resolve(&mut store, None, (&config, &Secrets::default()), 1)
+            .expect("resolve");
+        assert!(resolved.is_none());
+        assert_eq!(store.site_settings().expect("read"), None);
     }
 
     #[test]
@@ -406,7 +431,8 @@ mod tests {
             (&config(directory.path(), true), &secrets()),
             1,
         )
-        .expect("resolve");
+        .expect("resolve")
+        .expect("set up");
         assert!(settings.cloudflare.is_some() && settings.backup.is_some());
         assert_eq!(store.dns_provider().expect("read"), None);
         assert_eq!(store.backup_settings().expect("read"), None);

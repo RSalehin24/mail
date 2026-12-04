@@ -101,7 +101,8 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         keys.as_ref().ok().map(|keys| &**keys),
         (&config, &secrets),
         now,
-    )?;
+    )?
+    .ok_or("this server is not set up yet: the setup wizard on its address arrives with R9 10.2")?;
     store.ensure_primary_domain(&settings.site.primary_domain, now)?;
     let site = &settings.site;
     let store = Arc::new(Mutex::new(store));

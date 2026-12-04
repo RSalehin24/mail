@@ -67,7 +67,11 @@ impl Renewal {
         let parts = RenewalParts {
             service: acme.directory,
             cloudflare: (&acme.zone_id, token),
-            host: &config.hostname,
+            host: &config
+                .site
+                .as_ref()
+                .ok_or("[acme] needs hostname")?
+                .hostname,
             data_directory: &config.data_directory,
         };
         Self::from_parts(parts, tls).map(Some)

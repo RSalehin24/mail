@@ -12,9 +12,9 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    hostname: String,
-    primary_domain: String,
-    postmaster: String,
+    hostname: Option<String>,
+    primary_domain: Option<String>,
+    postmaster: Option<String>,
     data_directory: PathBuf,
     smtp: Listener,
     imap: Option<Listener>,
@@ -97,7 +97,7 @@ struct Listener {
 #[serde(deny_unknown_fields)]
 struct Web {
     listen: SocketAddr,
-    owner: String,
+    owner: Option<String>,
 }
 
 /// PEM files of the certificate `STARTTLS` presents (ACME replaces this in R5).
@@ -110,12 +110,20 @@ pub struct Tls {
     pub key: PathBuf,
 }
 
-/// A checked configuration.
+/// Who the server is, as a file written before R9 says (D-241). A new install leaves these
+/// out: the setup wizard keeps them in the database.
 #[derive(Debug, Clone)]
-pub struct Config {
+pub struct FileSite {
     pub hostname: String,
     pub primary_domain: String,
     pub postmaster: Address,
+}
+
+/// A checked configuration.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `hostname`, `primary_domain` and `postmaster`, if the file names them.
+    pub site: Option<FileSite>,
     pub data_directory: PathBuf,
     pub smtp_listen: SocketAddr,
     /// IMAP is served only when this is set; it needs `tls`.
@@ -143,24 +151,39 @@ pub fn load(path: &Path) -> Result<Config, Box<dyn Error>> {
     parse(&text).map_err(|error| format!("{}: {error}", path.display()).into())
 }
 
-fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
-    let file: File = toml::from_str(text)?;
-    for (name, value) in [
-        ("hostname", &file.hostname),
-        ("primary_domain", &file.primary_domain),
-    ] {
+/// The three site keys, all or none.
+fn file_site(file: &File) -> Result<Option<FileSite>, Box<dyn Error>> {
+    let (hostname, primary_domain, postmaster) =
+        match (&file.hostname, &file.primary_domain, &file.postmaster) {
+            (Some(hostname), Some(primary), Some(postmaster)) => (hostname, primary, postmaster),
+            (None, None, None) => return Ok(None),
+            _ => return Err("hostname, primary_domain and postmaster go together".into()),
+        };
+    for (name, value) in [("hostname", hostname), ("primary_domain", primary_domain)] {
         if !is_domain(value) || *value != value.to_ascii_lowercase() {
             return Err(format!("{name} must be a lower-case domain name").into());
         }
     }
-    let postmaster = Address::parse(&file.postmaster)?;
-    if postmaster.domain() != file.primary_domain || postmaster.is_reserved() {
+    let postmaster = Address::parse(postmaster)?;
+    if postmaster.domain() != primary_domain || postmaster.is_reserved() {
         return Err(
             "postmaster must be a mailbox of the primary domain, not a reserved name".into(),
         );
     }
+    Ok(Some(FileSite {
+        hostname: hostname.clone(),
+        primary_domain: primary_domain.clone(),
+        postmaster,
+    }))
+}
+
+fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
+    let file: File = toml::from_str(text)?;
+    let site = file_site(&file)?;
+    // A file that names the site keeps its certificate in [tls]; a new install keeps it in the
+    // data directory (or uses a self-signed one while it is being set up).
     let needs_tls = file.imap.is_some() || file.submission.is_some() || file.web.is_some();
-    if needs_tls && file.tls.is_none() {
+    if site.is_some() && needs_tls && file.tls.is_none() {
         return Err(
             "[imap], [submission] and [web] need [tls]: passwords are never taken in clear text"
                 .into(),
@@ -169,25 +192,31 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
     let web_owner = file
         .web
         .as_ref()
-        .map(|web| Address::parse(&web.owner))
+        .and_then(|web| web.owner.as_deref())
+        .map(Address::parse)
         .transpose()
         .map_err(|_| "[web] owner must be an email address")?;
     if !file.data_directory.is_absolute() {
         return Err("data_directory must be an absolute path".into());
     }
+    let named = |part: &str| -> Result<&FileSite, Box<dyn Error>> {
+        site.as_ref()
+            .ok_or_else(|| format!("{part} needs hostname, primary_domain and postmaster").into())
+    };
     let dns_update = file
         .dns_update
-        .map(|update| dns_update(update, &file.hostname))
+        .map(|update| dns_update(update, &named("[dns_update]")?.hostname))
         .transpose()?;
     let backup = file.backup.map(backup).transpose()?;
+    if file.acme.is_some() {
+        named("[acme]")?;
+    }
     if file.acme.is_some() && file.tls.is_none() {
         return Err("[acme] needs [tls]: the certificate the server starts with".into());
     }
     let acme = file.acme.map(acme).transpose()?;
     Ok(Config {
-        hostname: file.hostname,
-        primary_domain: file.primary_domain,
-        postmaster,
+        site,
         data_directory: file.data_directory,
         smtp_listen: file.smtp.listen,
         imap_listen: file.imap.map(|imap| imap.listen),
@@ -315,6 +344,24 @@ mod tests {
         // The relay is saved in the dashboard now (D-195), not in this file.
         let relay = "[relay]\nhost = \"smtp-relay.brevo.com\"\nport = 587\n";
         assert!(parse(&format!("{GOOD}{relay}")).is_err());
+    }
+
+    #[test]
+    fn a_new_install_names_no_site_and_needs_no_certificate_or_owner() {
+        let bare = "data_directory = \"/var/lib/mailadmin\"\n[smtp]\nlisten = \"[::]:25\"\n\
+                    [web]\nlisten = \"[::]:443\"\n";
+        let config = parse(bare).expect("config");
+        assert!(config.site.is_none() && config.tls.is_none() && config.web_owner.is_none());
+        let partial = format!("hostname = \"mail.rsalehin24.me\"\n{bare}");
+        assert!(parse(&partial).is_err(), "the site keys go together");
+        let zone = "zone_id = \"0123456789abcdef0123456789abcdef\"\n";
+        assert!(
+            parse(&format!("{bare}[dns_update]\n{zone}")).is_err(),
+            "needs the site keys"
+        );
+        // A file that names the site still keeps its certificate in [tls].
+        let web = "[web]\nlisten = \"[::]:443\"\n";
+        assert!(parse(&format!("{GOOD}{web}")).is_err());
     }
 
     #[test]

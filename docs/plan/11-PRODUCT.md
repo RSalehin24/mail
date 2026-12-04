@@ -37,6 +37,18 @@ is set up from the browser; nobody edits files on the server.
 3. **Dynamic IP.** The boot update (7.11) keeps both A records on the VM's address.
 4. **Certificates.** One certificate with both names, renewed by 7.1.
 
+## 3a. How setup works in the code (D-242, refines section 2 step 3)
+1. **Setup mode** (no site in the database or the file): 443 serves one form, guarded by the
+   one-time code from `mailadmin bootstrap`: owner email, domain, postmaster name. Saving it
+   stores the site and restarts the server (exit status 75, which the unit restarts).
+2. **Configured, not finished:** the normal dashboard runs and also answers on the IP with a
+   self-signed certificate until a real one exists. The owner does the first-run setup
+   (password, authenticator), then a **Setup checklist** page leads through screens that
+   already exist: Settings → Cloudflare DNS, the certificate (new action), the primary
+   domain's mail records (7.15 extended to the primary), Settings → Outgoing mail provider,
+   backups (new form, optional with a warning).
+3. **Finish:** IP access is turned off; only `admin.mail.<domain>` and `mail.<domain>` answer.
+
 ## 4. Webmail (mail.<domain>)
 Mailbox users sign in with their mailbox address and password (the same throttles as IMAP).
 The page talks to the store through a small JSON API, not IMAP.
