@@ -8,6 +8,7 @@ mod enrollment;
 pub mod forwarding;
 pub mod http;
 mod keys;
+pub mod mail_index;
 pub mod mailboxes;
 pub mod monitor;
 pub mod notices;

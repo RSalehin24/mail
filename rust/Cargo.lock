@@ -1335,6 +1335,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "mail-builder",
+ "mail-parser",
  "mailadmin-auth",
  "mailadmin-core",
  "mailadmin-net",

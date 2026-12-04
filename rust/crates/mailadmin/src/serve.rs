@@ -42,6 +42,7 @@ use crate::secrets::{self, Secrets};
 use crate::settings::Settings;
 use crate::setup_mode::{RestartRequested, serve_setup};
 use mailadmin_backup::run_backups;
+use mailadmin_web::mail_index::run_indexer;
 use mailadmin_web::site_setup::{SiteSetup, SiteSetupParts};
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
@@ -226,6 +227,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 web.server.serve(web.listener, requested(stopped.clone())),
                 refresh_checks(web.domains, requested(stopped.clone())),
                 retry_setups(web.dns_setup, requested(stopped.clone())),
+                run_indexer(web.store, requested(stopped.clone())),
                 run_monitors(web.monitor, requested(stopped.clone()))
             );
         }
@@ -316,6 +318,8 @@ struct Web {
     domains: DomainsDesk,
     dns_setup: DnsSetup,
     monitor: Monitor,
+    /// For the webmail's indexer.
+    store: Arc<Mutex<Store>>,
 }
 
 /// The dashboard over the shared store, hasher and certificate, with the embedded web UI.
@@ -418,6 +422,7 @@ fn web_server(
         domains,
         dns_setup,
         monitor,
+        store,
     })
 }
 
