@@ -33,6 +33,7 @@ use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::http::{Assets, Boundary, BoundaryLimits, HttpsServer, HttpsSettings, router};
 use mailadmin_web::mailboxes::Creation;
 use mailadmin_web::monitor::{Monitor, MonitorParts};
+use mailadmin_web::site_setup::{SiteSetup, SiteSetupParts};
 use serde_json::{Value, json};
 
 const HOST: &str = "localhost:8765";
@@ -178,6 +179,15 @@ fn fixed_code_body(bytes: &[u8]) -> Option<serde_json::Map<String, Value>> {
     let is_fixed = fields.get("factor")?.as_str() == Some("totp")
         && fields.get("code")?.as_str() == Some(PREVIEW_CODE);
     is_fixed.then_some(fields)
+}
+
+/// The VM's public address in the fixture (a documentation address).
+struct FixedAddress;
+
+impl mailadmin_net::ExternalAddress for FixedAddress {
+    fn current(&self) -> mailadmin_net::Pending<'_, std::net::Ipv4Addr> {
+        Box::pin(async { Ok(std::net::Ipv4Addr::new(203, 0, 113, 7)) })
+    }
 }
 
 /// A subdomain only the preview starts with, active and with one mailbox, so the owner sees the
@@ -480,6 +490,36 @@ async fn main() {
         data_directory: data.path().to_owned(),
         backups: true,
     });
+    // A server whose setup is not finished (R9 10.2): the Setup checklist works against the
+    // Cloudflare and Brevo doubles and a fixed public address.
+    let site = mailadmin_store::SiteSettings {
+        primary_domain: PRIMARY.to_owned(),
+        mail_host: MAIL_HOST.to_owned(),
+        admin_host: format!("admin.{MAIL_HOST}"),
+        postmaster: format!("mail@{PRIMARY}"),
+        owner: OWNER.to_owned(),
+        acme_directory: "off".to_owned(),
+        dns_update: false,
+        finished: false,
+    };
+    parts
+        .store
+        .lock()
+        .expect("store")
+        .save_site_settings(&site, now())
+        .expect("site");
+    let (restart, _) = tokio::sync::watch::channel(false);
+    parts.dashboard.site_setup = Some(SiteSetup::new(SiteSetupParts {
+        store: Arc::clone(&parts.store),
+        keys: Arc::clone(&parts.keys),
+        dns: parts.dashboard.dns_setup.clone(),
+        relay: parts.dashboard.relay.clone(),
+        tls: Arc::clone(&tls),
+        data_directory: data.path().to_owned(),
+        https: mailadmin_net::HttpsClient::new(&apis.roots, mailadmin_net::HttpsLimits::default()),
+        address: Arc::new(FixedAddress),
+        restart,
+    }));
     let app = router(
         Boundary::new(HOST, BoundaryLimits::default()),
         parts.dashboard.clone(),

@@ -794,6 +794,31 @@ async function automaticDnsFlows(connection, fixture) {
   assert.equal(answers['auto.rsalehin24.me'], undefined, 'Deleting the domain removed its records');
 }
 
+// The Setup checklist (R9 10.2): Cloudflare is connected by now; the names are pointed at the
+// fixture's address, backups are saved, and finishing waits for a certificate.
+async function setupChecklistFlows(connection) {
+  const steps = `Object.fromEntries([...document.querySelectorAll('.automatic-services li')].map(item => [item.querySelector('.automatic-service').textContent, item.querySelector('.status').textContent]))`;
+  const finishDisabled = `[...document.querySelectorAll('button')].find(button => button.textContent === 'Finish Setup').disabled`;
+  await connection.click({ tag: 'button', name: 'Setup' });
+  await connection.until(`location.pathname === '/setup' && document.querySelector('h1')?.textContent === 'Setup'`);
+  await connection.until(`${steps}['Cloudflare DNS'] === 'Done'`);
+  assert.equal(await connection.read(finishDisabled), true);
+  await connection.click({ tag: 'button', name: 'Point Names Here' });
+  await connection.until(`${steps}['Names: mail.rsalehin24.me, admin.mail.rsalehin24.me'] === 'Done'`);
+  assert.equal(await connection.read(finishDisabled), true, 'Finishing still waits for the certificate');
+  await connection.click({ tag: 'button', name: 'Set Up Backups' });
+  await connection.until(`document.querySelector('#backup-title') !== null`);
+  await connection.fill('R2 endpoint', 'account.r2.cloudflarestorage.com');
+  await connection.fill('Bucket', 'mail-backup');
+  await connection.fill('R2 access key ID', 'synthetic-key-id');
+  await connection.fill('R2 secret access key', 'synthetic-key-secret');
+  await connection.fill('Backup password', 'a synthetic backup password');
+  await connection.click({ tag: 'button', name: 'Save Backups' });
+  await connection.until(`document.querySelector('[role=dialog]') === null && ${steps}['Backups'] === 'Done'`);
+  assert.equal(await connection.read(`document.documentElement.outerHTML.includes('synthetic-key-secret')`), false, 'Secrets are never shown again');
+  await connection.screenshot('setup-checklist');
+}
+
 async function verify(connection, report) {
   const fixture = JSON.parse(await readFile(resolve('build/ui-fixture.json'), 'utf8'));
   report.fixture = fixture.scope;
@@ -819,7 +844,8 @@ async function verify(connection, report) {
   await connection.screenshot('overview');
   // Overview lists every domain; the rail shows labels beside icons and folds to icons only.
   await connection.until(`[...document.querySelectorAll('.overview-domains li')].map(item => item.querySelector('.overview-domain-name').textContent).join() === 'rsalehin24.me'`);
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.rail .nav-item')].slice(0, 3).map(item => item.textContent)`), ['Overview', 'Domains', 'Mailboxes']);
+  // The fixture is a server whose setup is not finished, so Setup comes first (R9 10.2).
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.rail .nav-item')].slice(0, 4).map(item => item.textContent)`), ['Setup', 'Overview', 'Domains', 'Mailboxes']);
   const railWidth = `document.querySelector('.rail').getBoundingClientRect().width`;
   assert.equal(await connection.read(railWidth), 232);
   await connection.click({ tag: 'button', name: 'Hide navigation labels' });
@@ -871,6 +897,7 @@ async function verify(connection, report) {
   assert.equal(await connection.read(`document.querySelectorAll('[role=dialog]').length`), 0);
   await domainsFlows(connection, fixture);
   await automaticDnsFlows(connection, fixture);
+  await setupChecklistFlows(connection);
   assert.deepEqual(violations, [], 'No Content-Security-Policy violations');
 }
 
