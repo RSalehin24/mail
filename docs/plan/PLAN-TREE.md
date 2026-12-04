@@ -115,6 +115,19 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 | 7.14 | Run the whole `tests/integration` and `tests/runtime` suites against the Rust binary | todo | 7.3 to 7.13 | 8 h 0 min | all pass or mapped with reasons | |
 | | **R5 total** | | | 121 h 0 min | | |
 
+## 7b. R5b UI redesign (D-225; brief `docs/archive/FIGMA-BRIEF.md`, owner rules in the UI preferences)
+| Id | Title | Status | Depends | Size | Exit criteria | Decision |
+|---|---|---|---|---|---|---|
+| 7b.1 | `make preview`: the UI fixture for the owner's own Chrome on `https://localhost:8765`, fake data, Brevo unreachable | todo | 7.13 | 1 h 0 min | owner can sign in and click through | answered (D-225) |
+| 7b.2 | Foundations: tokens (green, light and dark), base CSS, inline SVG icon set, app shell (rail on desktop, bar on phone) | todo | 7b.1 | 4 h 0 min | shell at 390, 834, 1280 light and dark | |
+| 7b.3 | Components: button, field, select, checkbox, switch, tabs, dialog, table with pagination, status chip, tooltip, snackbar, loading, empty and error states | todo | 7b.2 | 6 h 0 min | each used by a screen, keyboard and focus work | |
+| 7b.4 | Screens: sign-in, Overview, Mailboxes, mailbox detail and its dialogs | todo | 7b.3 | 6 h 0 min | functions kept | |
+| 7b.5 | Screens: Forwarding, Incoming, Outgoing, sending history | todo | 7b.3 | 4 h 0 min | functions kept | |
+| 7b.6 | Screens: Deleted and Protected, Backups, Server, Settings (Security, Outgoing provider, Domains) | todo | 7b.3 | 6 h 0 min | functions kept | |
+| 7b.7 | Remove MUI and Emotion; browser checks moved to the new markup; lint, typecheck, reads, `make browser`; screenshots at 390, 834, 1280 light and dark | todo | 7b.4 to 7b.6 | 4 h 0 min | all pass | |
+| 7b.8 | Owner review rounds and fixes | todo | 7b.7 | open | owner says the UI is final | owner |
+| | **R5b total** | | | 31 h 0 min + review | | |
+
 ## 8. R6 First deployment (08 section 5; no shadow period, D-145)
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
