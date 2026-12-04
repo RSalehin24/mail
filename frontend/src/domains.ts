@@ -6,7 +6,11 @@ export interface DomainRecord { check: string; where: string; type: string; name
 export interface MailDomain {
   name: string; primary: boolean; state: 'pending' | 'active'; created: number; checked_at: number | null;
   mailboxes: number; checks: Record<string, DomainCheck>; records: DomainRecord[];
+  // Automatic Cloudflare and Brevo setup (7.15): `manual` when no Cloudflare token was saved.
+  setup: 'manual' | 'publishing' | 'authenticating' | 'done' | 'failed'; setup_error: string;
 }
+// `GET /api/settings/dns`: whether new subdomains can be set up automatically (secrets never sent).
+export interface DnsStatus { configured: boolean; zone_id: string | null; brevo_key_saved: boolean; revision: number }
 export interface DomainList { primary: string; reserved_labels: string[]; domains: MailDomain[] }
 export interface DomainChoice { name: string; pending: boolean; label: string }
 

@@ -28,6 +28,7 @@ use mailadmin_core::{Address, Secret};
 use mailadmin_net::{Answer, DomainDns, Lookup, TlsSource};
 use mailadmin_store::{BackupRun, RecoveryPolicy, SnapshotRow};
 use mailadmin_web::TotpSecret;
+use mailadmin_web::dns_setup::{ApiAddresses, DnsSetup, SetupParts};
 use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::http::{Assets, Boundary, BoundaryLimits, HttpsServer, HttpsSettings, router};
 use mailadmin_web::mailboxes::Creation;
@@ -429,7 +430,8 @@ async fn main() {
     let build = root.join("build");
     std::fs::create_dir_all(&build).expect("build directory");
     let dns_file = build.join("fixture-dns.json");
-    std::fs::write(&dns_file, default_dns(preview).to_string()).expect("fixture DNS");
+    let dns_answers = default_dns(preview);
+    std::fs::write(&dns_file, dns_answers.to_string()).expect("fixture DNS");
     let data = tempfile::tempdir().expect("data directory");
     // The relay client trusts only the fake Brevo's certificate.
     let roots = Arc::clone(&brevo.settings.tls);
@@ -437,9 +439,34 @@ async fn main() {
     let (mut parts, token) = support::awaiting_setup_for(data.path(), (assets, roots, OWNER));
     parts.dashboard.domains = DomainsDesk::new(
         Arc::clone(&parts.store),
-        Arc::new(FileDns(dns_file)),
+        Arc::new(FileDns(dns_file.clone())),
         (PRIMARY, MAIL_HOST),
     );
+    // Automatic DNS (7.15) goes to test doubles of Cloudflare and Brevo, which take any token
+    // and key and write what they publish into the fixture's DNS answers.
+    let fake = support::fake_apis::Fake {
+        dns_file: Some(dns_file.clone()),
+        dns_base: dns_answers,
+        ..support::fake_apis::Fake::default()
+    };
+    let doubles = data.path().join("fake-apis");
+    std::fs::create_dir_all(&doubles).expect("fake API directory");
+    let apis =
+        support::fake_apis::serve_fake_apis(&doubles, Arc::new(std::sync::Mutex::new(fake))).await;
+    parts.dashboard.dns_setup = DnsSetup::new(SetupParts {
+        store: Arc::clone(&parts.store),
+        keys: Arc::clone(&parts.keys),
+        relay: parts.dashboard.relay.clone(),
+        https: mailadmin_net::HttpsClient::new(
+            &apis.roots,
+            mailadmin_web::relay_desk::QUOTA_LIMITS,
+        ),
+        mail_host: MAIL_HOST.to_owned(),
+    })
+    .with_apis(ApiAddresses {
+        cloudflare: Some(format!("{}/client/v4", apis.base)),
+        brevo: Some(format!("{}/v3", apis.base)),
+    });
     let certificate = support::relay_support::tls_support::certificates::certificate_for_days(
         data.path(),
         ("localhost", CERTIFICATE_DAYS),

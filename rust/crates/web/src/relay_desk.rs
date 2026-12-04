@@ -387,6 +387,12 @@ impl RelayDesk {
         parse_quota(&reply.body).map(Some)
     }
 
+    /// The saved Brevo API key, if one is saved (7.15: Brevo domain setup).
+    pub fn brevo_api_key(&self) -> Result<Option<Secret<String>>, DeskError> {
+        let key = self.api_key()?;
+        Ok((!key.is_empty()).then(|| Secret::new(key)))
+    }
+
     fn api_key(&self) -> Result<String, DeskError> {
         let Some(saved) = self.lock()?.relay()? else {
             return Ok(String::new());

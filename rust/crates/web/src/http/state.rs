@@ -15,6 +15,7 @@ use super::assets::Assets;
 use super::error::ApiError;
 use super::server::ClientAddress;
 use crate::backups::BackupsDesk;
+use crate::dns_setup::DnsSetup;
 use crate::domains::DomainsDesk;
 use crate::forwarding::ForwardingDesk;
 use crate::mailboxes::Mailboxes;
@@ -42,6 +43,8 @@ pub struct Dashboard {
     pub forwarding: ForwardingDesk,
     /// Domains and their checks.
     pub domains: DomainsDesk,
+    /// Automatic DNS and Brevo setup of subdomains (7.15).
+    pub dns_setup: DnsSetup,
     /// Host numbers and alerts.
     pub monitor: Monitor,
     /// Deleted mailboxes.

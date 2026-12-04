@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     MONITOR_SCHEMA,
     RECOVERY_SCHEMA,
     BACKUP_SCHEMA,
+    DNS_AUTOMATION_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -289,6 +290,29 @@ CREATE TABLE backup_snapshots (
 );
 ";
 
+/// Automatic DNS for subdomains (7.15, D-231, D-232): the Cloudflare zone and its sealed
+/// DNS-edit token, the records the server created for each domain (deleting the domain removes
+/// exactly those), and how far each domain's setup has come.
+const DNS_AUTOMATION_SCHEMA: &str = "
+CREATE TABLE dns_provider (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    zone_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    revision INTEGER NOT NULL
+);
+CREATE TABLE domain_dns_records (
+    domain TEXT NOT NULL REFERENCES domains (name),
+    record_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    PRIMARY KEY (domain, record_id)
+);
+ALTER TABLE domains ADD COLUMN setup TEXT NOT NULL DEFAULT 'manual'
+    CHECK (setup IN ('manual', 'publishing', 'authenticating', 'done', 'failed'));
+ALTER TABLE domains ADD COLUMN setup_error TEXT NOT NULL DEFAULT '';
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -334,7 +358,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 11);
+        assert_eq!(read("PRAGMA user_version"), 12);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
@@ -343,5 +367,6 @@ mod tests {
         assert_eq!(read("SELECT count(*) FROM outbound"), 0);
         assert_eq!(read("SELECT count(*) FROM forwarding_rules"), 0);
         assert_eq!(read("SELECT count(*) FROM sessions"), 0);
+        assert_eq!(read("SELECT count(*) FROM domain_dns_records"), 0);
     }
 }

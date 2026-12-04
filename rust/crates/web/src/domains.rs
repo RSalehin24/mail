@@ -448,6 +448,8 @@ pub fn domain_json(domain: &DomainRow) -> Value {
         "created": domain.created,
         "checked_at": domain.checked_at,
         "mailboxes": domain.mailboxes,
+        "setup": domain.setup,
+        "setup_error": domain.setup_error,
         "checks": report.get("checks").cloned().unwrap_or(Value::Object(unchecked)),
         "records": report.get("records").cloned().unwrap_or_else(|| json!([])),
     })

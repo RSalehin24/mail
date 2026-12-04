@@ -1,6 +1,7 @@
 //! All network I/O: listeners, TLS, connection limits and timeouts. The protocol rules live in
 //! pure crates; this one only moves bytes and carries out what they ask for.
 
+mod brevo_domains;
 mod certificate;
 mod changes;
 mod cloudflare;
@@ -24,9 +25,12 @@ mod spool;
 mod submission;
 mod tls;
 
+pub use brevo_domains::{BrevoDomain, BrevoDomains, BrevoError, BrevoRecord};
 pub use certificate::not_after;
 pub use changes::Changes;
-pub use cloudflare::{ARecord, CloudflareDns, CloudflareError, is_cloudflare_id};
+pub use cloudflare::{
+    ARecord, CloudflareDns, CloudflareError, DnsRecord, NewRecord, is_cloudflare_id,
+};
 pub use connection::Timeouts;
 pub use delivery::{Delivery, Incoming};
 pub use domain_dns::{Answer, DomainDns, Lookup, SystemDns};

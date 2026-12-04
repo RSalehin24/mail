@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod client;
+pub mod fake_apis;
 #[path = "../../../net/tests/relay_support/mod.rs"]
 pub mod relay_support;
 
@@ -17,6 +18,7 @@ use mailadmin_net::TlsSource;
 use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
 use mailadmin_store::{RelayChange, Store};
 use mailadmin_web::backups::BackupsDesk;
+use mailadmin_web::dns_setup::{DnsSetup, SetupParts};
 use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
@@ -206,6 +208,13 @@ fn over(
         data_directory: directory.to_owned(),
         backups: false,
     });
+    let dns_setup = DnsSetup::new(SetupParts {
+        store: Arc::clone(&store),
+        keys: Arc::clone(&keys),
+        relay: relay.clone(),
+        https: HttpsClient::new(&roots, QUOTA_LIMITS),
+        mail_host: HOST.to_owned(),
+    });
     let dashboard = Dashboard {
         assets,
         auth,
@@ -217,6 +226,7 @@ fn over(
             Arc::clone(&dns) as Arc<dyn DomainDns>,
             (DOMAIN, HOST),
         ),
+        dns_setup,
         monitor,
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         backups: BackupsDesk::new(Arc::clone(&store)),

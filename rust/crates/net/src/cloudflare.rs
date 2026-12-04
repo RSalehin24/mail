@@ -1,6 +1,6 @@
-//! Cloudflare's DNS API for one zone (the boot address update now, ACME DNS-01 in 7.1), with
-//! the zone DNS-edit token (D-191). Replies are read for what is needed; the token never
-//! appears in an error.
+//! Cloudflare's DNS API for one zone (the boot address update, a subdomain's records in 7.15,
+//! ACME DNS-01 in 7.1), with the zone DNS-edit token (D-191, D-232). Replies are read for what
+//! is needed; the token never appears in an error.
 
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -12,6 +12,8 @@ use crate::{HttpsClient, HttpsError};
 const API: &str = "https://api.cloudflare.com/client/v4";
 /// Cloudflare's zone and record identifiers: 32 lower-case hex digits.
 const ID_LENGTH: usize = 32;
+const NOT_FOUND: u16 = 404;
+const MAX_NAME_LENGTH: usize = 253;
 
 /// One A record as Cloudflare has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,32 @@ pub struct ARecord {
     pub ttl: u64,
     /// Whether Cloudflare proxies it.
     pub proxied: bool,
+}
+
+/// Any DNS record as Cloudflare has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsRecord {
+    /// Cloudflare's identifier.
+    pub id: String,
+    /// `MX`, `TXT`, `CNAME`, ...
+    pub kind: String,
+    /// The full name.
+    pub name: String,
+    /// The value.
+    pub content: String,
+}
+
+/// A record to create (TTL automatic, never proxied).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRecord {
+    /// `MX`, `TXT` or `CNAME`.
+    pub kind: String,
+    /// The full name.
+    pub name: String,
+    /// The value.
+    pub content: String,
+    /// The MX priority.
+    pub priority: Option<u16>,
 }
 
 /// Why the API could not be used.
@@ -46,6 +74,7 @@ pub enum CloudflareError {
 #[derive(Debug, Clone)]
 pub struct CloudflareDns {
     https: HttpsClient,
+    api: String,
     zone: String,
     token: Secret<String>,
 }
@@ -65,8 +94,64 @@ impl CloudflareDns {
     pub fn new(https: HttpsClient, zone: &str, token: Secret<String>) -> Self {
         Self {
             https,
+            api: API.to_owned(),
             zone: zone.to_owned(),
             token,
+        }
+    }
+
+    /// The same API at another address (a test double).
+    #[must_use]
+    pub fn with_api(mut self, api: &str) -> Self {
+        api.clone_into(&mut self.api);
+        self
+    }
+
+    /// Every record named exactly `name`, of any type.
+    pub async fn records(&self, name: &str) -> Result<Vec<DnsRecord>, CloudflareError> {
+        if !is_record_name(name) {
+            return Err(CloudflareError::Unexpected);
+        }
+        let reply = self
+            .call("GET", &format!("dns_records?name={name}&per_page=50"), None)
+            .await?;
+        let records = parse_any(&reply)?;
+        if records.iter().any(|record| record.name != name) {
+            return Err(CloudflareError::Unexpected);
+        }
+        Ok(records)
+    }
+
+    /// Creates `record`; returns its identifier.
+    pub async fn create(&self, record: &NewRecord) -> Result<String, CloudflareError> {
+        let mut body = json!({
+            "type": record.kind, "name": record.name, "content": record.content,
+            "ttl": 1, "proxied": false,
+        });
+        if let (Some(priority), Some(fields)) = (record.priority, body.as_object_mut()) {
+            fields.insert("priority".to_owned(), json!(priority));
+        }
+        let reply = self.call("POST", "dns_records", Some(&body)).await?;
+        reply
+            .get("result")
+            .and_then(|result| result.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| is_cloudflare_id(id))
+            .map(str::to_owned)
+            .ok_or(CloudflareError::Unexpected)
+    }
+
+    /// Deletes the record `id`; one already gone counts as deleted.
+    pub async fn delete(&self, id: &str) -> Result<(), CloudflareError> {
+        if !is_cloudflare_id(id) {
+            return Err(CloudflareError::Unexpected);
+        }
+        match self
+            .call("DELETE", &format!("dns_records/{id}"), None)
+            .await
+        {
+            Ok(_) | Err(CloudflareError::Refused(NOT_FOUND)) => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
@@ -105,7 +190,7 @@ impl CloudflareDns {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, CloudflareError> {
-        let uri = format!("{API}/zones/{}/{path}", self.zone);
+        let uri = format!("{}/zones/{}/{path}", self.api, self.zone);
         let bytes = body.map(Value::to_string).unwrap_or_default();
         let request = hyper::Request::builder()
             .method(method)
@@ -128,7 +213,38 @@ impl CloudflareDns {
     }
 }
 
-/// The records of a list reply.
+/// A DNS name as it may be put in a query string: lower-case letters, digits, `-`, `_` and
+/// dots, at most 253 characters (`_`-names such as DKIM keys are not host names).
+fn is_record_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_LENGTH
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
+        })
+}
+
+/// The records of a list reply, of any type.
+fn parse_any(reply: &Value) -> Result<Vec<DnsRecord>, CloudflareError> {
+    let items = reply
+        .get("result")
+        .and_then(Value::as_array)
+        .ok_or(CloudflareError::Unexpected)?;
+    items
+        .iter()
+        .map(|item| {
+            let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(DnsRecord {
+                id: text("id").filter(|id| is_cloudflare_id(id))?,
+                kind: text("type")?,
+                name: text("name")?,
+                content: text("content")?,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or(CloudflareError::Unexpected)
+}
+
+/// The A records of a list reply.
 fn parse_records(reply: &Value) -> Result<Vec<ARecord>, CloudflareError> {
     let items = reply
         .get("result")
@@ -190,6 +306,28 @@ mod tests {
         ] {
             assert_eq!(parse_records(&reply), Err(CloudflareError::Unexpected));
         }
+    }
+
+    #[test]
+    fn a_list_of_any_records_gives_each_type() {
+        let reply = json!({ "success": true, "result": [
+            { "id": ID, "type": "MX", "name": "library.rsalehin24.me", "content": "mail.rsalehin24.me" },
+            { "id": ID, "type": "TXT", "name": "library.rsalehin24.me", "content": "v=spf1 ~all" },
+        ]});
+        let kinds: Vec<String> = parse_any(&reply)
+            .expect("records")
+            .into_iter()
+            .map(|record| record.kind)
+            .collect();
+        assert_eq!(kinds, ["MX", "TXT"]);
+        assert!(is_record_name("brevo1._domainkey.library.rsalehin24.me"));
+        assert!(!is_record_name("a&b") && !is_record_name("") && !is_record_name("A.example"));
+        assert_eq!(
+            parse_any(
+                &json!({ "success": true, "result": [{ "id": "x", "type": "MX", "name": "a", "content": "b" }] })
+            ),
+            Err(CloudflareError::Unexpected)
+        );
     }
 
     #[test]

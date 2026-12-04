@@ -745,6 +745,50 @@ async function domainsFlows(connection, fixture) {
   assert.equal(await connection.read(STORED_DATA), 0);
 }
 
+// Re-authenticates with the master password and recovery code `code` when a change asks for it.
+async function reauthenticateIfAsked(connection, fixture, code) {
+  await connection.until(`document.querySelector('#reauth-title') !== null || document.querySelector('[role=dialog]') === null`);
+  if (await connection.read(`document.querySelector('#reauth-title') === null`)) return;
+  await connection.fill('Master password', fixture.password);
+  await connection.click({ tag: 'button', name: 'Verify password' });
+  await connection.until(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Recovery code')`);
+  await connection.click({ tag: 'button', name: 'Recovery code' });
+  await connection.fill('Recovery code', code);
+  await connection.click({ tag: 'button', name: 'Verify second factor' });
+}
+
+// Automatic DNS (7.15, D-232): with Cloudflare connected, a new subdomain gets its records
+// (the fixture's Cloudflare double writes them into its DNS answers); deleting it takes them away.
+async function automaticDnsFlows(connection, fixture) {
+  const token = 'synthetic-cloudflare-token';
+  await openDomains(connection);
+  await connection.until(`document.body.textContent.includes('Cloudflare not connected')`);
+  await connection.click({ tag: 'button', name: 'Connect Cloudflare' });
+  await connection.until(`document.querySelector('#cloudflare-title') !== null`);
+  await connection.fill('Zone ID', '0123456789abcdef0123456789abcdef');
+  await connection.fill('API Token', token);
+  await connection.click({ tag: 'button', name: 'Save' });
+  await reauthenticateIfAsked(connection, fixture, fixture.recovery_codes.at(-4));
+  await connection.until(`document.querySelector('[role=dialog]') === null && document.body.textContent.includes('Cloudflare connected')`);
+  assert.equal(await connection.read(`document.documentElement.outerHTML.includes('${token}')`), false, 'The token is never shown again');
+  await addDomain(connection, fixture, 'auto');
+  const auto = DOMAIN_ROW('auto.rsalehin24.me');
+  // No Brevo API key in this run: Cloudflare is done, Brevo is left to the owner.
+  await connection.until(`${auto}?.textContent.includes('Brevo Needed') === true`);
+  await delay(5500);
+  await connection.click({ tag: 'button', name: 'Check Again auto.rsalehin24.me' });
+  await connection.until(`${CHECK_NAMES(auto)}.includes('MX: ok') && ${CHECK_NAMES(auto)}.includes('SPF: ok')`);
+  await connection.screenshot('domains-automatic');
+  await connection.click({ tag: 'button', name: 'Delete Domain auto.rsalehin24.me' });
+  await connection.until(`document.querySelector('#delete-domain-title') !== null`);
+  await connection.fill('Type the domain name to confirm', 'auto.rsalehin24.me');
+  await connection.click({ tag: 'button', name: 'Delete Domain' });
+  await reauthenticateIfAsked(connection, fixture, fixture.recovery_codes.at(-5));
+  await connection.until(`document.querySelector('[role=dialog]') === null && ${auto} === undefined`);
+  const answers = JSON.parse(await readFile(resolve('build/fixture-dns.json'), 'utf8'));
+  assert.equal(answers['auto.rsalehin24.me'], undefined, 'Deleting the domain removed its records');
+}
+
 async function verify(connection, report) {
   const fixture = JSON.parse(await readFile(resolve('build/ui-fixture.json'), 'utf8'));
   report.fixture = fixture.scope;
@@ -811,6 +855,7 @@ async function verify(connection, report) {
   await connection.until(`document.querySelector('h1')?.textContent === 'Welcome back'`);
   assert.equal(await connection.read(`document.querySelectorAll('[role=dialog]').length`), 0);
   await domainsFlows(connection, fixture);
+  await automaticDnsFlows(connection, fixture);
   assert.deepEqual(violations, [], 'No Content-Security-Policy violations');
 }
 

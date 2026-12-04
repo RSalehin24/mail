@@ -86,7 +86,7 @@ function OutgoingSettings({ authorize, notify }: Pick<Props, 'authorize' | 'noti
       ]}/>
       <Field label="Brevo SMTP login" value={username} onChange={edited(setUsername)}/>
       <Field label="Brevo SMTP key" type="password" autoComplete="new-password" value={credential} onChange={edited(setCredential)}/>
-      <Field label="Optional Brevo API key" type="password" autoComplete="new-password" value={apiKey} onChange={edited(setApiKey)}/>
+      <Field label="Brevo API key" type="password" autoComplete="new-password" value={apiKey} onChange={edited(setApiKey)} hint="Optional; lets new subdomains be set up in Brevo automatically"/>
       <div className="row">
         <Button disabled={dirty || !relay?.configured} onClick={() => { void refreshQuota(); }}>Refresh provider credits</Button><span className="muted small">{quota}</span>
       </div>

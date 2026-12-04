@@ -18,6 +18,7 @@ use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
 use mailadmin_web::backups::BackupsDesk;
+use mailadmin_web::dns_setup::{DnsSetup, SetupParts, retry_setups};
 use mailadmin_web::domains::{DomainsDesk, refresh_checks};
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{
@@ -173,6 +174,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             tokio::join!(
                 web.server.serve(web.listener, requested(stopped.clone())),
                 refresh_checks(web.domains, requested(stopped.clone())),
+                retry_setups(web.dns_setup, requested(stopped.clone())),
                 run_monitors(web.monitor, requested(stopped.clone()))
             );
         }
@@ -250,6 +252,7 @@ struct Web {
     server: HttpsServer,
     listener: TcpListener,
     domains: DomainsDesk,
+    dns_setup: DnsSetup,
     monitor: Monitor,
 }
 
@@ -291,7 +294,7 @@ fn web_server(
     let relay = RelayDesk::new(DeskParts {
         source,
         store: Arc::clone(&store),
-        keys,
+        keys: Arc::clone(&keys),
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
         owner: owner.as_str().to_owned(),
         code_sender: config.postmaster.as_str().to_owned(),
@@ -304,6 +307,13 @@ fn web_server(
         data_directory: config.data_directory.clone(),
         backups: config.backup.is_some(),
     });
+    let dns_setup = DnsSetup::new(SetupParts {
+        store: Arc::clone(&store),
+        keys,
+        relay: relay.clone(),
+        https: HttpsClient::new(&roots, QUOTA_LIMITS),
+        mail_host: config.hostname.clone(),
+    });
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
         auth,
@@ -311,6 +321,7 @@ fn web_server(
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
+        dns_setup: dns_setup.clone(),
         monitor: monitor.clone(),
         recovery,
         backups: BackupsDesk::new(Arc::clone(&store)),
@@ -326,6 +337,7 @@ fn web_server(
         server,
         listener,
         domains,
+        dns_setup,
         monitor,
     })
 }

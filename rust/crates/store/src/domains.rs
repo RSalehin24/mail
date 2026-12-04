@@ -25,9 +25,14 @@ pub struct DomainRow {
     pub mailboxes: i64,
     /// Forwarding rules on it.
     pub rules: i64,
+    /// Automatic DNS setup (7.15): `manual`, `publishing`, `authenticating`, `done` or `failed`.
+    pub setup: String,
+    /// Why the setup failed or waits, empty otherwise.
+    pub setup_error: String,
 }
 
-const COLUMNS: &str = "d.name, d.is_primary, d.state, d.created, d.checked_at, d.last_checks,
+const COLUMNS: &str =
+    "d.name, d.is_primary, d.state, d.created, d.checked_at, d.last_checks, d.setup, d.setup_error,
      (SELECT count(*) FROM accounts a WHERE a.domain = d.name),
      (SELECT count(*) FROM forwarding_rules f WHERE f.address LIKE '%@' || d.name)";
 
@@ -86,6 +91,7 @@ impl Store {
         if found.mailboxes > 0 || found.rules > 0 {
             return Err(StoreError::DomainInUse);
         }
+        transaction.execute("DELETE FROM domain_dns_records WHERE domain = ?1", [name])?;
         transaction.execute("DELETE FROM domains WHERE name = ?1", [name])?;
         audit(&transaction, now, ("domain-remove", "complete"))?;
         transaction.commit()?;
@@ -119,7 +125,9 @@ fn domain_from(row: &Row<'_>) -> rusqlite::Result<DomainRow> {
         created: row.get(3)?,
         checked_at: row.get(4)?,
         last_checks: row.get(5)?,
-        mailboxes: row.get(6)?,
-        rules: row.get(7)?,
+        setup: row.get(6)?,
+        setup_error: row.get(7)?,
+        mailboxes: row.get(8)?,
+        rules: row.get(9)?,
     })
 }

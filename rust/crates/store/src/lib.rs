@@ -8,6 +8,7 @@
 mod accounts;
 mod admin;
 mod backups;
+mod dns_automation;
 mod domains;
 mod error;
 mod files;
@@ -32,6 +33,7 @@ mod store;
 pub use accounts::AccountId;
 pub use admin::{Admin, Expiring, Initialization};
 pub use backups::{BackupRun, SnapshotRow};
+pub use dns_automation::{CreatedRecord, DomainSetup, SavedDnsProvider};
 pub use domains::DomainRow;
 pub use error::StoreError;
 pub use folders::{Folder, FolderId, SPECIAL_FOLDERS};
@@ -53,6 +55,8 @@ pub use store::{RepairReport, Store};
 
 #[cfg(test)]
 mod backup_catalog_tests;
+#[cfg(test)]
+mod dns_automation_tests;
 #[cfg(test)]
 mod domain_tests;
 #[cfg(test)]

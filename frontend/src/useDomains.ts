@@ -35,5 +35,7 @@ export function useDomains(authorize: Authorize, notify: Notify) {
   const add = (name: string, onAdded: () => void) => change(() => api<MailDomain>('/domains', { name }), onAdded, 'Domain added');
   const remove = (name: string, onRemoved: () => void) =>
     change(() => api(`/domains/${encodeURIComponent(name)}`, {}, 'DELETE'), onRemoved, 'Domain removed');
-  return { list, checking, busy, error, load, check, add, remove };
+  const retrySetup = (name: string) =>
+    change(() => api(`/domains/${encodeURIComponent(name)}/setup`, {}), () => {}, 'Setup run again');
+  return { list, checking, busy, error, load, check, add, remove, retrySetup };
 }
