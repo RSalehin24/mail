@@ -51,7 +51,7 @@ Rust application: `make rust-check` and `make rust-musl` (static release build).
 | `make unit` `make integration` | unit and API integration tests |
 | `make reads` | frontend read-path tests |
 | `make build` | the runtime image (pinned Node 24 and Python 3.15 stages, hash-locked wheels) |
-| `make browser` | headless Chrome against a synthetic fixture (set `MAIL_ADMIN_CHROME` for another Chrome) |
+| `make browser` | headless Chrome against the Rust UI fixture (`rust/crates/web/examples/ui_fixture.rs`; set `MAIL_ADMIN_CHROME` for another Chrome) |
 | `make maddy-integration` | real Maddy 0.9.5 fixture ([patched image](tools/maddy-fixture/README.md)), synthetic mail |
 | `make runtime-integration` | the non-root HTTPS image: in-process host and real Maddy, TLS, enrollment, restarts |
 | `make acme-integration` | private ACME with pinned Certbot and Pebble images; pull the references in `tools/fixture_images.py` first |

@@ -1,7 +1,7 @@
 //! Throwaway certificates and a client that trusts exactly them.
 
 #[path = "../certificates/mod.rs"]
-mod certificates;
+pub mod certificates;
 
 use std::sync::Arc;
 

@@ -31,8 +31,9 @@ runtime-integration: build restic
 linux-check: maddy-integration runtime-integration
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/run_linux.py --suite unit
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/run_linux.py --suite integration
-browser: build
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/export_frontend.py
+# The UI in headless Chrome against the Rust router (the `ui_fixture` example: HTTPS, fake DNS, seeded data).
+browser: ui
+	cd rust && cargo build --locked -p mailadmin-web --example ui_fixture
 	node tools/check_browser.mjs
 reads:
 	cd frontend && npm run test:reads

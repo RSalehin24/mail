@@ -5,9 +5,46 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createServer } from 'node:net';
+import { createHmac } from 'node:crypto';
+import { get as httpsGet } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { connect } from './browser_connection.mjs';
+
+// The Rust UI fixture (rust/crates/web/examples/ui_fixture.rs): HTTPS with a throwaway certificate it reports.
+const BASE = 'https://localhost:8765';
+const FIXTURE = resolve('rust/target/debug/examples/ui_fixture');
+
+// A GET that trusts exactly the fixture's certificate.
+function fixtureGet(path, certificate) {
+  return new Promise((done, fail) => {
+    httpsGet(`${BASE}${path}`, { ca: certificate }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => done({ status: response.statusCode, headers: response.headers, body }));
+    }).on('error', fail);
+  });
+}
+
+// The TOTP code (RFC 6238, SHA-1, 6 digits, 30 s) from the base32 secret setup showed, after
+// waiting out the step whose code setup already used (the server refuses a replay).
+async function freshTotpCode(secret, usedStep) {
+  while (Math.floor(Date.now() / 30000) <= usedStep) await delay(250);
+  return totpCode(secret);
+}
+
+function totpCode(secret) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const character of secret) bits += alphabet.indexOf(character).toString(2).padStart(5, '0');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
 
 // Only the theme preference (MUI's mui-* keys) may be stored in the browser; nothing else.
 const STORED_DATA = "Object.keys(localStorage).filter(key => !key.startsWith('mui-')).length + sessionStorage.length";
@@ -65,7 +102,7 @@ async function recoveryControls(connection) {
 async function settingsTabs(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider', 'Domains']);
-  await connection.call('Page.navigate', { url: 'http://localhost:8765/settings?tab=protected' });
+  await connection.call('Page.navigate', { url: `${BASE}/settings?tab=protected` });
   await connection.until(`location.pathname === '/deleted'`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Deleted', 'Protected', 'Configure']);
   await connection.click({ tag: 'button', name: 'Protected' });
@@ -233,9 +270,9 @@ async function mailboxFlows(connection, fixture) {
 
   assert.match(await connection.read(`document.querySelector('.desktop-table tbody time').textContent`), /^(Today|Yesterday|\d{1,2} [A-Z][a-z]{2} \d{4})$/);
 
-  const favicon = await fetch('http://localhost:8765/favicon.svg');
-  assert.equal(favicon.headers.get('content-type').includes('image/svg+xml'), true);
-  assert.equal((await favicon.text()).startsWith('<svg'), true);
+  const favicon = await fixtureGet('/favicon.svg', fixture.certificate);
+  assert.equal(favicon.headers['content-type'].includes('image/svg+xml'), true);
+  assert.equal(favicon.body.startsWith('<svg'), true);
   for (const dark of [false, true]) {
     if (dark) await chooseTheme(connection, 'Dark');
     for (const width of [360, 768, 1280]) {
@@ -261,7 +298,7 @@ async function relayFlows(connection, fixture) {
   await connection.click({ tag: 'button', name: 'Verify password' });
   await connection.until(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Recovery code')`);
   await connection.click({ tag: 'button', name: 'Recovery code' });
-  await connection.fill('Recovery code', fixture.recovery_code);
+  await connection.fill('Recovery code', fixture.recovery_codes.at(-1));
   await connection.click({ tag: 'button', name: 'Verify second factor' });
   await connection.until(`[...document.querySelectorAll('dt')].some(term => term.textContent === 'Saved revision' && term.nextElementSibling?.textContent === '1')`);
   assert.equal(await connection.read(`document.querySelector('input[autocomplete="new-password"]').value`), '');
@@ -416,7 +453,7 @@ async function forwardingAndEmailSettings(connection) {
   await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('.desktop-table tbody')?.textContent.includes('first@example.com')`);
   await connection.call('Page.reload');
   await connection.until(`document.querySelector('.desktop-table tbody')?.textContent.includes('first@example.com')`);
-  await connection.call('Page.navigate',{url:'http://localhost:8765/mailboxes/cloud%40rsalehin24.me/configuration'});
+  await connection.call('Page.navigate',{url:`${BASE}/mailboxes/cloud%40rsalehin24.me/configuration`});
   await connection.until(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Edit forwarding' && !button.disabled)`);
   await connection.click({tag:'button',name:'Edit forwarding'});
   await connection.until(`document.querySelector('[role=dialog] input[type=email]')?.value === 'first@example.com'`);
@@ -524,11 +561,10 @@ async function darkTableHeaders(connection) {
 
 async function verify(connection, report) {
   const fixture = JSON.parse(await readFile(resolve('build/ui-fixture.json'), 'utf8'));
-  report.source_sha256 = fixture.source_sha256;
-  report.frontend_image_id = fixture.frontend_image_id;
+  report.fixture = fixture.scope;
   await connection.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
   await connection.call('Page.enable');
-  await connection.call('Page.navigate', { url: 'http://localhost:8765/backups' });
+  await connection.call('Page.navigate', { url: `${BASE}/backups` });
   await connection.until(`document.querySelector('h1')?.textContent === 'Welcome back'`);
   assert.equal(await connection.read(`document.querySelector('input[type=password]').type`), 'password');
   await connection.screenshot('login');
@@ -536,7 +572,7 @@ async function verify(connection, report) {
   await connection.click({ tag: 'button', name: 'Continue securely' });
   await connection.until(`document.querySelector('h1')?.textContent === 'One more step'`);
   assert.equal(await connection.read(`document.querySelector('input[type=password]') === null`), true);
-  await connection.fill('Digit 1 of 6', fixture.totp);
+  await connection.fill('Digit 1 of 6', await freshTotpCode(fixture.totp_secret, fixture.totp_used_step));
   await connection.click({ tag: 'button', name: 'Verify and sign in' });
   await connection.until(`document.querySelector('h1')?.textContent === 'Overview'`);
   assert.equal(await connection.read('location.pathname'), '/', 'Signing in always opens the Overview, even from a deep link');
@@ -589,17 +625,20 @@ const profile = await mkdtemp(`${tmpdir()}/mail-admin-browser-`);
 const reservation = createServer();
 await new Promise((resolve, reject) => { reservation.once('error', reject); reservation.listen(8765, '127.0.0.1', resolve); });
 await new Promise(resolve => reservation.close(resolve));
-const server = spawn(resolve('.venv/bin/python'), ['tools/serve_fixture.py'], { stdio: 'ignore' });
-for (let attempt = 0; attempt < 100; attempt++) {
+await rm(resolve('build/ui-fixture.json'), { force: true });
+const server = spawn(FIXTURE, [], { stdio: 'ignore' });
+for (let attempt = 0; attempt < 200; attempt++) {
   if (server.exitCode !== null) throw new Error('Synthetic fixture server failed');
-  try { if ((await fetch('http://localhost:8765/api/status')).ok) break; }
-  catch (error) { if (attempt === 99) throw error; }
+  try {
+    const { certificate } = JSON.parse(await readFile(resolve('build/ui-fixture.json'), 'utf8'));
+    if ((await fixtureGet('/api/status', certificate)).status === 200) break;
+  } catch (error) { if (attempt === 199) throw error; }
   await delay(50);
 }
 const executable = process.env.MAIL_ADMIN_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const chrome = spawn(executable, ['--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-background-networking', '--disable-sync', 'about:blank'], { stdio: 'ignore' });
+const chrome = spawn(executable, ['--headless', '--remote-debugging-port=0', '--ignore-certificate-errors', `--user-data-dir=${profile}`, '--no-first-run', '--disable-background-networking', '--disable-sync', 'about:blank'], { stdio: 'ignore' });
 let connection;
-const report = { scope: 'local synthetic UI checks; not HTTPS or release qualification', started_at_utc: new Date().toISOString(), result: 'fail' };
+const report = { scope: 'local synthetic UI checks against the Rust router and embedded-UI files; not release qualification', started_at_utc: new Date().toISOString(), result: 'fail' };
 try {
   connection = await connect(profile);
   await verify(connection, report);

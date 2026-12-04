@@ -102,7 +102,7 @@ pub struct Parts {
 pub fn dashboard(directory: &Path, assets: Arc<Assets>) -> Dashboard {
     let store = Store::open(directory).expect("store");
     let keys = SecretKeys::load_or_create(directory).expect("keys");
-    over((store, directory), keys, (assets, real_roots())).dashboard
+    over((store, directory), keys, (assets, real_roots(), OWNER)).dashboard
 }
 
 fn real_roots() -> Arc<ClientConfig> {
@@ -120,6 +120,14 @@ pub fn awaiting_setup_with(
     directory: &Path,
     (assets, roots): (Arc<Assets>, Arc<ClientConfig>),
 ) -> (Parts, Secret<String>) {
+    awaiting_setup_for(directory, (assets, roots, OWNER))
+}
+
+/// The same, for an owner who signs in with `owner` (the UI fixture uses the UI's address).
+pub fn awaiting_setup_for(
+    directory: &Path,
+    (assets, roots, owner): (Arc<Assets>, Arc<ClientConfig>, &str),
+) -> (Parts, Secret<String>) {
     let mut store = Store::open(directory).expect("store");
     let now = i64::try_from(
         std::time::SystemTime::now()
@@ -130,7 +138,10 @@ pub fn awaiting_setup_with(
     .expect("time");
     let token = issue_setup_token(&mut store, directory, now).expect("token");
     let keys = SecretKeys::load(directory).expect("keys");
-    (over((store, directory), keys, (assets, roots)), token)
+    (
+        over((store, directory), keys, (assets, roots, owner)),
+        token,
+    )
 }
 
 /// Unpadded base32 to bytes, for the secret a setup offer shows.
@@ -158,7 +169,7 @@ pub const DOMAIN: &str = "rsalehin24.me";
 fn over(
     (mut store, directory): (Store, &Path),
     keys: SecretKeys,
-    (assets, roots): (Arc<Assets>, Arc<ClientConfig>),
+    (assets, roots, owner): (Arc<Assets>, Arc<ClientConfig>, &str),
 ) -> Parts {
     store.ensure_primary_domain(DOMAIN, 1).expect("domain");
     let store = Arc::new(Mutex::new(store));
@@ -169,7 +180,7 @@ fn over(
         Arc::clone(&store),
         Arc::clone(&keys),
         Arc::clone(&hasher),
-        OWNER,
+        owner,
     )
     .with_email_codes(&format!("mail@{DOMAIN}"));
     let source = SavedRelaySource::new(
@@ -182,7 +193,7 @@ fn over(
         store: Arc::clone(&store),
         keys: Arc::clone(&keys),
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
-        owner: OWNER.to_owned(),
+        owner: owner.to_owned(),
         code_sender: format!("mail@{DOMAIN}"),
         hostname: HOST.to_owned(),
     });
