@@ -56,10 +56,19 @@ pub async fn relay(script: Script, certified: &str) -> Relay {
 /// A relay that serves `connections` connections one after another; the transcript holds
 /// them all, in order.
 pub async fn relay_serving(script: Script, certified: &str, connections: usize) -> Relay {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    serve_relay(listener, script, (certified, connections))
+}
+
+/// The same on a listener the caller bound (the UI fixture's stand-in for Brevo on 587).
+pub fn serve_relay(
+    listener: TcpListener,
+    script: Script,
+    (certified, connections): (&str, usize),
+) -> Relay {
     let directory = tempfile::tempdir().expect("directory");
     let pair = certificate(directory.path(), certified);
     let tls = Arc::new(TlsSource::from_pem(&pair.chain, &pair.key).expect("tls"));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
     let done = tokio::spawn(async move {
         let mut all = Transcript::default();

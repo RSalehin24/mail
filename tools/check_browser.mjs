@@ -499,16 +499,16 @@ async function incomingDeliveryControls(connection) {
   await connection.click({tag:'button',name:'Incoming'});
   await connection.until(`document.querySelector('h1')?.textContent === 'Incoming delivery'`);
   const panel = 'main';
-  await connection.until(`document.querySelector('${panel} .desktop-table tbody tr button') !== null`);
-  assert.equal(await connection.read(`document.querySelector('${panel} .MuiChip-colorWarning') !== null`), true);
+  // Mail arrives directly (D-200): every mailbox is connected, none needs a Verify button.
+  await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 9`);
+  assert.equal(await connection.read(`document.querySelectorAll('${panel} .desktop-table tbody tr .MuiChip-colorSuccess').length`), 9);
+  assert.equal(await connection.read(`document.querySelector('${panel} .MuiChip-colorWarning') === null && document.querySelector('${panel} .desktop-table tbody tr button') === null`), true);
   await connection.read(`(() => {const select=document.querySelector('${panel} select'); select.value='5'; select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 5`);
   await connection.read(`document.querySelector('${panel} .MuiPagination-root [aria-label="Go to next page"]').click()`);
   await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 4`);
   await connection.click({tag:'button',name:'Refresh delivery'});
   assert.equal(await connection.read(`document.querySelectorAll('${panel} .desktop-table tbody tr').length`),4);
-  await connection.read(`document.querySelector('${panel} .desktop-table tbody tr button').click()`);
-  await connection.until(`document.body.textContent.includes('Delivery verification check queued.')`);
   await connection.call('Page.reload');
   await connection.until(`document.querySelector('h1')?.textContent === 'Incoming delivery' && document.querySelector('main .desktop-table tbody tr') !== null`);
   const mailbox = 'cloud@rsalehin24.me';
@@ -559,11 +559,177 @@ async function darkTableHeaders(connection) {
   assert.equal(contentLeft.size, 1, `Page content must not shift sideways between pages: ${[...contentLeft]}`);
 }
 
+const DOMAIN_ROW = name => `[...document.querySelectorAll('section[aria-label]')].find(section => section.getAttribute('aria-label') === ${JSON.stringify(name)})`;
+const CHECK_NAMES = row => `[...(${row})?.querySelectorAll('[role=img][aria-label*=": "]') ?? []].map(item => item.getAttribute('aria-label'))`;
+
+// The fixture re-reads this file on every lookup (01 section 6.8).
+async function publishDns(records) {
+  const path = resolve('build/fixture-dns.json');
+  const table = JSON.parse(await readFile(path, 'utf8'));
+  await writeFile(path, JSON.stringify({ ...table, ...records }));
+}
+
+// The text of the tooltip a pointer over `selector` opens.
+async function hoverText(connection, selector) {
+  const point = await connection.read(`(() => { const element = ${selector}; element.scrollIntoView({block: 'center'}); const box = element.getBoundingClientRect(); return {x: box.x + box.width / 2, y: box.y + box.height / 2}; })()`);
+  await connection.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await connection.until(`document.querySelector('[role=tooltip]') !== null`);
+  const text = await connection.read(`document.querySelector('[role=tooltip]').textContent`);
+  await connection.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await connection.until(`document.querySelector('[role=tooltip]') === null`);
+  return text;
+}
+
+async function signInWithRecoveryCode(connection, fixture, code) {
+  await connection.fill('Master password', fixture.password);
+  await connection.click({ tag: 'button', name: 'Continue securely' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'One more step'`);
+  await connection.click({ tag: 'button', name: 'Use a recovery code' });
+  await connection.fill('Recovery code', code);
+  await connection.click({ tag: 'button', name: 'Verify and sign in' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Overview'`);
+}
+
+async function openDomains(connection) {
+  await connection.call('Page.navigate', { url: `${BASE}/settings?tab=domains` });
+  await connection.until(`document.querySelector('[role=tab][aria-selected=true]')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
+}
+
+async function addDomain(connection, fixture, label) {
+  await connection.click({ tag: 'button', name: 'Add Domain' });
+  await connection.until(`document.querySelector('#add-domain-title') !== null`);
+  const addDisabled = `[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Add Domain').disabled`;
+  for (const bad of ['mail', 'Mail', 'a.b', 'www', '-x']) {
+    await connection.fill('Subdomain', bad);
+    assert.equal(await connection.read(addDisabled), true, `Add Domain refused for ${bad}`);
+  }
+  await connection.fill('Subdomain', label);
+  assert.equal(await connection.read(`document.querySelector('[role=dialog] [aria-label=Preview]').textContent`), `${label}.rsalehin24.me`);
+  await connection.click({ tag: 'button', name: 'Add Domain' });
+  if (await connection.read(`document.querySelector('#confirm-title') === null`)) await connection.until(`document.querySelector('#confirm-title') !== null || document.querySelector('#add-domain-title') === null`);
+  if (await connection.read(`document.querySelector('#confirm-title') !== null`)) {
+    await connection.fill('Master password', fixture.password);
+    await connection.click({ tag: 'button', name: 'Confirm' });
+  }
+  await connection.until(`document.querySelector('[role=dialog]') === null && ${DOMAIN_ROW(`${label}.rsalehin24.me`)} !== undefined`);
+}
+
+// Settings > Domains, Add and Delete Domain, the Domain select (01 sections 5 and 6.7; no Routing item, D-217).
+async function domainsFlows(connection, fixture) {
+  await signInWithRecoveryCode(connection, fixture, fixture.recovery_codes.at(-2));
+  await connection.call('Browser.grantPermissions', { origin: BASE, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+  // The clipboard needs a focused page, which headless Chrome only has when emulated.
+  await connection.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await openDomains(connection);
+  await connection.call('Page.reload');
+  await connection.until(`document.querySelector('[role=tab][aria-selected=true]')?.textContent === 'Domains' && ${DOMAIN_ROW('rsalehin24.me')} !== undefined`);
+  const primary = DOMAIN_ROW('rsalehin24.me');
+  await connection.click({ tag: 'button', name: 'Check Again rsalehin24.me' });
+  await connection.until(`${CHECK_NAMES(primary)}.join() === 'MX: ok,SPF: ok,DKIM: ok,DMARC: ok'`);
+  assert.equal(await connection.read(`${primary}.textContent.includes('Primary') && ${primary}.textContent.includes('Active')`), true);
+  assert.equal(await connection.read(`${primary}.querySelector('[aria-label^="Delete Domain"]') === null`), true, 'The primary has no Delete');
+  assert.match(await connection.read(`${primary}.querySelector('[aria-label$=" mailboxes"]').getAttribute('aria-label')`), /^[1-9]\d* mailboxes$/);
+  assert.equal(await hoverText(connection, `${primary}.querySelector('[aria-label="SPF: ok"]')`), 'SPF includes Brevo: OK');
+
+  // A new subdomain is pending until its SPF and DKIM records exist.
+  await addDomain(connection, fixture, 'library');
+  const library = DOMAIN_ROW('library.rsalehin24.me');
+  await connection.until(`${library}.textContent.includes('Pending')`);
+  await delay(5500); // the server keeps 5 s between owner checks of one domain
+  await connection.click({ tag: 'button', name: 'Check Again library.rsalehin24.me' });
+  await connection.until(`${CHECK_NAMES(library)}.join() === 'MX: ok,SPF: fail,DKIM: fail,DMARC: ok'`);
+  assert.equal(await hoverText(connection, `${library}.querySelector('[aria-label="DKIM: fail"]')`), 'Brevo DKIM key published: Failed, record missing');
+  if (await connection.read(`${library}.querySelector('code') === null`)) await connection.click({ tag: 'button', name: 'Records To Add' });
+  await connection.until(`${library}.querySelectorAll('code').length === 2`);
+  assert.deepEqual(await connection.read(`[...${library}.querySelectorAll('.MuiChip-label')].map(chip => chip.textContent).filter(text => ['TXT', 'CNAME', 'MX'].includes(text))`), ['TXT', 'CNAME']);
+  await connection.click({ tag: 'button', name: 'Copy TXT value for library.rsalehin24.me' });
+  await connection.until(`navigator.clipboard.readText().then(text => text === ${library}.querySelector('code').textContent)`);
+  // A tooltip left open would keep its position from this width while the layout is measured at others.
+  await connection.read('document.activeElement.blur()');
+  await connection.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await connection.until(`document.querySelector('[role=tooltip]') === null`);
+  for (const width of [360, 768, 1280]) {
+    await connection.call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await connection.read('document.documentElement.scrollWidth <= innerWidth'), true, `No overflow at ${width}`);
+    await connection.screenshot(`domains-${width}`);
+  }
+
+  // Publishing the records makes it active.
+  await publishDns({
+    'library.rsalehin24.me': { mx: ['mail.rsalehin24.me'], txt: ['v=spf1 include:spf.brevo.com ~all'] },
+    'brevo1._domainkey.library.rsalehin24.me': { cname: ['b1.library-rsalehin24-me.dkim.brevo.com'] },
+  });
+  await delay(5500);
+  await connection.click({ tag: 'button', name: 'Check Again library.rsalehin24.me' });
+  await connection.until(`${CHECK_NAMES(library)}.join() === 'MX: ok,SPF: ok,DKIM: ok,DMARC: ok' && ${library}.textContent.includes('Active')`);
+  assert.equal(await connection.read(`${library}.querySelector('code') === null`), true, 'No records to add once every check passes');
+
+  // The Domain select: primary first and preselected; a mailbox on the subdomain.
+  await openMailboxes(connection);
+  await connection.click({ tag: 'button', name: 'New mailbox' });
+  await connection.until(`document.querySelector('[role=dialog] [role=combobox]')?.textContent === 'rsalehin24.me'`);
+  await connection.click({ tag: '[role=combobox]', name: 'rsalehin24.me' });
+  await connection.until(`document.querySelector('[role=listbox]') !== null`);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=option]')].map(option => option.textContent)`), ['rsalehin24.me', 'library.rsalehin24.me']);
+  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'library.rsalehin24.me').click()`);
+  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.fill('Username prefix', 'no-reply');
+  await connection.fill('Mailbox password', 'synthetic no-reply password 42');
+  assert.equal(await connection.read(`document.querySelector('[role=dialog]').textContent.includes('no-reply@library.rsalehin24.me')`), true);
+  await connection.click({ tag: 'button', name: 'Create mailbox' });
+  await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('a[href="/mailboxes/no-reply%40library.rsalehin24.me/details"]') !== null`);
+
+  // A pending domain needs "Create anyway"; a domain with a mailbox cannot be deleted.
+  await openDomains(connection);
+  await addDomain(connection, fixture, 'cloud');
+  await connection.until(`${DOMAIN_ROW('library.rsalehin24.me')}.querySelector('[aria-label="Delete Domain library.rsalehin24.me"]')?.disabled === true`);
+  assert.equal(await hoverText(connection, `${DOMAIN_ROW('library.rsalehin24.me')}.querySelector('[aria-label="Delete Domain library.rsalehin24.me"]').parentElement`), 'Delete its mailboxes first');
+  await openMailboxes(connection);
+  await connection.click({ tag: 'button', name: 'New mailbox' });
+  await connection.until(`document.querySelector('[role=dialog] [role=combobox]')?.textContent === 'rsalehin24.me'`);
+  await connection.click({ tag: '[role=combobox]', name: 'rsalehin24.me' });
+  await connection.until(`[...document.querySelectorAll('[role=option]')].some(option => option.textContent === 'cloud.rsalehin24.me (Pending)')`);
+  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'cloud.rsalehin24.me (Pending)').click()`);
+  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.fill('Username prefix', 'news');
+  await connection.fill('Mailbox password', 'synthetic news password 4242');
+  const createDisabled = `[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Create mailbox').disabled`;
+  await connection.until(`document.querySelector('[role=dialog]').textContent.includes('This domain is not ready yet')`);
+  assert.equal(await connection.read(createDisabled), true, 'Create is blocked for a pending domain');
+  await connection.click({ tag: 'input', name: 'Create anyway' });
+  assert.equal(await connection.read(createDisabled), false);
+  await connection.click({ tag: 'button', name: 'Close' });
+  await connection.until(`document.querySelector('[role=dialog]') === null`);
+
+  // Deleting an unused domain asks for its name, then for re-authentication.
+  await openDomains(connection);
+  await connection.click({ tag: 'button', name: 'Delete Domain cloud.rsalehin24.me' });
+  await connection.until(`document.querySelector('#delete-domain-title') !== null`);
+  const deleteDisabled = `[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Delete Domain').disabled`;
+  await connection.fill('Type the domain name to confirm', 'cloud');
+  assert.equal(await connection.read(deleteDisabled), true);
+  await connection.fill('Type the domain name to confirm', 'cloud.rsalehin24.me');
+  await connection.click({ tag: 'button', name: 'Delete Domain' });
+  await connection.until(`document.querySelector('#reauth-title') !== null`);
+  await connection.fill('Master password', fixture.password);
+  await connection.click({ tag: 'button', name: 'Verify password' });
+  await connection.until(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Recovery code')`);
+  await connection.click({ tag: 'button', name: 'Recovery code' });
+  await connection.fill('Recovery code', fixture.recovery_codes.at(-3));
+  await connection.click({ tag: 'button', name: 'Verify second factor' });
+  await connection.until(`document.querySelector('[role=dialog]') === null && ${DOMAIN_ROW('cloud.rsalehin24.me')} === undefined`);
+  assert.equal(await connection.read(STORED_DATA), 0);
+}
+
 async function verify(connection, report) {
   const fixture = JSON.parse(await readFile(resolve('build/ui-fixture.json'), 'utf8'));
   report.fixture = fixture.scope;
   await connection.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
   await connection.call('Page.enable');
+  // Every Content-Security-Policy violation of the whole run (01 section 7.4); there must be none.
+  const violations = [];
+  connection.events.set('Log.entryAdded', ({ entry }) => { if (/Content.Security.Policy/i.test(entry.text)) violations.push(entry.text); });
+  await connection.call('Log.enable');
   await connection.call('Page.navigate', { url: `${BASE}/backups` });
   await connection.until(`document.querySelector('h1')?.textContent === 'Welcome back'`);
   assert.equal(await connection.read(`document.querySelector('input[type=password]').type`), 'password');
@@ -619,6 +785,8 @@ async function verify(connection, report) {
   await connection.click({ tag: 'button', name: 'Sign out' });
   await connection.until(`document.querySelector('h1')?.textContent === 'Welcome back'`);
   assert.equal(await connection.read(`document.querySelectorAll('[role=dialog]').length`), 0);
+  await domainsFlows(connection, fixture);
+  assert.deepEqual(violations, [], 'No Content-Security-Policy violations');
 }
 
 const profile = await mkdtemp(`${tmpdir()}/mail-admin-browser-`);
@@ -636,7 +804,10 @@ for (let attempt = 0; attempt < 200; attempt++) {
   await delay(50);
 }
 const executable = process.env.MAIL_ADMIN_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const chrome = spawn(executable, ['--headless', '--remote-debugging-port=0', '--ignore-certificate-errors', `--user-data-dir=${profile}`, '--no-first-run', '--disable-background-networking', '--disable-sync', 'about:blank'], { stdio: 'ignore' });
+// Inside tools/browser_sandbox.sh this runs as the namespace's root, where Chrome's own sandbox
+// cannot start; the throwaway profile only ever loads the local fixture.
+const rootOnly = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
+const chrome = spawn(executable, ['--headless', ...rootOnly, '--remote-debugging-port=0', '--ignore-certificate-errors', `--user-data-dir=${profile}`, '--no-first-run', '--disable-background-networking', '--disable-sync', 'about:blank'], { stdio: 'ignore' });
 let connection;
 const report = { scope: 'local synthetic UI checks against the Rust router and embedded-UI files; not release qualification', started_at_utc: new Date().toISOString(), result: 'fail' };
 try {

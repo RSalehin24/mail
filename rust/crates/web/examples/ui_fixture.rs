@@ -2,13 +2,18 @@
 //! router and the built UI over HTTPS on `localhost:8765`, with a throwaway certificate, DNS
 //! answers read from `build/fixture-dns.json` on every lookup (no network), and seeded data.
 //! It writes `build/ui-fixture.json` (password, TOTP secret, recovery codes, certificate).
-//! Loopback only; never a production entry point.
+//! Outgoing mail goes to a fake Brevo on `127.0.0.1:587` (the scripted relay of the Rust tests,
+//! with a throwaway certificate for `smtp-relay.brevo.com` that only this fixture trusts); the
+//! run must be inside `tools/browser_sandbox.sh`, whose private `/etc/hosts` points that name
+//! here and which has no network, so nothing reaches the real Brevo (D-222). Loopback only;
+//! never a production entry point.
 
 #![allow(clippy::expect_used, clippy::print_stdout, clippy::print_stderr)]
 
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use std::net::ToSocketAddrs as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,6 +49,9 @@ const MAILBOXES: [&str; 8] = [
 const PROTECTED: usize = 14;
 const SNAPSHOTS: i64 = 125;
 const DAY: i64 = 86_400;
+/// The relay the UI always saves (`frontend/src/SettingsView.tsx`).
+const BREVO: &str = "smtp-relay.brevo.com";
+const BREVO_PORT: u16 = 587;
 /// Long enough that the certificate monitor sees no expiry problem.
 const CERTIFICATE_DAYS: u32 = 90;
 
@@ -246,15 +254,36 @@ fn write_report(path: &Path, report: &Value) {
         .expect("write report");
 }
 
+/// Refuses to start unless Brevo's name points at this machine: outside the sandbox the
+/// browser run would send through the real Brevo.
+fn require_sandbox() {
+    let addresses: Vec<_> = (BREVO, BREVO_PORT)
+        .to_socket_addrs()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let local = !addresses.is_empty() && addresses.iter().all(|address| address.ip().is_loopback());
+    assert!(
+        local,
+        "{BREVO} must resolve to loopback: run `make browser` (tools/browser_sandbox.sh)"
+    );
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
+    require_sandbox();
+    let brevo_listener = tokio::net::TcpListener::bind(("127.0.0.1", BREVO_PORT))
+        .await
+        .expect("bind the fake Brevo on 587");
+    let script = support::relay_support::Script::default();
+    let brevo = support::relay_support::serve_relay(brevo_listener, script, (BREVO, usize::MAX));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let build = root.join("build");
     std::fs::create_dir_all(&build).expect("build directory");
     let dns_file = build.join("fixture-dns.json");
     std::fs::write(&dns_file, default_dns().to_string()).expect("fixture DNS");
     let data = tempfile::tempdir().expect("data directory");
-    let roots = mailadmin_net::trusted_roots().expect("roots");
+    // The relay client trusts only the fake Brevo's certificate.
+    let roots = Arc::clone(&brevo.settings.tls);
     let assets = ui_assets(&root.join("frontend/dist"));
     let (mut parts, token) = support::awaiting_setup_for(data.path(), (assets, roots, OWNER));
     parts.dashboard.domains = DomainsDesk::new(
