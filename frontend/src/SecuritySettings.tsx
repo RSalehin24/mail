@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, Switch, FormControlLabel, TextField, Typography } from '@mui/material';
 import { LoadingState } from './PageState';
-import LockOutlined from '@mui/icons-material/LockOutlined';
-import ShieldOutlined from '@mui/icons-material/ShieldOutlined';
-import KeyOutlined from '@mui/icons-material/KeyOutlined';
+import { Icon, type IconName } from './icons';
+import { Alert, Button, Field, Switch } from './kit';
+import { Dialog, Tooltip } from './overlays';
 import { ApiError, api, type Authorize, type Enrollment } from './api';
 import { CodeInput, EnrollmentMaterial } from './components';
 
@@ -30,67 +29,72 @@ export function SecuritySettings({ authorize, onRevoked, onDeliverySettings }: {
       } finally { setBusy(false); }
     });
   }
-  const cards = [
-    { id: 'password' as const, title: 'Master password', icon: <LockOutlined/>, description: 'Manage the password you use to sign in to Mail Admin.', action: 'Change password' },
-    { id: 'authenticator' as const, title: 'Authenticator app', icon: <ShieldOutlined/>, description: 'Move two-step verification to a new phone or authenticator app.', action: 'Replace authenticator' },
-    { id: 'recovery' as const, title: 'Recovery codes', icon: <KeyOutlined/>, description: 'Create backup codes for signing in when your authenticator is unavailable.', action: 'Replace recovery codes' },
+  const cards: { id: 'password' | 'authenticator' | 'recovery'; title: string; icon: IconName; hint: string; action: string }[] = [
+    { id: 'password', title: 'Master password', icon: 'LockOutlined', hint: 'The password you sign in with', action: 'Change password' },
+    { id: 'authenticator', title: 'Authenticator app', icon: 'ShieldOutlined', hint: 'Move two-step verification to a new phone or app', action: 'Replace authenticator' },
+    { id: 'recovery', title: 'Recovery codes', icon: 'KeyOutlined', hint: 'Backup codes for when the authenticator is unavailable', action: 'Replace recovery codes' },
   ];
-  return <Box component="section" aria-labelledby="security-heading">
-    <Typography variant="h5" component="h2" id="security-heading" sx={{ mb: .75, fontWeight: 500 }}>Security</Typography>
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 2 }}>
-      {cards.map(card => <Paper variant="outlined" component="section" key={card.id} sx={{ p: 3, borderRadius: 1.5, display: 'flex', flexDirection: 'column', alignItems: 'start' }}>
-        <Avatar variant="rounded" sx={{ bgcolor: 'action.hover', color: 'primary.main', mb: 2 }}>{card.icon}</Avatar>
-        <Typography component="h3" variant="h6" sx={{ mb: 1 }}>{card.title}</Typography>
-        <Button variant="outlined" sx={{ mt: 'auto' }} onClick={() => { setError(''); setDialog(card.id); }}>{card.action}</Button>
-      </Paper>)}
-    </Box>
-    <Paper variant="outlined" sx={{ mt: 3, p: 3, borderRadius: 1.5 }}><Stack spacing={2}>
-      <Typography variant="h6" component="h3">Email verification codes</Typography>
-      {emailError && <Alert severity="error">{emailError}</Alert>}
+  function toggleEmail(checked: boolean) {
+    authorize(async () => {
+      setBusy(true); setEmailError('');
+      try { setEmailAuth(await api<NonNullable<typeof emailAuth>>('/security/email-authentication', { enabled: checked }, 'PUT')); }
+      catch (failure) { if (failure instanceof ApiError && ['recent_authentication_required', 'authentication_required'].includes(failure.code)) throw failure; setEmailError((failure as Error).message); }
+      finally { setBusy(false); }
+    });
+  }
+  function savePassword() {
+    if (validPassword && !busy) perform(async () => { await api('/security/password', { password }); setPassword(''); setConfirmation(''); setDialog(null); onRevoked([]); });
+  }
+  function replaceAuthenticator() {
+    perform(async () => {
+      if (!material) setMaterial(await api<Enrollment>('/security/totp', {}));
+      else { const result = await api<{ recovery_codes: string[] }>('/security/totp', { code }); setMaterial(null); setCode(''); setDialog(null); onRevoked(result.recovery_codes); }
+    });
+  }
+  function replaceCodes() {
+    perform(async () => { const result = await api<{ recovery_codes: string[] }>('/security/recovery-codes', {}); setDialog(null); onRevoked(result.recovery_codes); });
+  }
+  const actions = <><Button kind="quiet" disabled={busy} onClick={close}>Cancel</Button>
+    {dialog === 'password' && <Button kind="primary" type="submit" form="master-password-form" disabled={busy || !validPassword}>Save new password</Button>}
+    {dialog === 'authenticator' && <Button kind="primary" disabled={busy || (!!material && code.replace(/\D/g, '').length !== 6)} onClick={replaceAuthenticator}>{material ? 'Confirm new authenticator' : 'Verify and continue'}</Button>}
+    {dialog === 'recovery' && <Button kind="primary" disabled={busy} onClick={replaceCodes}>Generate new codes</Button>}</>;
+  return <section className="stack" style={{ ['--gap' as string]: '24px' }} aria-labelledby="security-heading">
+    <h2 id="security-heading" className="visually-hidden">Security</h2>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+      {cards.map(card => <section className="panel stack" key={card.id} style={{ ['--gap' as string]: '12px', alignItems: 'flex-start' }}>
+        <span className="auth-icon" style={{ width: 40, height: 40, margin: 0, borderRadius: 10 }}><Icon name={card.icon}/></span>
+        <Tooltip title={card.hint} placement="right"><h3 tabIndex={0} className="help">{card.title}</h3></Tooltip>
+        <Button onClick={() => { setError(''); setDialog(card.id); }}>{card.action}</Button>
+      </section>)}
+    </div>
+    <section className="panel"><div className="stack">
+      <h3>Email verification codes</h3>
+      {emailError && <Alert tone="error">{emailError}</Alert>}
       {!emailAuth && !emailError && <LoadingState label="Loading email authentication settings…"/>}
       {emailAuth && <>
-        <Alert severity={emailAuth.delivery_verified ? 'success' : 'info'}>{emailAuth.delivery_verified ? 'Email delivery verified' : 'Verify outgoing email first. Then a code sent to your email can be used instead of the authenticator app.'}</Alert>
-        <FormControlLabel label="Allow a code by email instead of the authenticator app" control={<Switch checked={emailAuth.enabled} disabled={busy || (!emailAuth.enabled && !emailAuth.delivery_verified)} onChange={(_, checked) => authorize(async () => {
-          setBusy(true); setEmailError('');
-          try { setEmailAuth(await api<NonNullable<typeof emailAuth>>('/security/email-authentication', { enabled: checked }, 'PUT')); }
-          catch (failure) { if (failure instanceof ApiError && ['recent_authentication_required', 'authentication_required'].includes(failure.code)) throw failure; setEmailError((failure as Error).message); }
-          finally { setBusy(false); }
-        })}/>}/>
-        {emailAuth.enabled && !emailAuth.available && <Typography color="warning.main" variant="body2">Verify outgoing email again to use email codes.</Typography>}
+        {emailAuth.delivery_verified ? <Alert tone="success">Email delivery verified</Alert> : <Alert>Verify outgoing email first to allow codes by email.</Alert>}
+        <Switch label="Allow a code by email instead of the authenticator app" checked={emailAuth.enabled} disabled={busy || (!emailAuth.enabled && !emailAuth.delivery_verified)} onChange={toggleEmail}/>
+        {emailAuth.enabled && !emailAuth.available && <p className="small tone-text-warning">Verify outgoing email again to use email codes.</p>}
       </>}
-      <Button variant="outlined" sx={{ alignSelf: 'start' }} onClick={onDeliverySettings}>Verify administrator email delivery</Button>
-    </Stack></Paper>
-    <Dialog open={dialog !== null} onClose={busy ? undefined : close} fullWidth maxWidth="sm" aria-labelledby="security-dialog-title">
-      <DialogTitle id="security-dialog-title">{dialog === 'password' ? 'Change master password' : dialog === 'authenticator' ? 'Replace authenticator app' : 'Replace recovery codes'}</DialogTitle>
-      <DialogContent><Stack spacing={2.5} sx={{ pt: 1 }}>
-        {error && <Alert severity="error">{error}</Alert>}
-        {dialog === 'password' && <Box component="form" id="master-password-form" onSubmit={event => { event.preventDefault(); if (validPassword && !busy) perform(async () => { await api('/security/password', { password }); setPassword(''); setConfirmation(''); setDialog(null); onRevoked([]); }); }}>
-          <Stack spacing={2.5}><Typography color="text.secondary">Choose a new password for your administrator account. Your current sessions will be signed out.</Typography>
-            <TextField autoFocus label="New password" type="password" autoComplete="new-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} helperText="At least 16 characters; at most 1,024 UTF-8 bytes."/>
-            <TextField label="Confirm new password" type="password" autoComplete="new-password" value={confirmation} disabled={busy} onChange={event => setConfirmation(event.target.value)} error={!!confirmation && password !== confirmation} helperText={confirmation && password !== confirmation ? 'Passwords do not match.' : 'Enter the same password again.'}/>
-          </Stack></Box>}
-        {dialog === 'authenticator' && (!material ? <>
-          <Typography>First, verify your identity. Then scan a new setup code with your authenticator app.</Typography>
-          <Alert severity="info">Your current authenticator stays active until you confirm the new code. Confirmation replaces your recovery codes and signs out all sessions.</Alert>
-        </> : <>
-          <Typography variant="subtitle1" sx={{ fontWeight: 500 }}>Set up your new authenticator</Typography>
-          <Typography color="text.secondary">Scan this code, then enter the six-digit code from the new app.</Typography>
-          <EnrollmentMaterial material={material}/><CodeInput value={code} onChange={setCode}/>
-          <Typography variant="caption" color="text.secondary">Setup expires in ten minutes. Wait for a new code if you just used an authenticator code to verify your identity.</Typography>
-        </>)}
-        {dialog === 'recovery' && <>
-          <Typography>Create five new recovery codes to keep somewhere private.</Typography>
-          <Alert severity="warning">All existing recovery codes will stop working. The new codes are shown once, and you will be signed out.</Alert>
-        </>}
-      </Stack></DialogContent>
-      <DialogActions sx={{ p: 3, pt: 1 }}><Button disabled={busy} onClick={close}>Cancel</Button>
-        {dialog === 'password' && <Button variant="contained" type="submit" form="master-password-form" disabled={busy || !validPassword}>Save new password</Button>}
-        {dialog === 'authenticator' && <Button variant="contained" disabled={busy || (!!material && code.replace(/\D/g, '').length !== 6)} onClick={() => perform(async () => {
-          if (!material) setMaterial(await api<Enrollment>('/security/totp', {}));
-          else { const result = await api<{ recovery_codes: string[] }>('/security/totp', { code }); setMaterial(null); setCode(''); setDialog(null); onRevoked(result.recovery_codes); }
-        })}>{material ? 'Confirm new authenticator' : 'Verify and continue'}</Button>}
-        {dialog === 'recovery' && <Button variant="contained" disabled={busy} onClick={() => perform(async () => { const result = await api<{ recovery_codes: string[] }>('/security/recovery-codes', {}); setDialog(null); onRevoked(result.recovery_codes); })}>Generate new codes</Button>}
-      </DialogActions>
-    </Dialog>
-  </Box>;
+      <Button style={{ alignSelf: 'flex-start' }} onClick={onDeliverySettings}>Verify administrator email delivery</Button>
+    </div></section>
+    {dialog && <Dialog title={dialog === 'password' ? 'Change master password' : dialog === 'authenticator' ? 'Replace authenticator app' : 'Replace recovery codes'} titleId="security-dialog-title" onClose={busy ? undefined : close} actions={actions}>
+      <div className="stack" style={{ ['--gap' as string]: '20px' }}>
+        {error && <Alert tone="error">{error}</Alert>}
+        {dialog === 'password' && <form id="master-password-form" className="stack" onSubmit={event => { event.preventDefault(); savePassword(); }}>
+          <Alert>Signs out every session.</Alert>
+          <Field autoFocus label="New password" type="password" autoComplete="new-password" value={password} disabled={busy} onChange={setPassword} hint="At least 16 characters; at most 1,024 UTF-8 bytes"/>
+          <Field label="Confirm new password" type="password" autoComplete="new-password" value={confirmation} disabled={busy} onChange={setConfirmation} error={!!confirmation && password !== confirmation} hint={confirmation && password !== confirmation ? 'Passwords do not match.' : 'Enter the same password again.'}/>
+        </form>}
+        {dialog === 'authenticator' && (!material
+          ? <Alert>Your current authenticator stays active until you confirm the new one. Confirming replaces your recovery codes and signs out every session.</Alert>
+          : <>
+            <h3>Set up your new authenticator</h3>
+            <EnrollmentMaterial material={material}/><CodeInput value={code} onChange={setCode}/>
+            <p className="small muted">Expires in ten minutes. If you just used a code, wait for the next one.</p>
+          </>)}
+        {dialog === 'recovery' && <Alert tone="warning">All existing recovery codes stop working. The five new codes are shown once, and you will be signed out.</Alert>}
+      </div>
+    </Dialog>}
+  </section>;
 }

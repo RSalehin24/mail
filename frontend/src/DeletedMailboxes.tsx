@@ -3,7 +3,8 @@ import { AdminTable } from './AdminTable';
 import { LoadingState } from './PageState';
 import { PaginationControls } from './PaginationControls';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Chip, Stack, Tab, Tabs, Typography } from '@mui/material';
+import { Alert, Button, Chip, Tabs } from './kit';
+import { CommandBlock } from './ui';
 import { api, errorMessage, type Authorize, type Notify } from './api';
 import { type DeletedMailbox } from './RecoveryActions';
 import { RecoverySettings } from './RecoverySettings';
@@ -21,20 +22,20 @@ export function DeletedMailboxes({ authorize, notify, embedded = false }: { auth
     catch (failure) { setError((failure as Error).message); }
   }, [page, size]);
   useEffect(() => { void load(); }, [load]);
-  return <Stack spacing={3}>
-    <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}><Typography variant={embedded ? 'h5' : 'h4'} component={embedded ? 'h2' : 'h1'}>Deleted mailboxes</Typography><Button variant="outlined" onClick={() => { void load(); }}>Refresh</Button></Stack>
-    {error && <Alert severity="error">{error}</Alert>}
+  function choose(value: string) { setTab(value); const url = new URL(location.href); url.searchParams.set('tab', value); history.replaceState(null, '', url); }
+  const heading = embedded ? <h2>Deleted mailboxes</h2> : <h1>Deleted mailboxes</h1>;
+  return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
+    <div className="row spread">{heading}<Button onClick={() => { void load(); }}>Refresh</Button></div>
+    {error && <Alert tone="error">{error}</Alert>}
     {!result && !error && <LoadingState label="Loading deleted mailboxes…"/>}
-    <Tabs value={tab} onChange={(_, value: string) => { setTab(value); const url = new URL(location.href); url.searchParams.set('tab', value); history.replaceState(null, '', url); }} variant="scrollable" aria-label="Deleted mailbox sections">
-      <Tab value="deleted" label="Deleted"/><Tab value="protected" label="Protected"/><Tab value="configure" label="Configure"/>
-    </Tabs>
+    <Tabs value={tab} onChange={choose} label="Deleted mailbox sections" items={[{ value: 'deleted', label: 'Deleted' }, { value: 'protected', label: 'Protected' }, { value: 'configure', label: 'Configure' }]}/>
     {tab === 'configure' && <RecoverySettings authorize={authorize} notify={notify}/>}
     {tab === 'protected' && <RecoverySettings section="protected" authorize={authorize} notify={notify}/>}
     {tab === 'deleted' && <AdminTable columns={['Name', 'Mailbox', 'Deleted At', 'Recovery Deadline', 'Status', 'Restore (run on the VM)']} empty="No deleted mailboxes." rows={(result?.mailboxes ?? []).map(record => ({ key: record.id, cells: [
-      record.display_name || '—', record.email, date(record.deleted_at), record.deletion_pending ? 'Waiting for deletion' : record.retention === 'none' ? 'Not retained' : record.deadline ? date(record.deadline) : 'No expiry',
-      <Stack key="status"><Chip variant="outlined" label={record.state.replaceAll('_', ' ')}/>{record.error && <Typography color="error" variant="caption">{errorMessage(record.error)}</Typography>}</Stack>,
-      record.state === 'deleted' && record.recovery_available ? <Typography key="restore" variant="caption" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>sudo -u mailadmin mailadmin restore-mailbox /var/lib/mailadmin {record.id}</Typography> : '—',
+      record.display_name || '—', <span key="mailbox" className="keep-case">{record.email}</span>, date(record.deleted_at), record.deletion_pending ? 'Waiting for deletion' : record.retention === 'none' ? 'Not retained' : record.deadline ? date(record.deadline) : 'No expiry',
+      <div key="status" className="stack" style={{ ['--gap' as string]: '4px', alignItems: 'center' }}><Chip label={record.state.replaceAll('_', ' ')}/>{record.error && <span className="small tone-text-error">{errorMessage(record.error)}</span>}</div>,
+      record.state === 'deleted' && record.recovery_available ? <CommandBlock key="restore" label={`Restore ${record.email}`} showLabel={false} command={`sudo systemctl stop mailadmin && sudo -u mailadmin /opt/mailadmin/current/mailadmin restore-mailbox /var/lib/mailadmin ${record.id} && sudo systemctl start mailadmin`}/> : '—',
     ] }))}/>}
     {tab === 'deleted' && result && <PaginationControls count={result.total} page={result.page - 1} size={size} onPage={setPage} onSize={value => { setSize(value); setPage(0); }}/>}
-  </Stack>;
+  </div>;
 }

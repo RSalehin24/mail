@@ -2,7 +2,8 @@ import { AdminTable } from './AdminTable';
 import { usePagination } from './PaginationControls';
 import { LoadingState } from './PageState';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Stack, Switch, TextField, Typography, Checkbox } from '@mui/material';
+import { Alert, Button, Checkbox, Field, SelectField, Switch } from './kit';
+import { Dialog } from './overlays';
 import { api, cached, type Authorize, type Notify } from './api';
 import { onListedDomain, type DomainList } from './domains';
 
@@ -61,49 +62,56 @@ export function RecoverySettings({ authorize, notify, section = 'deletion' }: { 
     if (!editing && address in policy.protected) { setError('This mailbox is already protected. Use Edit reason to change it.'); return; }
     savePolicy({ ...policy, protected: { ...policy.protected, [address]: reason.trim() } }, editing ? 'Protection reason saved.' : 'Mailbox protection added.', resetForm);
   }
-  const saveButton = <Button variant="contained" sx={{ alignSelf: 'start' }} disabled={busy || !dirty || (consequential && !acknowledged)} onClick={() => { if (policy) savePolicy(policy, 'Deletion policy saved.'); }}>Save deletion policy</Button>;
-  return <Paper variant="outlined" component="section" sx={{ p: { xs: 2, sm: 3 } }}><Stack spacing={2.5}>
-    <Typography variant="h6">{protecting ? 'Protected Mailboxes' : 'Deletion and Recovery'}</Typography>
-    {(error || loadError) && <Alert severity="error" action={loadError ? <Button onClick={() => { void load(); }}>Retry</Button> : undefined}>{error || loadError}</Alert>}
+  const saveButton = <Button kind="primary" style={{ alignSelf: 'flex-start' }} disabled={busy || !dirty || (consequential && !acknowledged)} onClick={() => { if (policy) savePolicy(policy, 'Deletion policy saved.'); }}>Save deletion policy</Button>;
+  function editReason(address: string, explanation: string) {
+    setEmail(address); setReason(explanation); setEditing(true);
+    form.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); reasonInput.current?.focus({ preventScroll: true });
+  }
+  function removeProtection() {
+    if (!removing || !policy) return;
+    const next = { ...policy.protected }; delete next[removing];
+    savePolicy({ ...policy, protected: next }, 'Mailbox protection removed.', () => { if (email === removing) resetForm(); setRemoving(null); });
+  }
+  const retentionOptions = (permanentAllowed: boolean) => Object.entries(retentionLabels).map(([value, label]) => ({ value, label, disabled: value === 'none' && !permanentAllowed }));
+  return <section className="panel"><div className="stack" style={{ ['--gap' as string]: '20px' }}>
+    <h2>{protecting ? 'Protected Mailboxes' : 'Deletion and Recovery'}</h2>
+    {(error || loadError) && <Alert tone="error" action={loadError ? <Button small onClick={() => { void load(); }}>Retry</Button> : undefined}>{error || loadError}</Alert>}
     {!policy && !loadError && <LoadingState label="Loading deletion policy…"/>}
     {policy && <>
       {!protecting && <>
-      <FormControlLabel control={<Switch checked={policy.enabled} disabled={busy} onChange={(_, checked) => update({ enabled: checked })}/>} label="Enable mailbox deletion"/>
-      <TextField select label="Default retention" value={policy.default_retention} disabled={busy} onChange={event => update({ default_retention: event.target.value as Retention })}>
-        {Object.entries(retentionLabels).map(([value, label]) => <MenuItem value={value} key={value} disabled={value === 'none' && !policy.permanent_deletion_enabled}>{label}</MenuItem>)}
-      </TextField>
-      <FormControlLabel control={<Switch checked={policy.permanent_deletion_enabled} disabled={busy} onChange={(_, checked) => update({ permanent_deletion_enabled: checked, ...(!checked && policy.default_retention === 'none' ? { default_retention: '7_days' as const } : {}) })}/>} label="Allow permanent deletion"/>
+        <Switch checked={policy.enabled} disabled={busy} onChange={checked => update({ enabled: checked })} label="Enable mailbox deletion"/>
+        <SelectField label="Default retention" value={policy.default_retention} disabled={busy} onChange={value => update({ default_retention: value as Retention })} options={retentionOptions(policy.permanent_deletion_enabled)} className="limited"/>
+        <Switch checked={policy.permanent_deletion_enabled} disabled={busy} label="Allow permanent deletion"
+          onChange={checked => update({ permanent_deletion_enabled: checked, ...(!checked && policy.default_retention === 'none' ? { default_retention: '7_days' as const } : {}) })}/>
       </>}
       {protecting && <>
-      <Stack ref={form} direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <TextField label="Mailbox to protect" value={email} disabled={busy || editing} onChange={event => setEmail(event.target.value)} size="small"/>
-        <TextField inputRef={reasonInput} label="Protection reason" value={reason} disabled={busy} onChange={event => setReason(event.target.value)} size="small"/>
-        <Button variant="contained" sx={{ whiteSpace: 'nowrap' }} disabled={busy || !email.trim() || !reason.trim() || (editing && reason.trim() === policy.protected[email])} onClick={saveProtection}>{editing ? 'Save reason' : 'Add protection'}</Button>
-        {editing && <Button disabled={busy} sx={{ whiteSpace: 'nowrap' }} onClick={resetForm}>Cancel edit</Button>}
-      </Stack>
-      <Box>
-        <AdminTable columns={['Mailbox', 'Reason', 'Actions']} empty="No mailboxes are protected." rows={protectedPages.rows.map(([address, explanation]) => ({ key: address, cells: [address, <Typography key="reason" variant="body2" color="text.secondary" title={explanation} noWrap sx={{ maxWidth: 360, '@media(max-width:959px)': { whiteSpace: 'normal', overflow: 'visible', maxWidth: 'none' } }}>{explanation}</Typography>, <Stack key="actions" direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ justifyContent: 'center', alignItems: 'stretch' }}><Button variant="outlined" sx={{ whiteSpace: 'nowrap' }} disabled={busy} onClick={() => { setEmail(address); setReason(explanation); setEditing(true); form.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); reasonInput.current?.focus({ preventScroll: true }); }}>Edit reason</Button><Button variant="outlined" color="error" sx={{ whiteSpace: 'nowrap' }} disabled={busy} aria-label={`Remove protection from ${address}`} onClick={() => { setRemoving(address); setRemovalAcknowledged(false); setError(''); }}>Remove protection</Button></Stack>] }))}/>
-        {protectedPages.controls}
-        {!Object.keys(policy.protected).length && <Typography variant="body2" color="text.secondary">No mailboxes are protected.</Typography>}
-      </Box>
-      <Dialog open={!!removing} onClose={busy ? undefined : () => setRemoving(null)} fullWidth maxWidth="sm" aria-labelledby="remove-protection-title">
-        <DialogTitle id="remove-protection-title">Remove mailbox protection?</DialogTitle>
-        <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
-          {error && <Alert severity="error">{error}</Alert>}
-          <Typography sx={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{removing}</Typography>
-          <Alert severity="warning">This removes only the deletion safeguard. The mailbox and its mail stay intact. The mailbox can then be deleted through its configuration.</Alert>
-          <FormControlLabel control={<Checkbox checked={removalAcknowledged} disabled={busy} onChange={(_, checked) => setRemovalAcknowledged(checked)}/>} label="I understand the consequences of removing this protection."/>
-        </Stack></DialogContent>
-        <DialogActions><Button disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button><Button color="error" variant="contained" disabled={busy || !removalAcknowledged} onClick={() => {
-          if (!removing) return;
-          const next = { ...policy.protected }; delete next[removing];
-          savePolicy({ ...policy, protected: next }, 'Mailbox protection removed.', () => { if (email === removing) resetForm(); setRemoving(null); });
-        }}>Remove protection</Button></DialogActions>
-      </Dialog>
+        <div ref={form} className="row" style={{ alignItems: 'flex-end', ['--gap' as string]: '12px' }}>
+          <Field className="grow" label="Mailbox to protect" value={email} disabled={busy || editing} onChange={setEmail}/>
+          <Field className="grow" inputRef={reasonInput} label="Protection reason" value={reason} disabled={busy} onChange={setReason}/>
+          <Button kind="primary" disabled={busy || !email.trim() || !reason.trim() || (editing && reason.trim() === policy.protected[email])} onClick={saveProtection}>{editing ? 'Save reason' : 'Add protection'}</Button>
+          {editing && <Button kind="quiet" disabled={busy} onClick={resetForm}>Cancel edit</Button>}
+        </div>
+        <div>
+          <AdminTable columns={['Mailbox', 'Reason', 'Actions']} empty="No mailboxes are protected." rows={protectedPages.rows.map(([address, explanation]) => ({ key: address, cells: [
+            <span key="mailbox" className="keep-case">{address}</span>,
+            <span key="reason" className="muted" title={explanation}>{explanation}</span>,
+            <div key="actions" className="row" style={{ justifyContent: 'center' }}>
+              <Button small disabled={busy} onClick={() => editReason(address, explanation)}>Edit reason</Button>
+              <Button small className="danger-outline" disabled={busy} aria-label={`Remove protection from ${address}`} onClick={() => { setRemoving(address); setRemovalAcknowledged(false); setError(''); }}>Remove protection</Button>
+            </div>] }))} footer={protectedPages.controls}/>
+        </div>
+        {removing && <Dialog title="Remove mailbox protection?" titleId="remove-protection-title" onClose={busy ? undefined : () => setRemoving(null)}
+          actions={<><Button kind="quiet" disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button><Button kind="danger" disabled={busy || !removalAcknowledged} onClick={removeProtection}>Remove protection</Button></>}>
+          <div className="stack">
+            {error && <Alert tone="error">{error}</Alert>}
+            <p className="keep-case" style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{removing}</p>
+            <Alert tone="warning">Removes only the deletion safeguard; the mailbox and its mail stay.</Alert>
+            <Checkbox checked={removalAcknowledged} disabled={busy} onChange={setRemovalAcknowledged} label="I understand the consequences of removing this protection."/>
+          </div>
+        </Dialog>}
       </>}
-
-      {!protecting && consequential && <Alert severity="warning"><FormControlLabel control={<Checkbox checked={acknowledged} onChange={(_, checked) => setAcknowledged(checked)}/>} label={protecting ? 'I understand that removing protection can stop operational emails and allow this mailbox to be deleted.' : 'I understand that permanent deletion cannot be restored from a new recovery copy.'}/></Alert>}
+      {!protecting && consequential && <Alert tone="warning"><Checkbox checked={acknowledged} onChange={setAcknowledged} label="I understand that permanent deletion cannot be restored from a new recovery copy."/></Alert>}
       {!protecting && saveButton}
     </>}
-  </Stack></Paper>;
+  </div></section>;
 }

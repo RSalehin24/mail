@@ -3,6 +3,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+const DIALOG_SELECT = "[...document.querySelectorAll('[role=dialog]')].at(-1).querySelector('select')";
+
 export class Connection {
   constructor(socket) {
     this.socket = socket;
@@ -85,6 +87,21 @@ export class Connection {
     await this.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 });
     await this.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 });
     await this.call('Input.insertText', { text });
+  }
+  // The one native select in the open dialog: its option names, its chosen name, and choosing by name.
+  async options() { return this.read(`[...${DIALOG_SELECT}.options].map(option => option.textContent)`); }
+  async selected() { return this.read(`${DIALOG_SELECT}.selectedOptions[0]?.textContent`); }
+  async choose(name) {
+    const chosen = await this.read(`(() => {
+      const select = ${DIALOG_SELECT};
+      const option = [...select.options].find(option => option.textContent === ${JSON.stringify(name)});
+      if (!option || option.disabled) return false;
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    assert.equal(chosen, true, `Enabled option: ${name}`);
+    await this.until(`${DIALOG_SELECT}.selectedOptions[0]?.textContent === ${JSON.stringify(name)}`);
   }
   async screenshot(name) {
     const { data } = await this.call('Page.captureScreenshot', { format: 'png' });

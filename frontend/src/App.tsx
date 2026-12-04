@@ -1,17 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppBar, Box, Button, CssBaseline, Drawer, IconButton, Snackbar,
-  ThemeProvider, Toolbar, Typography } from '@mui/material';
-import MailOutline from '@mui/icons-material/MailOutlineOutlined';
-import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
-import MenuOutlined from '@mui/icons-material/MenuOutlined';
+import { Icon } from './icons';
+import { Alert, Button, IconButton } from './kit';
+import { Drawer, Toast } from './overlays';
 import { ApiError, api, clearSessionData } from './api';
 import { AuthView } from './AuthView';
 import { Dashboard } from './Dashboard';
 import { Overview } from './Overview';
 import { SettingsView } from './SettingsView';
 import { ConfirmPassword, Reauthenticate, RecoveryCodes } from './components';
-import './styles.css';
-import { theme } from './theme';
 import { ThemeToggle } from './ThemeToggle';
 import { navigate, usePath } from './navigation';
 import { MailboxPage } from './MailboxPage';
@@ -32,10 +28,12 @@ export function App() {
   const match = /^\/mailboxes\/([^/]+)\/(details|configuration|connections)$/.exec(path);
   const [toast, setToast] = useState<{ text: string; severity: 'success' | 'error' } | null>(null);
   const notify = useCallback((text: string) => setToast(text ? { text, severity: 'success' } : null), []);
+  const closeToast = useCallback(() => setToast(null), []);
   const [codes, setCodes] = useState<string[]>([]);
   const [reauth, setReauth] = useState(false);
   const [confirmation, setConfirmation] = useState(false);
   const [navigation, setNavigation] = useState(false);
+  const closeNavigation = useCallback(() => setNavigation(false), []);
   const pending = useRef<(() => Promise<void>) | null>(null);
   const checkSession = useCallback(async () => {
     setSessionError(''); setReady(false);
@@ -71,8 +69,8 @@ export function App() {
   function authorize(operation: () => Promise<void>) {
     void execute(operation);
   }
-  const content = !ready ? <Typography color="text.secondary">Checking your session…</Typography>
-    : sessionError ? <Alert severity="error" action={<Button onClick={() => { void checkSession(); }}>Retry</Button>}>Session check unavailable: {sessionError}</Alert>
+  const content = !ready ? <p className="muted">Checking your session…</p>
+    : sessionError ? <Alert tone="error" action={<Button small onClick={() => { void checkSession(); }}>Retry</Button>}>Session check unavailable: {sessionError}</Alert>
     : match ? <MailboxPage key={match[1]} encodedEmail={match[1]} tab={match[2]} authorize={authorize} notify={notify}/>
     : view === 'deleted' ? <DeletedMailboxes authorize={authorize} notify={notify}/>
     : view === 'forwarding' ? <Forwarding authorize={authorize} notify={notify}/>
@@ -83,30 +81,25 @@ export function App() {
     : view === 'settings' ? <SettingsView authorize={authorize} notify={notify} onRevoked={revoke}/>
     : view === 'overview' ? <Overview/>
     : path === '/mailboxes' ? <Dashboard authorize={authorize} notify={notify}/>
-    : <Alert severity="warning">Page not found. <Button onClick={() => navigate('/')}>Go to overview</Button></Alert>;
-  const home = <Box component="a" href="/" onClick={event => { if (authenticated) { event.preventDefault(); navigate('/'); setNavigation(false); } }} aria-label="RSalehin24.ME home" className="brand-link">
-    <Typography component="span" sx={{ fontWeight: 500, fontSize: '1rem' }}>RSalehin24.ME</Typography></Box>;
-  const topBar = <AppBar position="sticky" color="inherit" elevation={0} className={authenticated ? 'top-bar signed-in' : 'top-bar'}>
-    <Toolbar sx={{ minHeight: 64, gap: { xs: 0.5, sm: 1.5 }, px: { xs: 2, md: 3 } }}>
-      {authenticated && <IconButton aria-label="Open navigation" sx={{ display: { xs: 'inline-flex', md: 'none' } }} onClick={() => setNavigation(true)}><MenuOutlined/></IconButton>}
-      {home}<Box sx={{ flexGrow: 1 }}/>
-      <ThemeToggle/>
-      {authenticated && <IconButton aria-label="Sign out" onClick={() => { void execute(async () => { await api('/logout', {}); revoke([]); }); }}><LogoutOutlined/></IconButton>}
-    </Toolbar>
-  </AppBar>;
+    : <Alert tone="warning" action={<Button small onClick={() => navigate('/')}>Go To Overview</Button>}>Page not found.</Alert>;
+  const home = <a href="/" onClick={event => { if (authenticated) { event.preventDefault(); navigate('/'); setNavigation(false); } }} aria-label="RSalehin24.ME home" className="brand-link">RSalehin24.ME</a>;
+  const topBar = <header className={authenticated ? 'top-bar signed-in' : 'top-bar'}>
+    {authenticated && <IconButton label="Open navigation" icon="MenuOutlined" className="menu-button" onClick={() => setNavigation(true)}/>}
+    {home}<span className="grow"/>
+    <ThemeToggle/>
+    {authenticated && <IconButton label="Sign out" icon="LogoutOutlined" onClick={() => { void execute(async () => { await api('/logout', {}); revoke([]); }); }}/>}
+  </header>;
   const signedIn = authenticated || !ready || !!sessionError;
-  return <ThemeProvider theme={theme}><CssBaseline/>
-    <Drawer open={navigation && authenticated} onClose={() => setNavigation(false)} slotProps={{ paper: { className: 'nav-drawer' } }}>
-      <NavigationList current={view} onNavigate={() => setNavigation(false)}/>
-    </Drawer>
-    <Box className="shell">
-      {authenticated && <Box component="aside" className="rail"><Box className="rail-mark" aria-hidden><MailOutline/></Box><NavigationList current={view}/></Box>}
-      <Box className="main">
+  return <>
+    {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation}/></Drawer>}
+    <div className="shell">
+      {authenticated && <aside className="rail"><div className="rail-mark" aria-hidden><Icon name="MailOutlineOutlined" size={24}/></div><NavigationList current={view}/></aside>}
+      <div className="main">
         {topBar}
         {!authenticated && ready && !sessionError ? <AuthView onLogin={() => { setAuthenticated(true); navigate('/'); }} onCodes={setCodes}/>
-          : signedIn && <Box component="main" className="page">{content}</Box>}
-      </Box>
-    </Box>
+          : signedIn && <main className="page">{content}</main>}
+      </div>
+    </div>
     {confirmation && <ConfirmPassword onCancel={() => { pending.current = null; setConfirmation(false); }} onVerified={() => {
       setConfirmation(false); const operation = pending.current; pending.current = null; if (operation) void execute(operation);
     }}/>}
@@ -114,6 +107,6 @@ export function App() {
       setReauth(false); const operation = pending.current; pending.current = null; if (operation) void execute(operation);
     }}/>}
     {codes.length > 0 && <RecoveryCodes codes={codes} onSaved={() => setCodes([])}/>}
-    <Snackbar open={!!toast} autoHideDuration={toast?.severity === 'error' ? 15000 : 9000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}><Alert severity={toast?.severity ?? 'success'} variant="filled" onClose={() => setToast(null)}>{toast?.text}</Alert></Snackbar>
-  </ThemeProvider>;
+    {toast && <Toast text={toast.text} tone={toast.severity} onClose={closeToast}/>}
+  </>;
 }

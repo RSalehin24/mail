@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react';
-import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
+import { Button, Chip } from './kit';
+import { Dialog } from './overlays';
 import { AdminTable } from './AdminTable';
 import { sendingState } from './sendingState';
 import { api, ApiError, type Authorize, type Mailbox, type Notify } from './api';
 
-// Announces progress to screen readers; the visible feedback is each row's status chip.
-const SCREEN_READER_ONLY = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const;
 
 export function SenderVerification({ emails, mailboxes, authorize, notify, onClose, onChanged }: {
   emails: string[]; mailboxes: Mailbox[]; authorize: Authorize; notify: Notify; onClose: () => void; onChanged: () => Promise<void>;
@@ -41,26 +40,23 @@ export function SenderVerification({ emails, mailboxes, authorize, notify, onClo
   // A test can only be confirmed once it was sent, so the Actions column appears only when some row has one.
   const pendingTests = (email: string) => mailboxes.find(value => value.email === email)?.sender_tests?.filter(test => test.accepted && !test.confirmed) ?? [];
   const showActions = emails.some(email => pendingTests(email).length > 0);
-  return <Dialog open fullWidth maxWidth="md" onClose={busy ? undefined : onClose} aria-labelledby="sender-verification-title">
-    <DialogTitle id="sender-verification-title" sx={{ pb: 1 }}>Verify outgoing email</DialogTitle>
-    <DialogContent>
-      <Box role="status" sx={SCREEN_READER_ONLY}>{currentSender && `Sending test from ${currentSender}`}</Box>
-      <AdminTable wideFirst widths={showActions ? ['42%', '30%', '28%'] : ['60%', '40%']} columns={showActions ? ['Mailbox', 'Sending', 'Actions'] : ['Mailbox', 'Sending']} empty="No mailboxes." rows={emails.map(email => {
-        const state = errors[email] ? { color: 'error' as const, label: 'Test failed' } : email === currentSender ? { color: 'warning' as const, label: 'Sending…' } : sendingState(mailboxes.find(value => value.email === email)?.outbound_readiness ?? '');
-        const pending = pendingTests(email);
-        const cells = [email, <Stack key="state" spacing={0.5}><Chip size="small" variant="outlined" color={state.color} label={state.label}/>{errors[email] && <Typography variant="caption" color="error">{errors[email]}</Typography>}</Stack>];
-        if (showActions) cells.push(pending.length ? <Stack key="actions" spacing={1}>{pending.map(test => <Button key={test.id} variant="outlined" disabled={busy} onClick={() => authorize(async () => {
-          setBusy(true);
-          try { await api(`/relay-tests/${test.id}/confirm`, {}); await onChanged(); notify(`Sending verified for ${email}`); }
-          finally { setBusy(false); }
-        })}>I received this email</Button>)}</Stack> : <span key="actions"/>);
-        return { key: email, cells };
-      })}/>
-    </DialogContent>
-    <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={onClose} disabled={busy}>Done</Button>
-      <Button variant="contained" onClick={send} disabled={busy || emails.every(email => sent.includes(email) || mailboxes.find(mailbox => mailbox.email === email)?.sender_tests?.some(test => test.accepted))}>
-        {busy ? 'Working…' : `Send ${emails.length === 1 ? 'test email' : `${emails.length} test emails`}`}
-      </Button>
-    </DialogActions>
+  const finished = emails.every(email => sent.includes(email) || mailboxes.find(mailbox => mailbox.email === email)?.sender_tests?.some(test => test.accepted));
+  const confirm = (email: string, id: string) => authorize(async () => {
+    setBusy(true);
+    try { await api(`/relay-tests/${id}/confirm`, {}); await onChanged(); notify(`Sending verified for ${email}`); }
+    finally { setBusy(false); }
+  });
+  return <Dialog title="Verify outgoing email" titleId="sender-verification-title" size="wide" onClose={busy ? undefined : onClose}
+    actions={<><Button kind="quiet" onClick={onClose} disabled={busy}>Done</Button>
+      <Button kind="primary" onClick={send} disabled={busy || finished}>{busy ? 'Working…' : `Send ${emails.length === 1 ? 'test email' : `${emails.length} test emails`}`}</Button></>}>
+    {/* Announces progress to screen readers; the visible feedback is each row's status chip. */}
+    <div role="status" className="visually-hidden">{currentSender && `Sending test from ${currentSender}`}</div>
+    <AdminTable wideFirst widths={showActions ? ['42%', '30%', '28%'] : ['60%', '40%']} columns={showActions ? ['Mailbox', 'Sending', 'Actions'] : ['Mailbox', 'Sending']} empty="No mailboxes." rows={emails.map(email => {
+      const state = errors[email] ? { color: 'error' as const, label: 'Test failed' } : email === currentSender ? { color: 'warning' as const, label: 'Sending…' } : sendingState(mailboxes.find(value => value.email === email)?.outbound_readiness ?? '');
+      const pending = pendingTests(email);
+      const cells = [<span key="email" className="keep-case">{email}</span>, <div key="state" className="stack" style={{ ['--gap' as string]: '4px', alignItems: 'center' }}><Chip tone={state.color} label={state.label}/>{errors[email] && <span className="small tone-text-error">{errors[email]}</span>}</div>];
+      if (showActions) cells.push(pending.length ? <div key="actions" className="stack" style={{ ['--gap' as string]: '8px' }}>{pending.map(test => <Button key={test.id} disabled={busy} onClick={() => confirm(email, test.id)}>I received this email</Button>)}</div> : <span key="actions"/>);
+      return { key: email, cells };
+    })}/>
   </Dialog>;
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Alert, Button, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, Button } from './kit';
+import { Tooltip } from './overlays';
 import { AdminTable } from './AdminTable';
 import { api, ApiError, type Authorize, type Mailbox, type Notify } from './api';
 import { useDeliveryHistory } from './DeliveryHistoryPagination';
@@ -24,16 +25,16 @@ export function SendingHistory({ mailbox, authorize, notify, onChanged, onSend }
       finally { setBusy(''); }
     });
   }
-  return <Section title="Sending" action={<Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}><StatusDot {...overall}/><Button variant="contained" size="small" onClick={onSend}>Send test email</Button></Stack>}>
-    <Stack spacing={2}>
-      {(error || pages.error) && <Alert severity="error">{error || pages.error}</Alert>}
+  return <Section title="Sending" action={<div className="row" style={{ ['--gap' as string]: '16px' }}><StatusDot {...overall}/><Button kind="primary" small onClick={onSend}>Send test email</Button></div>}>
+    <div className="stack">
+      {(error || pages.error) && <Alert tone="error">{error || pages.error}</Alert>}
       <AdminTable columns={['Date', 'Time', 'Result', 'Action']} empty="No tests yet." footer={pages.controls} rows={pages.rows.map(test => {
         const current = !('revision' in test) || test.revision === mailbox.current_relay_revision;
         return { key: test.id, cells: [formatDate(test.created), formatTime(test.created),
-          <Stack key="result"><StatusDot tone={test.confirmed ? 'success' : test.accepted ? 'warning' : 'error'} label={test.confirmed ? 'Delivered' : test.accepted ? 'Awaiting receipt' : 'Failed'}/>
-            {!current && <Tooltip title="Sent with an earlier outgoing mail setup"><Typography variant="caption" color="text.secondary">Earlier setup</Typography></Tooltip>}</Stack>,
-          !!test.accepted && !test.confirmed && current ? <Button key="confirm" variant="outlined" size="small" disabled={!!busy} onClick={() => confirm(test.id)}>Confirm receipt</Button> : '—'] };
+          <div key="result" className="stack" style={{ ['--gap' as string]: '2px', alignItems: 'center' }}><StatusDot tone={test.confirmed ? 'success' : test.accepted ? 'warning' : 'error'} label={test.confirmed ? 'Delivered' : test.accepted ? 'Awaiting receipt' : 'Failed'}/>
+            {!current && <Tooltip title="Sent with an earlier outgoing mail setup"><span tabIndex={0} className="small muted help">Earlier setup</span></Tooltip>}</div>,
+          !!test.accepted && !test.confirmed && current ? <Button key="confirm" small disabled={!!busy} onClick={() => confirm(test.id)}>Confirm receipt</Button> : '—'] };
       })}/>
-    </Stack>
+    </div>
   </Section>;
 }

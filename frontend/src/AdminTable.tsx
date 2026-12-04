@@ -1,21 +1,36 @@
 import type { ReactNode } from 'react';
-import { Box, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
 
-// `wideFirst`: on phones the first cell (an address) gets its own full-width line and the rest sit side by side without labels.
-export function AdminTable({ columns, rows, empty, footer, widths, wideFirst = false }: { columns: string[]; rows: { key: string; cells: ReactNode[] }[]; empty: string; footer?: ReactNode; widths?: string[]; wideFirst?: boolean }) {
-  return <Paper variant="outlined" className="mailbox-surface">
-    <TableContainer className="desktop-table"><Table className="mailbox-table" sx={widths && { tableLayout: 'fixed' }}>{widths && <colgroup>{widths.map(width => <col key={width + columns.length} style={{ width }}/>)}</colgroup>}<TableHead><TableRow>{columns.map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
-      <TableBody>{rows.map(row => <TableRow hover key={row.key}>{row.cells.map((cell, index) => <TableCell key={columns[index]} sx={{ overflowWrap: 'anywhere' }}>{cell}</TableCell>)}</TableRow>)}</TableBody>
-    </Table></TableContainer>
-    <Box className="mailbox-cards">{rows.map(row => wideFirst
-      ? <Stack key={row.key} spacing={1.5} sx={{ p: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
-        <Box sx={{ overflowWrap: 'anywhere', fontWeight: 500 }}>{row.cells[0]}</Box>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 1 }}>{row.cells.slice(1).map((cell, index) => <Box key={columns[index + 1]}>{cell}</Box>)}</Stack>
-      </Stack>
-      : <Box key={row.key} sx={{ p: 2, borderBottom: '1px solid', borderColor: 'divider', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
-        {row.cells.map((cell, index) => <Box key={columns[index]} sx={{ overflowWrap: 'anywhere', '&:last-child:nth-child(odd)': { gridColumn: '1 / -1' } }}><Typography variant="caption" color="text.secondary">{columns[index]}</Typography><Box>{cell}</Box></Box>)}
-      </Box>)}</Box>
-    {!rows.length && <Typography sx={{ p: 4, textAlign: 'center' }}>{empty}</Typography>}
-    {footer && <Box sx={{ borderTop: '1px solid', borderColor: 'divider' }}>{footer}</Box>}
-  </Paper>;
+interface Row { key: string; cells: ReactNode[] }
+interface Props { columns: string[]; rows: Row[]; empty: string; footer?: ReactNode; widths?: string[]; wideFirst?: boolean }
+
+// A table on wide screens and stacked cards below 960 px. `wideFirst`: on phones the first cell (an address)
+// gets its own full-width line and the rest sit side by side without labels.
+export function AdminTable({ columns, rows, empty, footer, widths, wideFirst = false }: Props) {
+  return <div className="panel flush">
+    <div className="desktop-table table-wrap">
+      <table className="data-table mailbox-table" style={widths && { tableLayout: 'fixed' }}>
+        {widths && <colgroup>{widths.map((width, index) => <col key={columns[index] ?? width} style={{ width }}/>)}</colgroup>}
+        <thead><tr>{columns.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.key}>{row.cells.map((cell, index) => <td key={columns[index]}>{cell}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
+    <div className="mailbox-cards">{rows.map(row => wideFirst ? <WideCard key={row.key} row={row} columns={columns}/> : <LabelledCard key={row.key} row={row} columns={columns}/>)}</div>
+    {!rows.length && <p className="empty muted" style={{ padding: 32, textAlign: 'center' }}>{empty}</p>}
+    {footer}
+  </div>;
+}
+
+function WideCard({ row, columns }: { row: Row; columns: string[] }) {
+  return <div className="card-row stack" style={{ ['--gap' as string]: '12px' }}>
+    <div style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{row.cells[0]}</div>
+    <div className="row spread">{row.cells.slice(1).map((cell, index) => <div key={columns[index + 1]}>{cell}</div>)}</div>
+  </div>;
+}
+
+function LabelledCard({ row, columns }: { row: Row; columns: string[] }) {
+  return <div className="card-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16 }}>
+    {row.cells.map((cell, index) => <div key={columns[index]} style={{ overflowWrap: 'anywhere', gridColumn: index === row.cells.length - 1 && index % 2 === 0 ? '1 / -1' : undefined }}>
+      <span className="small muted">{columns[index]}</span><div>{cell}</div>
+    </div>)}
+  </div>;
 }

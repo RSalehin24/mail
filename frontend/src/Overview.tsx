@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Box, Stack, Tooltip } from '@mui/material';
+import { Alert } from './kit';
+import { Tooltip } from './overlays';
 import { api, cached, type Diagnostics, type Mailbox } from './api';
 import { formatBytes } from './ResourceCharts';
 import { formatAge, formatDate, formatDateTime } from './format';
@@ -38,7 +39,7 @@ export function Overview() {
     api<Mailbox[]>('/accounts').then(setMailboxes).catch(failure => setError((failure as Error).message));
     api<Diagnostics>('/diagnostics').then(setDiagnostics).catch(() => {});
   }, []);
-  if (error && !mailboxes) return <Alert severity="error">{error}</Alert>;
+  if (error && !mailboxes) return <Alert tone="error">{error}</Alert>;
   if (!mailboxes) return <LoadingState label="Loading overview"/>;
   const now = Date.now() / 1000;
   const summary = diagnostics?.host.summary;
@@ -61,8 +62,8 @@ export function Overview() {
     { key: 'memory', label: 'Memory', value: memoryPercent === undefined ? 'Unknown' : `${Math.round(memoryPercent)}%`, detail: summary?.memory_total_bytes === undefined ? undefined : `of ${formatBytes(summary.memory_total_bytes)}`, tone: memoryPercent === undefined ? 'neutral' : usageTone(memoryPercent), to: '/server', meter: memoryPercent },
   ];
   const review = cards.filter(card => card.tone === 'warning' || card.tone === 'error').length;
-  return <Stack spacing={3}>
-    <PageHeader title="Overview" action={<Tooltip placement="left" title={summary ? `Checked ${formatAge(summary.observed_at)}` : 'Waiting for the first check'}><Box><StatusDot tone={review ? 'warning' : 'success'} label={review ? `${review} to review` : 'Healthy'}/></Box></Tooltip>}/>
+  return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
+    <PageHeader title="Overview" action={<Tooltip placement="left" title={summary ? `Checked ${formatAge(summary.observed_at)}` : 'Waiting for the first check'}><span tabIndex={0} className="help"><StatusDot tone={review ? 'warning' : 'success'} label={review ? `${review} to review` : 'Healthy'}/></span></Tooltip>}/>
     <StatGrid columns={3}>{cards.map(({ key, ...card }) => <StatCard key={key} {...card}/>)}</StatGrid>
-  </Stack>;
+  </div>;
 }

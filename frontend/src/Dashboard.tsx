@@ -3,24 +3,15 @@ import { EmptyState, LoadingState } from './PageState';
 import { PageHeader, StatusDot } from './ui';
 import { PaginationControls } from './PaginationControls';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, Checkbox, Chip, Divider, IconButton, InputAdornment, Menu, MenuItem, Paper, Stack,
-  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
-import AddRounded from '@mui/icons-material/AddRounded';
-import RefreshRounded from '@mui/icons-material/RefreshRounded';
-import SearchRounded from '@mui/icons-material/SearchRounded';
-import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded';
-import EditOutlined from '@mui/icons-material/EditOutlined';
-import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
-import SendOutlined from '@mui/icons-material/SendOutlined';
-import ArrowDownwardRounded from '@mui/icons-material/ArrowDownwardRounded';
 import { api, cached, type Authorize, type Diagnostics, type Mailbox, type Notify } from './api';
 import { PasswordDialog } from './MailboxDialogs';
 import { RecoveryAction } from './RecoveryActions';
 import { sendingState } from './sendingState';
-import KeyOutlined from '@mui/icons-material/KeyOutlined';
-import DeleteOutline from '@mui/icons-material/DeleteOutlined';
 import { SenderVerification } from './SenderVerification';
 import { navigate, mailboxPath } from './navigation';
+import { Icon } from './icons';
+import { Alert, Button, Field, IconButton } from './kit';
+import { MenuButton } from './overlays';
 
 type SendingFilter = 'all' | 'verified' | 'awaiting' | 'untested';
 const FILTERS: { key: SendingFilter; label: string; matches: (readiness: string) => boolean }[] = [
@@ -41,7 +32,6 @@ export function Dashboard({ authorize, notify }: { authorize: Authorize; notify:
   const [reverse, setReverse] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [verification, setVerification] = useState<string[] | null>(null);
-  const [menu, setMenu] = useState<{ anchor: HTMLElement; mailbox: Mailbox } | null>(null);
   const [dialog, setDialog] = useState<{ mode: 'create' | 'reset' | 'delete'; mailbox?: Mailbox } | null>(null);
   const [filter, setFilter] = useState<SendingFilter>('all');
   const load = useCallback(async () => {
@@ -68,74 +58,73 @@ export function Dashboard({ authorize, notify }: { authorize: Authorize; notify:
   }
   function sending(mailbox: Mailbox) {
     const state = sendingState(mailbox.outbound_readiness);
-    return <Chip size="small" className="status-chip" color={state.color} variant="outlined" label={state.label} onClick={() => setVerification([mailbox.email])}/>;
+    return <button type="button" className={`chip tone-${state.color} sending-chip`} onClick={() => setVerification([mailbox.email])}>{state.label}</button>;
   }
   function rowActions(mailbox: Mailbox) {
-    return <Tooltip title="Mailbox actions"><IconButton aria-label={`Actions for ${mailbox.email}`} onClick={event => setMenu({ anchor: event.currentTarget, mailbox })}><MoreHorizRounded/></IconButton></Tooltip>;
+    return <MenuButton label={`Actions for ${mailbox.email}`} items={[
+      { label: 'Open mailbox', icon: 'EditOutlined', onSelect: () => navigate(mailboxPath(mailbox.email)) },
+      { label: 'Mailbox settings', icon: 'SettingsOutlined', onSelect: () => navigate(mailboxPath(mailbox.email, 'connections')) },
+      { label: 'Change password', icon: 'KeyOutlined', onSelect: () => setDialog({ mode: 'reset', mailbox }) },
+      { label: 'Delete mailbox', icon: 'DeleteOutlined', danger: true, onSelect: () => setDialog({ mode: 'delete', mailbox }) },
+    ]}/>;
   }
-  function choose(mode: 'config') {
-    if (menu) navigate(mailboxPath(menu.mailbox.email, mode === 'config' ? 'connections' : 'configuration')); setMenu(null);
+  function link(mailbox: Mailbox, className: string) {
+    return <a href={mailboxPath(mailbox.email)} className={className} onClick={event => { event.preventDefault(); navigate(mailboxPath(mailbox.email)); }}>{mailbox.email}</a>;
   }
+  function select(mailbox: Mailbox) {
+    return <input type="checkbox" className="row-check" checked={selected.includes(mailbox.email)} onChange={() => toggle(mailbox.email)} aria-label={`Select ${mailbox.email}`}/>;
+  }
+  const inbox = (mailbox: Mailbox) => <StatusDot tone={mailbox.status === 'ready' ? 'success' : 'warning'} label={mailbox.status === 'ready' ? 'Ready' : 'Needs review'}/>;
+  const allVisible = rows.length > 0 && rows.every(mailbox => selected.includes(mailbox.email));
+  const someVisible = rows.some(mailbox => selected.includes(mailbox.email));
   return <>
-    <PageHeader title="Mailboxes" titleHint={diagnostics?.host.summary ? `Last checked ${formatAge(diagnostics.host.summary.observed_at)}` : 'Waiting for server status'} action={<Button variant="contained" startIcon={<AddRounded/>} onClick={() => setDialog({ mode: 'create' })}>New mailbox</Button>}/>
-    {error && <Alert severity="warning" sx={{ mb: 2 }}>{error} Previously loaded accounts may be out of date.</Alert>}
-    {!!diagnostics?.host.unresolved?.length && <Alert severity="warning" sx={{ mb: 2 }}>A mailbox operation needs administrator review before further changes.</Alert>}
-    {pending.length > 0 && <Alert severity="info" className="receipt-notice" action={<Button color="inherit" size="small" onClick={() => setVerification(pending.map(mailbox => mailbox.email))}>Review receipts</Button>}>Test emails are waiting for confirmation for {pending.length} {pending.length === 1 ? 'mailbox' : 'mailboxes'}.</Alert>}
-    <Paper variant="outlined" className="mailbox-surface" sx={{ mt: 2.5 }}>
-      {loading && <Box sx={{ p: 3 }}><LoadingState label="Loading mailboxes"/></Box>}
-      <Stack className="table-toolbar" direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
-        <Stack direction="row" spacing={1} role="group" aria-label="Filter by sending state" sx={{ flexWrap: 'wrap', rowGap: 1 }}>{FILTERS.map(option => { const count = mailboxes.filter(mailbox => option.matches(mailbox.outbound_readiness)).length; return (option.key === 'all' || count > 0 || filter === option.key) && <Chip key={option.key} size="small" clickable color={filter === option.key ? 'primary' : 'default'} variant={filter === option.key ? 'filled' : 'outlined'} label={`${option.label} ${count}`} aria-pressed={filter === option.key} onClick={() => { setFilter(option.key); setPage(0); }}/>; })}</Stack>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <TextField label="Search mailboxes" placeholder="Search name or address" size="small" value={search}
-            onChange={event => { setSearch(event.target.value); setPage(0); }} slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small"/></InputAdornment> } }}/>
-          <Tooltip title="Refresh mailboxes"><IconButton aria-label="Refresh accounts" onClick={() => { void load(); }}><RefreshRounded/></IconButton></Tooltip>
-        </Stack>
-      </Stack>
-      {selected.length > 0 && <Stack className="selection-toolbar" direction="row" spacing={2} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <Typography variant="body2" sx={{ fontWeight: 500 }}>{selected.length} selected</Typography>
-        <Button size="small" startIcon={<SendOutlined/>} onClick={() => setVerification(selected)}>Verify selected senders</Button>
-        <Button size="small" color="inherit" onClick={() => setSelected([])}>Clear selection</Button>
-      </Stack>}
-      <Divider/>
-      <TableContainer className="desktop-table"><Table className="mailbox-table" aria-label="Mailboxes"><TableHead><TableRow>
-        <TableCell padding="checkbox" align="center"><Checkbox checked={rows.length > 0 && rows.every(mailbox => selected.includes(mailbox.email))}
-          indeterminate={rows.some(mailbox => selected.includes(mailbox.email)) && !rows.every(mailbox => selected.includes(mailbox.email))}
-          slotProps={{ input: { 'aria-label': 'Select visible mailboxes' } }} onChange={(_, checked) => selectVisible(checked)}/></TableCell>
-        <TableCell>Mailbox</TableCell>
-        <TableCell sortDirection={reverse ? 'asc' : 'desc'}><Button color="inherit" className="column-sort" size="small" aria-label={reverse ? 'Creation Date, oldest first. Sort newest first' : 'Creation Date, newest first. Sort oldest first'} endIcon={<ArrowDownwardRounded sx={{ fontSize: '14px !important', transform: reverse ? 'rotate(180deg)' : undefined }}/>} onClick={() => { setReverse(!reverse); setPage(0); }}>Creation Date</Button></TableCell>
-        <TableCell>Inbox</TableCell><TableCell>Sending</TableCell><TableCell align="center" sx={{ width: 88 }}>Actions</TableCell>
-      </TableRow></TableHead><TableBody>{rows.map(mailbox => <TableRow hover selected={selected.includes(mailbox.email)} key={mailbox.email}>
-        <TableCell padding="checkbox" align="center"><Checkbox checked={selected.includes(mailbox.email)} onChange={() => toggle(mailbox.email)} slotProps={{ input: { 'aria-label': `Select ${mailbox.email}` } }}/></TableCell>
-        <TableCell><Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', justifyContent: 'center' }}><Box sx={{ minWidth: 0 }}><Typography component="a" href={mailboxPath(mailbox.email)} onClick={event => { event.preventDefault(); navigate(mailboxPath(mailbox.email)); }} variant="body2" sx={{ color: 'primary.main', fontWeight: 500, overflowWrap: 'anywhere' }}>{mailbox.email}</Typography>{(mailbox.display_name || mailbox.notes) && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{[mailbox.display_name, mailbox.notes].filter(Boolean).join(' · ')}</Typography>}</Box></Stack></TableCell>
-
-        <TableCell sx={{ whiteSpace: 'nowrap' }}><Typography variant="body2" component="time" dateTime={mailbox.created ? new Date(mailbox.created * 1000).toISOString() : undefined}>{creationDate(mailbox)}</Typography></TableCell>
-        <TableCell><StatusDot tone={mailbox.status === 'ready' ? 'success' : 'warning'} label={mailbox.status === 'ready' ? 'Ready' : 'Needs review'}/></TableCell>
-        <TableCell>{sending(mailbox)}</TableCell><TableCell>{rowActions(mailbox)}</TableCell>
-      </TableRow>)}</TableBody></Table></TableContainer>
-      <Box className="mailbox-cards">{rows.map(mailbox => <Card variant="outlined" className="mailbox-mobile-card" key={mailbox.email}>
-        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-          <Checkbox checked={selected.includes(mailbox.email)} onChange={() => toggle(mailbox.email)} slotProps={{ input: { 'aria-label': `Select ${mailbox.email}` } }}/>
-          <Box sx={{ minWidth: 0, flex: 1 }}>
-            <Typography component="a" href={mailboxPath(mailbox.email)} onClick={event => { event.preventDefault(); navigate(mailboxPath(mailbox.email)); }} sx={{ display: 'block', py: 1.5, fontWeight: 500, color: 'text.primary', textDecoration: 'none', overflowWrap: 'anywhere' }}>{mailbox.email}</Typography>
-            {mailbox.display_name && <Typography variant="caption" color="text.secondary">{mailbox.display_name}</Typography>}
-          </Box>
-          {rowActions(mailbox)}
-        </Stack>
-        <Stack direction="row" spacing={2} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1, mt: 1, pl: 6 }}>
-          <StatusDot tone={mailbox.status === 'ready' ? 'success' : 'warning'} label={mailbox.status === 'ready' ? 'Ready' : 'Needs review'}/>
-          {sending(mailbox)}
-          <Typography variant="caption" color="text.secondary">{creationDate(mailbox)}</Typography>
-        </Stack>
-      </Card>)}</Box>
-      {!loading && !error && !filtered.length && <EmptyState title={search ? 'No matching mailboxes' : 'No mailboxes'} hint={search ? 'Try another address or name.' : 'Create a mailbox.'}/>}
-      <PaginationControls count={filtered.length} page={currentPage} size={rowsPerPage} onPage={setPage} onSize={value => { setRowsPerPage(value); setPage(0); }}/>
-    </Paper>
-    <Menu anchorEl={menu?.anchor} open={!!menu} onClose={() => setMenu(null)} slotProps={{ paper: { sx: { minWidth: 225, borderRadius: 2, mt: 0.5 } } }}>
-      <MenuItem component="button" className="mailbox-menu-item" onClick={() => { if (menu) navigate(mailboxPath(menu.mailbox.email)); setMenu(null); }}><EditOutlined fontSize="small"/>Open mailbox</MenuItem>
-      <MenuItem component="button" className="mailbox-menu-item" onClick={() => choose('config')}><SettingsOutlined fontSize="small"/>Mailbox settings</MenuItem>
-      <MenuItem component="button" className="mailbox-menu-item" onClick={() => { if (menu) setDialog({ mode: 'reset', mailbox: menu.mailbox }); setMenu(null); }}><KeyOutlined fontSize="small"/>Change password</MenuItem>
-      <MenuItem component="button" className="mailbox-menu-item" sx={{ color: 'error.main' }} onClick={() => { if (menu) setDialog({ mode: 'delete', mailbox: menu.mailbox }); setMenu(null); }}><DeleteOutline fontSize="small"/>Delete mailbox</MenuItem>
-    </Menu>
+    <PageHeader title="Mailboxes" titleHint={diagnostics?.host.summary ? `Last checked ${formatAge(diagnostics.host.summary.observed_at)}` : 'Waiting for server status'} action={<Button kind="primary" icon="AddRounded" onClick={() => setDialog({ mode: 'create' })}>New mailbox</Button>}/>
+    <div className="stack">
+      {error && <Alert tone="warning">{error} Earlier results may be out of date.</Alert>}
+      {!!diagnostics?.host.unresolved?.length && <Alert tone="warning">A mailbox operation needs review before further changes.</Alert>}
+      {pending.length > 0 && <Alert action={<Button small onClick={() => setVerification(pending.map(mailbox => mailbox.email))}>Review receipts</Button>}>Test emails are waiting for confirmation for {pending.length} {pending.length === 1 ? 'mailbox' : 'mailboxes'}.</Alert>}
+      <div className="panel flush mailbox-surface">
+        {loading && <div style={{ padding: 24 }}><LoadingState label="Loading mailboxes"/></div>}
+        <div className="table-toolbar">
+          <div className="row" role="group" aria-label="Filter by sending state">{FILTERS.map(option => {
+            const count = mailboxes.filter(mailbox => option.matches(mailbox.outbound_readiness)).length;
+            return (option.key === 'all' || count > 0 || filter === option.key) && <button key={option.key} type="button" className={filter === option.key ? 'chip filter-chip tone-success solid' : 'chip filter-chip'}
+              aria-pressed={filter === option.key} onClick={() => { setFilter(option.key); setPage(0); }}>{`${option.label} ${count}`}</button>;
+          })}</div>
+          <div className="row nowrap">
+            <Field label="Search mailboxes" placeholder="Search name or address" value={search} className="search-field" onChange={value => { setSearch(value); setPage(0); }} end={<Icon name="SearchRounded" size={18}/>}/>
+            <IconButton label="Refresh accounts" hint="Refresh mailboxes" icon="RefreshRounded" onClick={() => { void load(); }} style={{ alignSelf: 'flex-end' }}/>
+          </div>
+        </div>
+        {selected.length > 0 && <div className="selection-toolbar">
+          <span style={{ fontWeight: 500 }}>{selected.length} selected</span>
+          <Button small icon="SendOutlined" onClick={() => setVerification(selected)}>Verify selected senders</Button>
+          <Button small kind="quiet" onClick={() => setSelected([])}>Clear selection</Button>
+        </div>}
+        <hr className="divider"/>
+        <div className="desktop-table table-wrap"><table className="data-table mailbox-table" aria-label="Mailboxes"><thead><tr>
+          <th style={{ width: 48 }}><input type="checkbox" className="row-check" checked={allVisible} ref={element => { if (element) element.indeterminate = someVisible && !allVisible; }} aria-label="Select visible mailboxes" onChange={event => selectVisible(event.target.checked)}/></th>
+          <th>Mailbox</th>
+          <th aria-sort={reverse ? 'ascending' : 'descending'}><button type="button" className="btn quiet small column-sort" style={{ color: 'inherit' }} aria-label={reverse ? 'Creation Date, oldest first. Sort newest first' : 'Creation Date, newest first. Sort oldest first'} onClick={() => { setReverse(!reverse); setPage(0); }}>Creation Date<Icon name="ArrowDownwardRounded" size={14} className={reverse ? 'flip' : undefined}/></button></th>
+          <th>Inbox</th><th>Sending</th><th style={{ width: 88 }}>Actions</th>
+        </tr></thead><tbody>{rows.map(mailbox => <tr key={mailbox.email} aria-selected={selected.includes(mailbox.email)}>
+          <td>{select(mailbox)}</td>
+          <td><div style={{ minWidth: 0 }}>{link(mailbox, 'name-link')}{(mailbox.display_name || mailbox.notes) && <span className="small muted" style={{ display: 'block' }}>{[mailbox.display_name, mailbox.notes].filter(Boolean).join(' · ')}</span>}</div></td>
+          <td style={{ whiteSpace: 'nowrap' }}><time dateTime={mailbox.created ? new Date(mailbox.created * 1000).toISOString() : undefined}>{creationDate(mailbox)}</time></td>
+          <td>{inbox(mailbox)}</td><td>{sending(mailbox)}</td><td>{rowActions(mailbox)}</td>
+        </tr>)}</tbody></table></div>
+        <div className="mailbox-cards">{rows.map(mailbox => <div className="card-row" key={mailbox.email}>
+          <div className="row nowrap">
+            {select(mailbox)}
+            <div className="grow">{link(mailbox, 'name-link')}{mailbox.display_name && <span className="small muted" style={{ display: 'block' }}>{mailbox.display_name}</span>}</div>
+            {rowActions(mailbox)}
+          </div>
+          <div className="row" style={{ marginTop: 8, paddingLeft: 28, ['--gap' as string]: '12px' }}>{inbox(mailbox)}{sending(mailbox)}<span className="small muted">{creationDate(mailbox)}</span></div>
+        </div>)}</div>
+        {!loading && !error && !filtered.length && <EmptyState title={search ? 'No matching mailboxes' : 'No mailboxes'}/>}
+        <PaginationControls count={filtered.length} page={currentPage} size={rowsPerPage} onPage={setPage} onSize={value => { setRowsPerPage(value); setPage(0); }}/>
+      </div>
+    </div>
     {dialog && dialog.mode !== 'delete' && <PasswordDialog {...common} mode={dialog.mode} mailbox={dialog.mailbox}/>}
     {dialog?.mode === 'delete' && dialog.mailbox && <RecoveryAction email={dialog.mailbox.email} {...common}/>}
     {verification && <SenderVerification emails={verification} mailboxes={mailboxes} authorize={authorize} notify={notify} onChanged={load} onClose={() => setVerification(null)}/>}

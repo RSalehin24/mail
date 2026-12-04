@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Alert, Box, Button, Divider, Paper, Stack, TextField, Typography } from '@mui/material';
-import ShieldOutlined from '@mui/icons-material/ShieldOutlined';
 import { adminEmail, api, type Enrollment } from './api';
 import { CodeInput, EnrollmentMaterial } from './components';
+import { Icon } from './icons';
+import { Alert, Button, Field } from './kit';
 
 export function AuthView({ onLogin, onCodes }: { onLogin: () => void; onCodes: (codes: string[]) => void }) {
   const [setup, setSetup] = useState(false);
@@ -36,33 +36,34 @@ export function AuthView({ onLogin, onCodes }: { onLogin: () => void; onCodes: (
     } catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
   }
-  return <Box className="auth-stage"><Paper className="auth-card" elevation={0}>
-    <Box className="auth-icon"><ShieldOutlined/></Box>
-    <Typography variant="h4" component="h1">{setup ? 'Set up your dashboard' : challenge ? 'One more step' : 'Welcome back'}</Typography>
-    {setup ? <Typography color="text.secondary" sx={{ mt: 1 }}>Use the private token provided by your operator.</Typography> : null}
-    <Box sx={{ mb: 3 }}/>
-    <Stack component="form" spacing={2.5} onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {error && <Alert severity="error">{error}</Alert>}
-      {setup && !material && <TextField label="Private bootstrap token" type="password" autoComplete="off" value={token} onChange={event => setToken(event.target.value)}/>}
+  async function emailCode() {
+    setBusy(true);
+    try { await api('/2fa/send-otp', { challenge, purpose: 'login' }); setFactor('email'); setCode(''); setResendAt(Date.now() + 60000); setSeconds(60); }
+    catch (failure) { setError((failure as Error).message); } finally { setBusy(false); }
+  }
+  const title = setup ? 'Set up your dashboard' : challenge ? 'One more step' : 'Welcome back';
+  const action = busy ? 'Verifying…' : setup ? material ? 'Finish setup' : 'Start protected setup' : challenge ? 'Verify and sign in' : 'Continue securely';
+  return <div className="auth-stage"><div className="auth-card">
+    <div className="auth-icon"><Icon name="ShieldOutlined" size={24}/></div>
+    <h1 style={{ marginBottom: 24 }}>{title}</h1>
+    <form className="stack" style={{ ['--gap' as string]: '20px' }} onSubmit={event => { event.preventDefault(); void submit(); }}>
+      {error && <Alert tone="error">{error}</Alert>}
+      {setup && !material && <Field label="Private bootstrap token" type="password" autoComplete="off" value={token} onChange={setToken} hint="From your operator"/>}
       {material && <EnrollmentMaterial material={material}/>}
-      {((!setup && !challenge) || material) && <TextField label={setup ? 'New master password' : 'Master password'} type="password"
-        autoComplete={setup ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)}
-        helperText={setup ? 'At least 16 characters; spaces and Unicode are welcome.' : undefined}/>}
-      {(challenge || material) && <>
-        {factor === 'recovery' && !setup ? <TextField label="Recovery code" autoComplete="off" value={code} onChange={event => setCode(event.target.value)}/>
-          : <CodeInput value={code} onChange={setCode}/>}
-      </>}
-      <Button type="submit" variant="contained" size="large" disabled={busy}>{busy ? 'Verifying…' : setup ? material ? 'Finish setup' : 'Start protected setup' : challenge ? 'Verify and sign in' : 'Continue securely'}</Button>
+      {((!setup && !challenge) || material) && <Field label={setup ? 'New master password' : 'Master password'} type="password"
+        autoComplete={setup ? 'new-password' : 'current-password'} value={password} onChange={setPassword}
+        hint={setup ? 'At least 16 characters' : undefined}/>}
+      {(challenge || material) && (factor === 'recovery' && !setup
+        ? <Field label="Recovery code" autoComplete="off" value={code} onChange={setCode}/>
+        : <CodeInput value={code} onChange={setCode}/>)}
+      <Button type="submit" kind="primary" block disabled={busy} style={{ minHeight: 44 }}>{action}</Button>
       {challenge && <>
-        <Button variant="outlined" onClick={() => { setFactor(factor === 'recovery' ? 'totp' : 'recovery'); setCode(''); }}>{factor === 'recovery' ? 'Use authenticator' : 'Use a recovery code'}</Button>
-        {otpAvailable && <Button variant="outlined" sx={{ textTransform: 'none' }} disabled={seconds > 0 || busy} onClick={async () => {
-          setBusy(true);
-          try { await api('/2fa/send-otp', { challenge, purpose: 'login' }); setFactor('email'); setCode(''); setResendAt(Date.now() + 60000); setSeconds(60); }
-          catch (failure) { setError((failure as Error).message); } finally { setBusy(false); }
-        }}>{seconds ? `Send again in ${seconds}s` : `Email a code to ${adminEmail}`}</Button>}
+        <Button block onClick={() => { setFactor(factor === 'recovery' ? 'totp' : 'recovery'); setCode(''); }}>{factor === 'recovery' ? 'Use authenticator' : 'Use a recovery code'}</Button>
+        {otpAvailable && <Button block className="keep-case" disabled={seconds > 0 || busy} onClick={() => { void emailCode(); }}>{seconds ? `Send again in ${seconds}s` : `Email a code to ${adminEmail}`}</Button>}
       </>}
-    </Stack>
-    <Divider sx={{ my: 3 }}/><Button fullWidth variant={challenge ? 'text' : 'outlined'} onClick={() => { if (challenge) { clear(); return; } clear(); setSetup(!setup); }}>{setup ? 'Return to sign in' : challenge ? 'Start over' : 'First time? Protected setup'}</Button>
-    {!challenge && <Typography variant="caption" color="text.secondary" className="auth-footer">{adminEmail} · RSalehin24.ME</Typography>}
-  </Paper></Box>;
+    </form>
+    <hr className="divider" style={{ margin: '24px 0' }}/>
+    <Button block kind={challenge ? 'quiet' : 'outlined'} onClick={() => { if (challenge) { clear(); return; } clear(); setSetup(!setup); }}>{setup ? 'Return to sign in' : challenge ? 'Start over' : 'First time? Protected setup'}</Button>
+    {!challenge && <span className="auth-footer">{adminEmail} · RSalehin24.ME</span>}
+  </div></div>;
 }

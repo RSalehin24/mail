@@ -1,9 +1,10 @@
 import { formatAge, formatDate, formatTime, formatDateTime } from './format';
 import { LoadingState } from './PageState';
-import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded';
+import { Icon } from './icons';
 import { AdminTable } from './AdminTable';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Box, Button, IconButton, Link, Paper, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
+import { Alert, Button, Tabs } from './kit';
+import { Tooltip } from './overlays';
 import { api, errorMessage, cached, type Notify } from './api';
 import { PaginationControls } from './PaginationControls';
 import { CommandBlock, Disclosure, InfoList, PageHeader, StatusBadge, StatusDot } from './ui';
@@ -43,47 +44,44 @@ export function BackupSettings({ notify }: { notify: Notify }) {
     setError(failed?.status === 'rejected' ? (failed.reason as Error).message : '');
   }, [page, size, operationPage, operationSize]);
   useEffect(() => { void load(); }, [load]);
-  return <Stack spacing={3}>
-    <PageHeader title="Backups"/>
-    <Tabs value={view} onChange={(_, value: View) => selectView(value)} aria-label="Backup sections">
-      <Tab value="overview" label="Overview & Config" id="backup-section-overview" aria-controls="backup-panel-overview"/>
-      <Tab value="backups" label={<Tooltip placement="top" title={snapshots?.observation ? `Last checked ${formatAge(snapshots.observation.observed)}` : 'Not checked yet'}><span>Backups</span></Tooltip>} id="backup-section-backups" aria-controls="backup-panel-backups"/>
-      <Tab value="logs" label="Logs" id="backup-section-logs" aria-controls="backup-panel-logs"/>
-    </Tabs>
-    {error && <Alert severity="error" action={<Button onClick={() => { void load(); }}>Retry loading</Button>}>{error}</Alert>}
-    {view === 'overview' && <Stack spacing={2} role="tabpanel" id="backup-panel-overview" aria-labelledby="backup-section-overview">
-    <Paper variant="outlined" sx={{ p: 2 }}><InfoList centered items={[
-      { label: 'Schedule', value: 'Daily at 3:00 AM' }, { label: 'Time zone', value: 'Asia/Dhaka' },
-      { label: 'Retention', value: '7 days' }, { label: 'Encryption', value: 'Encrypted' },
-    ]}/></Paper>
-    <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, alignItems: 'start' }}>
-      <Disclosure title="Back up now">
-        <CommandBlock label="Back up now" showLabel={false} command="sudo systemctl start mail-admin-backup.service"/>
-      </Disclosure>
+  const backupsLabel = snapshots?.observation ? `Last checked ${formatAge(snapshots.observation.observed)}` : 'Not checked yet';
+  const copyId = (id: string) => { void navigator.clipboard.writeText(id).then(() => notify('Snapshot ID copied')).catch(() => notify('Could not copy snapshot ID')); };
+  return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
+    <PageHeader title="Backups" titleHint={backupsLabel}/>
+    <Tabs value={view} onChange={value => selectView(value as View)} label="Backup sections" prefix="backup-section"
+      items={[{ value: 'overview', label: 'Overview & Config' }, { value: 'backups', label: 'Backups' }, { value: 'logs', label: 'Logs' }]}/>
+    {error && <Alert tone="error" action={<Button small onClick={() => { void load(); }}>Retry loading</Button>}>{error}</Alert>}
+    {view === 'overview' && <div className="stack" role="tabpanel" id="backup-section-panel-overview" aria-labelledby="backup-section-overview">
+      <section className="panel" style={{ padding: 16 }}><InfoList centered items={[
+        { label: 'Schedule', value: 'Daily at 3:00 AM' }, { label: 'Time zone', value: 'Asia/Dhaka' },
+        { label: 'Retention', value: '7 days' }, { label: 'Encryption', value: 'Encrypted' },
+      ]}/></section>
       <Disclosure title="Restore a backup">
-        <CommandBlock label="List backups" command="cd /usr/local/lib/mail-admin && sudo python3 -m host.restore_backup --list"/>
-        <CommandBlock label="Restore" command="cd /usr/local/lib/mail-admin && sudo python3 -m host.restore_backup <snapshot-id>"/>
-        <Typography variant="caption" color="text.secondary">Copy a snapshot ID from the <Link component="button" type="button" onClick={() => selectView('backups')} sx={{ verticalAlign: 'baseline' }}>Backups tab</Link>.</Typography>
+        <CommandBlock label="Restore into an empty folder" command="sudo -u mailadmin /opt/mailadmin/current/mailadmin restore-backup --config /etc/mailadmin/config.toml --secrets /etc/mailadmin/secrets.toml --snapshot <snapshot-id> /var/lib/mailadmin-restore"/>
+        <span className="small muted">Copy a snapshot ID from the <button type="button" className="btn quiet small" style={{ padding: 0, minHeight: 0 }} onClick={() => selectView('backups')}>Backups tab</button>.</span>
       </Disclosure>
-    </Box>
-    </Stack>}
-    {view === 'backups' && <Stack spacing={2} role="tabpanel" id="backup-panel-backups" aria-labelledby="backup-section-backups">
-    {snapshots?.observation?.error && <Alert severity="warning">{errorMessage(snapshots.observation.error)} Previously observed backups may have changed.</Alert>}
-    {!snapshots && !error && <LoadingState label="Loading backups…"/>}
-    <AdminTable columns={['Date', 'Time', 'Snapshot', 'Verification']} empty="No backups recorded." rows={(snapshots?.items ?? []).map(snapshot => ({ key: snapshot.id, cells: [
-      backupDay(snapshot.cutoff), backupTime(snapshot.cutoff),
-      <Stack key="snapshot" direction="row" spacing={0.5} sx={{ alignItems: 'center' }}><Tooltip title={snapshot.id}><Typography component="code" variant="body2" sx={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{snapshot.id.slice(0, 8)}…{snapshot.id.slice(-6)}</Typography></Tooltip><Tooltip title="Copy snapshot ID"><IconButton size="small" aria-label={`Copy snapshot ${snapshot.id}`} onClick={() => { void navigator.clipboard.writeText(snapshot.id).then(() => notify('Snapshot ID copied')).catch(() => notify('Could not copy snapshot ID')); }}><ContentCopyRounded sx={{ fontSize: 16 }}/></IconButton></Tooltip></Stack>,
-      <Stack key="verification" spacing={0.25}><StatusDot tone={snapshot.verification?.verified_at ? 'success' : 'neutral'} label={snapshot.verification?.verified_at ? 'Verified' : 'Not verified'}/>{snapshot.verification?.verified_at && <Typography variant="caption" color="text.secondary">{date(snapshot.verification.verified_at)}</Typography>}{snapshot.temporary_pin && <Typography variant="caption" color="text.secondary">Temporarily pinned</Typography>}{snapshot.cleanup?.error && <Typography variant="caption" color="error">Cleanup: {errorMessage(snapshot.cleanup.error)}</Typography>}</Stack>,
-    ] }))} footer={snapshots && <PaginationControls count={snapshots.total} page={snapshots.page - 1} size={size} onPage={setPage} onSize={value => { setSize(value); setPage(0); }}/>}/>
-    </Stack>}
-    {view === 'logs' && <Stack spacing={2} role="tabpanel" id="backup-panel-logs" aria-labelledby="backup-section-logs">
-    <AdminTable columns={['Date', 'Time', 'Operation', 'Status', 'Last update']} empty="No operations recorded." rows={(jobs?.items ?? []).map(job => ({ key: job.id, cells: [
-      backupDay(job.created), backupTime(job.created),
-      <Tooltip key="operation" title={`ID ${job.id}`} placement="bottom"><Typography variant="body2" tabIndex={0} sx={{ textTransform: 'capitalize', cursor: 'help', width: 'fit-content', mx: 'auto' }}>{job.kind.replaceAll('_', ' ')}</Typography></Tooltip>,
-      <Tooltip key="status" title={[job.error && errorMessage(job.error), job.result.cleanup?.error && `Cleanup failed: ${errorMessage(job.result.cleanup.error)}`].filter(Boolean).join(' ') || `Phase: ${label(job.phase)}`} placement="bottom"><Box tabIndex={0} sx={{ cursor: 'help', display: 'inline-block' }}><StatusBadge tone={job.state === 'complete' ? 'success' : job.state === 'failed' || job.state === 'reconciliation_required' ? 'error' : 'neutral'} label={label(job.state)}/></Box></Tooltip>,
-      sameDay(job.created, job.updated) ? backupTime(job.updated) : date(job.updated),
-    ] }))}/>
-    {jobs && <PaginationControls count={jobs.total} page={jobs.page - 1} size={operationSize} onPage={setOperationPage} onSize={value => { setOperationSize(value); setOperationPage(0); }}/>} 
-    </Stack>}
-  </Stack>;
+    </div>}
+    {view === 'backups' && <div className="stack" role="tabpanel" id="backup-section-panel-backups" aria-labelledby="backup-section-backups">
+      {snapshots?.observation?.error && <Alert tone="warning">{errorMessage(snapshots.observation.error)}</Alert>}
+      {!snapshots && !error && <LoadingState label="Loading backups…"/>}
+      <AdminTable columns={['Date', 'Time', 'Snapshot', 'Verification']} empty="No backups recorded." rows={(snapshots?.items ?? []).map(snapshot => ({ key: snapshot.id, cells: [
+        backupDay(snapshot.cutoff), backupTime(snapshot.cutoff),
+        <div key="snapshot" className="row nowrap" style={{ ['--gap' as string]: '4px' }}><Tooltip title={snapshot.id}><code tabIndex={0}>{snapshot.id.length > 16 ? `${snapshot.id.slice(0, 8)}…${snapshot.id.slice(-6)}` : snapshot.id}</code></Tooltip>
+          <Tooltip title="Copy snapshot ID"><button type="button" className="icon-btn small" aria-label={`Copy snapshot ${snapshot.id}`} onClick={() => copyId(snapshot.id)}><Icon name="ContentCopyRounded" size={16}/></button></Tooltip></div>,
+        <div key="verification" className="stack" style={{ ['--gap' as string]: '2px', alignItems: 'center' }}><StatusDot tone={snapshot.verification?.verified_at ? 'success' : 'neutral'} label={snapshot.verification?.verified_at ? 'Verified' : 'Not verified'}/>
+          {snapshot.verification?.verified_at && <span className="small muted">{date(snapshot.verification.verified_at)}</span>}
+          {snapshot.temporary_pin && <span className="small muted">Temporarily pinned</span>}
+          {snapshot.cleanup?.error && <span className="small tone-text-error">Cleanup: {errorMessage(snapshot.cleanup.error)}</span>}</div>,
+      ] }))} footer={snapshots && <PaginationControls count={snapshots.total} page={snapshots.page - 1} size={size} onPage={setPage} onSize={value => { setSize(value); setPage(0); }}/>}/>
+    </div>}
+    {view === 'logs' && <div className="stack" role="tabpanel" id="backup-section-panel-logs" aria-labelledby="backup-section-logs">
+      <AdminTable columns={['Date', 'Time', 'Operation', 'Status', 'Last update']} empty="No operations recorded." rows={(jobs?.items ?? []).map(job => ({ key: job.id, cells: [
+        backupDay(job.created), backupTime(job.created),
+        <Tooltip key="operation" title={`ID ${job.id}`}><span tabIndex={0} className="help" style={{ textTransform: 'capitalize' }}>{job.kind.replaceAll('_', ' ')}</span></Tooltip>,
+        <Tooltip key="status" title={[job.error && errorMessage(job.error), job.result.cleanup?.error && `Cleanup failed: ${errorMessage(job.result.cleanup.error)}`].filter(Boolean).join(' ') || `Phase: ${label(job.phase)}`}><span tabIndex={0} className="help"><StatusBadge tone={job.state === 'complete' ? 'success' : job.state === 'failed' || job.state === 'reconciliation_required' ? 'error' : 'neutral'} label={label(job.state)}/></span></Tooltip>,
+        sameDay(job.created, job.updated) ? backupTime(job.updated) : date(job.updated),
+      ] }))}/>
+      {jobs && <PaginationControls count={jobs.total} page={jobs.page - 1} size={operationSize} onPage={setOperationPage} onSize={value => { setOperationSize(value); setOperationPage(0); }}/>}
+    </div>}
+  </div>;
 }

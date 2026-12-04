@@ -1,7 +1,5 @@
-import { Box, Stack, Tooltip, Typography } from '@mui/material';
-import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded';
-import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded';
-import HelpOutlineRounded from '@mui/icons-material/HelpOutlineRounded';
+import { Icon, type IconName } from './icons';
+import { Tooltip } from './overlays';
 import type { CheckState, DomainCheck } from './domains';
 
 // Routing is not checked: every domain receives mail directly (D-200). Server shows only when it fails.
@@ -12,8 +10,8 @@ const CHECKS = [
   { key: 'dmarc', label: 'DMARC', what: 'DMARC policy (does not block)' },
   { key: 'server', label: 'Server', what: 'The mail server serves this domain' },
 ] as const;
-const ICON = { ok: CheckCircleOutlineRounded, fail: ErrorOutlineRounded, unknown: HelpOutlineRounded } as const;
-const COLOR: Record<CheckState, string> = { ok: 'success.main', fail: 'error.main', unknown: 'text.secondary' };
+const ICON: Record<CheckState, IconName> = { ok: 'CheckCircleOutlineRounded', fail: 'ErrorOutlineRounded', unknown: 'HelpOutlineRounded' };
+const COLOR: Record<CheckState, string> = { ok: 'tone-text-success', fail: 'tone-text-error', unknown: 'tone-text-neutral' };
 const REASONS: Record<string, string> = {
   record_missing: 'record missing', missing_include: 'missing include:spf.brevo.com', wrong_target: 'points elsewhere',
   multiple_records: 'more than one record', lookup_failed: 'DNS lookup failed', inherited: 'inherited from the primary domain',
@@ -29,18 +27,17 @@ function hint(what: string, check: DomainCheck): string {
 
 export function DomainChecks({ checks }: { checks: Record<string, DomainCheck> }) {
   const shown = CHECKS.filter(item => item.key !== 'server' || checks.server?.state === 'fail');
-  return <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 2, rowGap: 1 }}>
+  return <div className="row" style={{ ['--gap' as string]: '8px 16px' }}>
     {shown.map(item => {
       const check: DomainCheck = checks[item.key] ?? { state: 'unknown' };
-      const Icon = ICON[check.state] ?? HelpOutlineRounded;
       return <Tooltip key={item.key} title={hint(item.what, check)}>
-        <Box tabIndex={0} role="img" aria-label={`${item.label}: ${check.state}`} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, cursor: 'help' }}>
-          <Icon sx={{ fontSize: 18, color: COLOR[check.state] ?? 'text.secondary' }}/>
-          <Typography variant="body2" component="span" aria-hidden>{item.label}</Typography>
-        </Box>
+        <span tabIndex={0} role="img" aria-label={`${item.label}: ${check.state}`} className="status help">
+          <Icon name={ICON[check.state] ?? 'HelpOutlineRounded'} size={18} className={COLOR[check.state] ?? 'tone-text-neutral'}/>
+          <span aria-hidden>{item.label}</span>
+        </span>
       </Tooltip>;
     })}
-  </Stack>;
+  </div>;
 }
 
 export function hasFailure(checks: Record<string, DomainCheck>): boolean {

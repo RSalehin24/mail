@@ -47,7 +47,10 @@ function totpCode(secret) {
 }
 
 // Only the theme preference (MUI's mui-* keys) may be stored in the browser; nothing else.
-const STORED_DATA = "Object.keys(localStorage).filter(key => !key.startsWith('mui-')).length + sessionStorage.length";
+// Whether some element is described (tooltip detail, reachable without hovering) by text containing `text`.
+const DESCRIBED = text => `[...document.querySelectorAll('[aria-describedby]')].some(element => element.getAttribute('aria-describedby').split(' ').some(id => document.getElementById(id)?.textContent.includes(${JSON.stringify(text)})))`;
+
+const STORED_DATA = "Object.keys(localStorage).filter(key => key !== 'theme').length + sessionStorage.length";
 
 async function openMailboxes(connection) {
   await connection.click({ tag: 'button', name: 'Mailboxes' });
@@ -78,12 +81,10 @@ async function recoveryControls(connection) {
   await connection.click({ tag: 'button', name: 'Configuration' });
   await connection.until(`document.querySelector('h1')?.textContent === 'cloud@rsalehin24.me'`);
   await connection.click({ tag: 'button', name: 'Delete mailbox' });
-  await connection.until(`document.querySelector('[role=dialog] [role=combobox]') !== null`);
-  await connection.click({ tag: '[role=combobox]', name: 'Retain for 7 days' });
-  await connection.until(`document.querySelector('[role=listbox]') !== null`);
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=option]')].map(option => option.textContent)`), ['Retain for 7 days', 'Retain for 30 days', 'Keep forever', 'Don’t Retain']);
-  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'Keep forever').click()`);
-  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.until(`document.querySelector('[role=dialog] select') !== null`);
+  assert.equal(await connection.selected(), 'Retain for 7 days');
+  assert.deepEqual(await connection.options(), ['Retain for 7 days', 'Retain for 30 days', 'Keep forever', 'Don’t Retain']);
+  await connection.choose('Keep forever');
   assert.equal(await connection.read(`[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Delete mailbox').disabled`), true);
   await connection.fill('Type the mailbox address to confirm', 'wrong@rsalehin24.me');
   assert.equal(await connection.read(`[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Delete mailbox').disabled`), true);
@@ -163,23 +164,19 @@ async function settingsTabs(connection) {
   await connection.until(`location.pathname === '/backups' && document.querySelector('[role=tab][aria-selected=true][id=backup-section-overview]') !== null`);
   assert.equal(await connection.read(`['Daily at 3:00 AM', 'Asia/Dhaka', '7 days'].every(text => document.body.textContent.includes(text))`), true);
   assert.equal(await connection.read(`document.body.textContent.includes('mail-admin-backup.service') || document.body.textContent.includes('host.restore_backup')`), false);
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('section h2')].map(heading => heading.textContent).filter(text => ['Back up now', 'Restore a backup'].includes(text))`), ['Back up now', 'Restore a backup']);
-  await connection.click({ tag: 'button', name: 'Show Back up now' });
-  await connection.until(`document.body.textContent.includes('sudo systemctl start mail-admin-backup.service') && !document.body.textContent.includes('host.restore_backup')`);
-  await connection.click({ tag: 'button', name: 'Copy command: Back up now' });
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('section h2')].map(heading => heading.textContent).filter(text => ['Back up now', 'Restore a backup'].includes(text))`), ['Restore a backup'], 'Backups run inside the server; only the restore command is shown');
   await connection.click({ tag: 'button', name: 'Show Restore a backup' });
-  await connection.until(`document.body.textContent.includes('host.restore_backup --list') && document.body.textContent.includes('<snapshot-id>')`);
-  await connection.click({ tag: 'button', name: 'Hide Back up now' });
-  await connection.until(`!document.body.textContent.includes('sudo systemctl start mail-admin-backup.service')`);
+  await connection.until(`document.body.textContent.includes('mailadmin restore-backup --config /etc/mailadmin/config.toml') && document.body.textContent.includes('<snapshot-id>')`);
+  await connection.click({ tag: 'button', name: 'Copy command: Restore into an empty folder' });
   await connection.click({ tag: 'button', name: 'Hide Restore a backup' });
-  await connection.until(`!document.body.textContent.includes('host.restore_backup')`);
+  await connection.until(`!document.body.textContent.includes('mailadmin restore-backup')`);
   assert.equal(await connection.read(`document.querySelector('.mailbox-table') === null`), true, 'The snapshot table lives on its own tab');
   await connection.click({ tag: 'button', name: 'Show Restore a backup' });
   await connection.click({ tag: 'button', name: 'Backups tab' });
-  await connection.until(`document.querySelector('[role=tab][aria-selected=true][id=backup-section-backups]') !== null && document.querySelector('.MuiPaginationItem-ellipsis') !== null`);
-  assert.equal(await connection.read(`document.querySelector('.MuiTablePagination-root select') !== null`), true);
+  await connection.until(`document.querySelector('[role=tab][aria-selected=true][id=backup-section-backups]') !== null && document.querySelector('.page-gap') !== null`);
+  assert.equal(await connection.read(`document.querySelector('.table-pagination select') !== null`), true);
   await connection.click({ tag: 'button', name: 'Logs' });
-  await connection.until(`document.body.textContent.includes('Failed') && document.querySelector('[aria-label*="Synthetic transfer failure"]') !== null`);
+  await connection.until(`document.body.textContent.includes('Failed') && ${DESCRIBED('Synthetic transfer failure')}`);
   assert.equal(await connection.read(`[...document.querySelectorAll('button')].some(button => /Back up now|Refresh backups|Restore mail data|Retry backup|Reconcile/.test(button.textContent))`), false);
   for (const dark of [false, true]) {
     if (dark) await chooseTheme(connection, 'Dark');
@@ -224,11 +221,11 @@ async function mailboxFlows(connection, fixture) {
     assert.equal(await connection.read(`[...document.querySelectorAll('[role=tab][aria-selected=true]')].at(-1).textContent`), name);
   }
   await connection.click({ tag: 'button', name: 'Show Good to know' });
-  assert.equal(await connection.read(`document.body.textContent.includes('hashes')`), true);
+  assert.equal(await connection.read(`document.body.textContent.includes('Stored passwords cannot be shown again')`), true);
   assert.equal(await connection.read('location.pathname'), '/mailboxes/ui-fixture%40rsalehin24.me/connections');
-  await connection.until(`document.body.textContent.includes('Maddy’s queue')`);
+  await connection.until(`document.body.textContent.includes('the server does not copy them itself')`);
   const clientInstructions = await connection.read(`document.body.textContent`);
-  assert.ok(clientInstructions.includes('server IMAP Sent folder'));
+  assert.ok(clientInstructions.includes('IMAP Sent folder'));
   assert.ok(clientInstructions.includes('587') && clientInstructions.includes('STARTTLS'));
   assert.ok(!clientInstructions.includes('smtp-relay.brevo.com'));
   assert.ok(!clientInstructions.includes('Reveal outgoing key'));
@@ -250,7 +247,7 @@ async function mailboxFlows(connection, fixture) {
   assert.equal(await connection.read(STORED_DATA), 0);
   await connection.fill('Display name', 'Updated mailbox');
   await connection.click({ tag: 'button', name: 'Save details' });
-  await connection.until(`document.querySelector('h1')?.nextElementSibling?.textContent === 'Updated mailbox'`);
+  await connection.until(`document.querySelector('.page-subtitle')?.textContent === 'Updated mailbox'`);
   await connection.call('Page.reload');
   await connection.until(`document.querySelector('h1')?.textContent === 'ui-fixture@rsalehin24.me'`);
   await connection.until(`document.querySelector('input[value="Updated mailbox"]') !== null`);
@@ -266,7 +263,7 @@ async function mailboxFlows(connection, fixture) {
   assert.equal(await connection.read(`getComputedStyle(document.querySelector('thead th:nth-child(3)')).textAlign`), 'center');
   assert.equal(await connection.read(`document.querySelector('.stat-row') === null`), true);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.desktop-table th')].map(cell => cell.textContent.trim()).filter(Boolean)`), ['Mailbox', 'Creation Date', 'Inbox', 'Sending', 'Actions']);
-  assert.equal(await connection.read(`Boolean(document.querySelector('.MuiPagination-root [aria-label="Go to first page"]')) && Boolean(document.querySelector('[aria-label="Go to last page"]'))`), true);
+  assert.equal(await connection.read(`Boolean(document.querySelector('.pagination [aria-label="Go to first page"]')) && Boolean(document.querySelector('[aria-label="Go to last page"]'))`), true);
 
   assert.match(await connection.read(`document.querySelector('.desktop-table tbody time').textContent`), /^(Today|Yesterday|\d{1,2} [A-Z][a-z]{2} \d{4})$/);
 
@@ -303,7 +300,7 @@ async function relayFlows(connection, fixture) {
   await connection.until(`[...document.querySelectorAll('dt')].some(term => term.textContent === 'Saved revision' && term.nextElementSibling?.textContent === '1')`);
   assert.equal(await connection.read(`document.querySelector('input[autocomplete="new-password"]').value`), '');
   await connection.click({ tag: 'button', name: 'Test connection' });
-  await connection.until(`document.body.textContent.includes('Connection only') && document.querySelector('[aria-label*="No email was sent"]') !== null`);
+  await connection.until(`document.body.textContent.includes('Connection only') && ${DESCRIBED('No email was sent')}`);
   assert.equal(await connection.read(`document.body.textContent.includes('Administrator email delivery needs verification')`), true);
   await connection.click({ tag: 'button', name: 'Refresh provider credits' });
   await connection.until(`document.body.textContent.includes('No API key configured')`);
@@ -316,7 +313,7 @@ async function verificationFlows(connection) {
   await connection.click({ tag: 'input', name: 'Select cloud@rsalehin24.me' });
   await connection.click({ tag: 'input', name: 'Select mail@rsalehin24.me' });
   await connection.click({ tag: 'button', name: 'Verify selected senders' });
-  assert.equal(await connection.read(`[...document.querySelectorAll('.MuiDialog-paper')].every(paper => paper.scrollWidth <= paper.clientWidth)`), true, 'A dialog never scrolls sideways');
+  assert.equal(await connection.read(`[...document.querySelectorAll('.dialog-paper')].every(paper => paper.scrollWidth <= paper.clientWidth)`), true, 'A dialog never scrolls sideways');
   await connection.click({ tag: 'button', name: 'Send 2 test emails' });
   await connection.until(`document.querySelectorAll('[role=dialog] button').length > 0 && [...document.querySelectorAll('[role=dialog] button')].filter(button => button.textContent === 'I received this email' && button.offsetParent !== null).length === 2`);
   await connection.read(`[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'I received this email' && button.offsetParent !== null).click()`);
@@ -329,10 +326,31 @@ async function verificationFlows(connection) {
   await connection.until(`[...document.querySelectorAll('section h2')].some(heading => heading.textContent === 'Delivery tests')`);
 }
 
+async function pressEscape(connection) {
+  for (const type of ['keyDown', 'keyUp']) await connection.call('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+}
+
+// Keyboard focus survives overlays: a menu item that opens a dialog, and the phone navigation drawer.
+async function focusFlows(connection) {
+  await openMailboxes(connection);
+  await connection.click({ tag: 'button', name: 'Actions for cloud@rsalehin24.me' });
+  await connection.click({ tag: 'button', name: 'Change password' });
+  await connection.until(`document.querySelector('[role=dialog]') !== null`);
+  await pressEscape(connection);
+  await connection.until(`document.querySelector('[role=dialog]') === null`);
+  assert.equal(await connection.read(`document.activeElement.getAttribute('aria-label')`), 'Actions for cloud@rsalehin24.me');
+  await connection.call('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+  await connection.click({ tag: 'button', name: 'Open navigation' });
+  await connection.until(`document.querySelector('[role=dialog][aria-label=Navigation]')?.contains(document.activeElement) === true`);
+  await pressEscape(connection);
+  await connection.until(`document.querySelector('[role=dialog]') === null && document.activeElement.getAttribute('aria-label') === 'Open navigation'`);
+  await connection.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+}
+
 async function securityAndServer(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
   await connection.click({ tag: 'button', name: 'Security' });
-  const headings = await connection.read(`[...document.querySelectorAll('#security-heading ~ div h3')].map(element => element.textContent)`);
+  const headings = await connection.read(`[...document.querySelectorAll('#security-heading ~ * h3')].map(element => element.textContent)`);
   assert.deepEqual(headings, ['Master password', 'Authenticator app', 'Recovery codes', 'Email verification codes']);
   await connection.read(`document.querySelector('#security-heading').scrollIntoView({block: 'start'})`);
   await connection.screenshot('security-cards');
@@ -343,6 +361,7 @@ async function securityAndServer(connection) {
   assert.equal(await connection.read(`[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Save new password').disabled`), true);
   await connection.click({ tag: 'button', name: 'Cancel' });
   await connection.until(`document.querySelector('[role=dialog]') === null`);
+  assert.equal(await connection.read('document.activeElement.textContent'), 'Change password', 'Closing a dialog with an autofocused field returns focus to its opener');
   await connection.call('Network.enable');
   const active = new Set(), times = []; let maximum = 0;
   connection.events.set('Network.requestWillBeSent', event => {
@@ -398,13 +417,13 @@ async function concurrentLoadingAndPagination(connection) {
   await connection.until(`document.querySelector('.desktop-table tbody')?.textContent.includes('fixture-119@')`);
   assert.equal(await connection.read(`document.querySelectorAll('.desktop-table tbody tr').length`), 10);
   for (let page = 2; page <= 6; page++) {
-    await connection.read(`document.querySelector('.MuiPagination-root [aria-label="Go to next page"]').click()`);
-    await connection.until(`document.querySelector('.MuiPagination-root [aria-current=page]')?.textContent === '${page}'`);
+    await connection.read(`document.querySelector('.pagination [aria-label="Go to next page"]').click()`);
+    await connection.until(`document.querySelector('.pagination [aria-current=page]')?.textContent === '${page}'`);
   }
-  assert.equal(await connection.read(`document.querySelectorAll('.MuiPaginationItem-ellipsis').length`), 2);
+  assert.equal(await connection.read(`document.querySelectorAll('.page-gap').length`), 2);
   await connection.fill('Search mailboxes', 'fixture-119');
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 1`);
-  assert.equal(await connection.read(`document.querySelector('.MuiPagination-root') === null`), true);
+  assert.equal(await connection.read(`document.querySelector('.pagination') === null`), true);
   await connection.fill('Search mailboxes', '');
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 10`);
   await connection.click({ tag: 'button', name: 'Server' });
@@ -443,11 +462,8 @@ async function forwardingAndEmailSettings(connection) {
   await connection.until(`document.querySelector('h1')?.textContent === 'Forwarding'`);
   await connection.until(`!document.body.textContent.includes('Loading forwarding settings') && [...document.querySelectorAll('button')].some(button => button.textContent === 'Add forwarding' && !button.disabled)`);
   await connection.click({tag:'button',name:'Add forwarding'});
-  await connection.until(`document.querySelector('[role=dialog] [role=combobox]') !== null`);
-  await connection.read(`document.querySelector('[role=combobox]').dispatchEvent(new MouseEvent('mousedown', {bubbles:true,button:0}))`);
-  await connection.until(`document.querySelector('[role=listbox]') !== null`);
-  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'cloud@rsalehin24.me').click()`);
-  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.until(`document.querySelector('[role=dialog] select') !== null`);
+  await connection.choose('cloud@rsalehin24.me');
   await connection.fill('Forward to','first@example.com');
   await connection.click({tag:'button',name:'Save forwarding'});
   await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('.desktop-table tbody')?.textContent.includes('first@example.com')`);
@@ -501,11 +517,11 @@ async function incomingDeliveryControls(connection) {
   const panel = 'main';
   // Mail arrives directly (D-200): every mailbox is connected, none needs a Verify button.
   await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 9`);
-  assert.equal(await connection.read(`document.querySelectorAll('${panel} .desktop-table tbody tr .MuiChip-colorSuccess').length`), 9);
-  assert.equal(await connection.read(`document.querySelector('${panel} .MuiChip-colorWarning') === null && document.querySelector('${panel} .desktop-table tbody tr button') === null`), true);
+  assert.equal(await connection.read(`document.querySelectorAll('${panel} .desktop-table tbody tr .chip.tone-success').length`), 9);
+  assert.equal(await connection.read(`document.querySelector('${panel} .chip.tone-warning') === null && document.querySelector('${panel} .desktop-table tbody tr button') === null`), true);
   await connection.read(`(() => {const select=document.querySelector('${panel} select'); select.value='5'; select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 5`);
-  await connection.read(`document.querySelector('${panel} .MuiPagination-root [aria-label="Go to next page"]').click()`);
+  await connection.read(`document.querySelector('${panel} .pagination [aria-label="Go to next page"]').click()`);
   await connection.until(`document.querySelectorAll('${panel} .desktop-table tbody tr').length === 4`);
   await connection.click({tag:'button',name:'Refresh delivery'});
   assert.equal(await connection.read(`document.querySelectorAll('${panel} .desktop-table tbody tr').length`),4);
@@ -519,11 +535,11 @@ async function incomingDeliveryControls(connection) {
   });
   await connection.call('Fetch.enable',{patterns:[{urlPattern:'*/api/forwarding',requestStage:'Request'}]});
   await connection.click({tag:'button',name:'Refresh delivery'});
-  await connection.until(`document.querySelector('${panel} .MuiChip-colorSuccess') !== null`);
+  await connection.until(`document.querySelector('${panel} .chip.tone-success') !== null`);
   assert.equal(await connection.read(`document.querySelector('${panel} .desktop-table tbody tr')?.querySelector('button') === null`),true);
   state = 'sync_failed';
   await connection.click({tag:'button',name:'Refresh delivery'});
-  await connection.until(`document.querySelector('${panel} .MuiChip-colorError') !== null`);
+  await connection.until(`document.querySelector('${panel} .chip.tone-error') !== null`);
   assert.equal(await connection.read(`document.querySelector('${panel} .desktop-table tbody tr button')?.disabled`),false);
   for (const width of [360,1280]) {
     await connection.call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
@@ -543,15 +559,15 @@ async function darkTableHeaders(connection) {
     await connection.click({ tag: 'button', name: page });
     if (page === 'Backups') await connection.read(`document.getElementById('backup-section-backups').click()`);
     await connection.until(`document.querySelector('.mailbox-table th') !== null`);
-    await connection.until(`getComputedStyle(document.querySelector('.mailbox-table thead')).backgroundColor !== 'rgba(0, 0, 0, 0)'`);
+    await connection.until(`getComputedStyle(document.querySelector('.mailbox-table th')).backgroundColor !== 'rgba(0, 0, 0, 0)'`);
     const ratio = await connection.read(`(() => {
       const channel = value => { const c = value / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
       const luminance = color => { const [r, g, b] = color.match(/[\\d.]+/g).map(Number); return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b); };
-      const header = document.querySelector('.mailbox-table thead');
-      const background = luminance(getComputedStyle(header).backgroundColor), text = luminance(getComputedStyle(header.querySelector('th')).color);
+      const header = document.querySelector('.mailbox-table th');
+      const background = luminance(getComputedStyle(header).backgroundColor), text = luminance(getComputedStyle(header).color);
       return (Math.max(background, text) + 0.05) / (Math.min(background, text) + 0.05);
     })()`);
-    const details = await connection.read(`JSON.stringify({scheme: document.documentElement.hasAttribute('data-dark'), variable: getComputedStyle(document.documentElement).getPropertyValue('--surface-low'), background: getComputedStyle(document.querySelector('.mailbox-table thead')).backgroundColor, text: getComputedStyle(document.querySelector('.mailbox-table th')).color})`);
+    const details = await connection.read(`JSON.stringify({scheme: document.documentElement.dataset.theme, variable: getComputedStyle(document.documentElement).getPropertyValue('--surface-low'), background: getComputedStyle(document.querySelector('.mailbox-table th')).backgroundColor, text: getComputedStyle(document.querySelector('.mailbox-table th')).color})`);
     assert.ok(ratio >= 4.5, `Dark table header contrast on ${page}: ${ratio.toFixed(2)} ${details}`);
     await connection.screenshot(`table-header-dark-${page.toLowerCase()}`);
     contentLeft.add(await connection.read(`document.querySelector('main.page').getBoundingClientRect().left`));
@@ -641,7 +657,7 @@ async function domainsFlows(connection, fixture) {
   assert.equal(await hoverText(connection, `${library}.querySelector('[aria-label="DKIM: fail"]')`), 'Brevo DKIM key published: Failed, record missing');
   if (await connection.read(`${library}.querySelector('code') === null`)) await connection.click({ tag: 'button', name: 'Records To Add' });
   await connection.until(`${library}.querySelectorAll('code').length === 2`);
-  assert.deepEqual(await connection.read(`[...${library}.querySelectorAll('.MuiChip-label')].map(chip => chip.textContent).filter(text => ['TXT', 'CNAME', 'MX'].includes(text))`), ['TXT', 'CNAME']);
+  assert.deepEqual(await connection.read(`[...${library}.querySelectorAll('.chip')].map(chip => chip.textContent).filter(text => ['TXT', 'CNAME', 'MX'].includes(text))`), ['TXT', 'CNAME']);
   await connection.click({ tag: 'button', name: 'Copy TXT value for library.rsalehin24.me' });
   await connection.until(`navigator.clipboard.readText().then(text => text === ${library}.querySelector('code').textContent)`);
   // A tooltip left open would keep its position from this width while the layout is measured at others.
@@ -667,12 +683,9 @@ async function domainsFlows(connection, fixture) {
   // The Domain select: primary first and preselected; a mailbox on the subdomain.
   await openMailboxes(connection);
   await connection.click({ tag: 'button', name: 'New mailbox' });
-  await connection.until(`document.querySelector('[role=dialog] [role=combobox]')?.textContent === 'rsalehin24.me'`);
-  await connection.click({ tag: '[role=combobox]', name: 'rsalehin24.me' });
-  await connection.until(`document.querySelector('[role=listbox]') !== null`);
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=option]')].map(option => option.textContent)`), ['rsalehin24.me', 'library.rsalehin24.me']);
-  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'library.rsalehin24.me').click()`);
-  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.until(`document.querySelector('[role=dialog] select')?.selectedOptions[0]?.textContent === 'rsalehin24.me'`);
+  assert.deepEqual(await connection.options(), ['rsalehin24.me', 'library.rsalehin24.me']);
+  await connection.choose('library.rsalehin24.me');
   await connection.fill('Username prefix', 'no-reply');
   await connection.fill('Mailbox password', 'synthetic no-reply password 42');
   assert.equal(await connection.read(`document.querySelector('[role=dialog]').textContent.includes('no-reply@library.rsalehin24.me')`), true);
@@ -686,11 +699,9 @@ async function domainsFlows(connection, fixture) {
   assert.equal(await hoverText(connection, `${DOMAIN_ROW('library.rsalehin24.me')}.querySelector('[aria-label="Delete Domain library.rsalehin24.me"]').parentElement`), 'Delete its mailboxes first');
   await openMailboxes(connection);
   await connection.click({ tag: 'button', name: 'New mailbox' });
-  await connection.until(`document.querySelector('[role=dialog] [role=combobox]')?.textContent === 'rsalehin24.me'`);
-  await connection.click({ tag: '[role=combobox]', name: 'rsalehin24.me' });
-  await connection.until(`[...document.querySelectorAll('[role=option]')].some(option => option.textContent === 'cloud.rsalehin24.me (Pending)')`);
-  await connection.read(`[...document.querySelectorAll('[role=option]')].find(option => option.textContent === 'cloud.rsalehin24.me (Pending)').click()`);
-  await connection.until(`document.querySelector('[role=listbox]') === null`);
+  await connection.until(`document.querySelector('[role=dialog] select')?.selectedOptions[0]?.textContent === 'rsalehin24.me'`);
+  await connection.until(`[...document.querySelector('[role=dialog] select').options].some(option => option.textContent === 'cloud.rsalehin24.me (Pending)')`);
+  await connection.choose('cloud.rsalehin24.me (Pending)');
   await connection.fill('Username prefix', 'news');
   await connection.fill('Mailbox password', 'synthetic news password 4242');
   const createDisabled = `[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Create mailbox').disabled`;
@@ -747,13 +758,13 @@ async function verify(connection, report) {
   await openMailboxes(connection);
   assert.equal(await connection.read(`document.querySelectorAll('.desktop-table tbody tr').length`), 8);
   assert.equal(await connection.read(`document.cookie.includes('mail_admin')`), false);
-  await connection.read(`(() => {const select = document.querySelector('.MuiTablePagination-root select'); select.value = '5'; select.dispatchEvent(new Event('change', {bubbles: true}));})()`);
+  await connection.read(`(() => {const select = document.querySelector('.table-pagination select'); select.value = '5'; select.dispatchEvent(new Event('change', {bubbles: true}));})()`);
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 5`);
-  await connection.read(`document.querySelector('.MuiPagination-root [aria-label="Go to next page"]').click()`);
+  await connection.read(`document.querySelector('.pagination [aria-label="Go to next page"]').click()`);
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 3`);
-  await connection.read(`document.querySelector('.MuiPagination-root [aria-label="Go to first page"]').click()`);
+  await connection.read(`document.querySelector('.pagination [aria-label="Go to first page"]').click()`);
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 5`);
-  await connection.read(`(() => {const select = document.querySelector('.MuiTablePagination-root select'); select.value = '10'; select.dispatchEvent(new Event('change', {bubbles: true}));})()`);
+  await connection.read(`(() => {const select = document.querySelector('.table-pagination select'); select.value = '10'; select.dispatchEvent(new Event('change', {bubbles: true}));})()`);
   await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 8`);
   await connection.read('window.scrollTo(0, 0)');
   await responsive(connection);
@@ -767,7 +778,7 @@ async function verify(connection, report) {
   await connection.until(`document.querySelector('h1')?.textContent === 'Outgoing delivery'`);
   await connection.until(`document.querySelector('.mailbox-table') !== null && document.body.textContent.includes('Verify all')`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.desktop-table th')].map(cell => cell.textContent.trim())`), ['Mailbox', 'Sending', 'Actions']);
-  assert.equal(await connection.read(`document.querySelectorAll('.desktop-table tbody tr .MuiChip-root').length === document.querySelectorAll('.desktop-table tbody tr').length`), true);
+  assert.equal(await connection.read(`document.querySelectorAll('.desktop-table tbody tr .chip').length === document.querySelectorAll('.desktop-table tbody tr').length`), true);
   await connection.screenshot('outgoing');
   await openSettings(connection);
   await relayFlows(connection, fixture);
@@ -775,6 +786,7 @@ async function verify(connection, report) {
   await recoveryControls(connection);
   await settingsTabs(connection);
   await securityAndServer(connection);
+  await focusFlows(connection);
   await forwardingAndEmailSettings(connection);
   await incomingDeliveryControls(connection);
   await concurrentLoadingAndPagination(connection);
