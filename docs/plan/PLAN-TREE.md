@@ -99,7 +99,7 @@ Design documents (each `Status: Draft` until the owner approves it through AskUs
 ## 7. R5 ACME, domains, control API, dashboard
 | Id | Title | Status | Depends | Size | Exit criteria | Decision |
 |---|---|---|---|---|---|---|
-| 7.1 | ACME client with DNS-01 through Cloudflare, renewal, hot swap, staging tests | todo | 4.3 | 8 h 0 min | staging certificate issued and swapped without restart | ACME crate answered (D-190) |
+| 7.1 | ACME client with DNS-01 through Cloudflare, renewal, hot swap, staging tests | done 2026-12-04 (D-237; staging certificate issued and the challenge record removed; production run at deploy) | 4.3 | 8 h 0 min | staging certificate issued and swapped without restart | ACME crate answered (D-190) |
 | 7.2 | HTTP server, TLS, security headers, work pools, admission (Host, Origin, JSON, 64 KiB), SPA fallback | done 2026-12-03 (`web::http`, `[web]`; break-test fixed, D-192) | 4.3 | 6 h 0 min | header tests, 01 section 7 | web crates |
 | 7.3 | Auth: password, TOTP, recovery codes, email code, sessions, rate limits, `__Host-mail_admin` cookie, CSRF token | built 2026-12-03 (D-193; email codes with 7.5, Python auth suites in 7.14) | 7.2, 3.6 | 12 h 30 min | `tests/integration` auth files pass | |
 | 7.4 | Mailbox routes (create, refusing reserved names, password, delete with retention, restore, list), idempotency by `request_id` | built 2026-12-03 (D-194; delete, retention and restore with 7.10) | 7.3, 3.3 | 10 h 0 min | `test_api`, `test_mailbox_validation` pass | |

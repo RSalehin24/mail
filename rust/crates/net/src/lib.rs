@@ -1,6 +1,7 @@
 //! All network I/O: listeners, TLS, connection limits and timeouts. The protocol rules live in
 //! pure crates; this one only moves bytes and carries out what they ask for.
 
+mod acme;
 mod brevo_domains;
 mod certificate;
 mod changes;
@@ -25,6 +26,7 @@ mod spool;
 mod submission;
 mod tls;
 
+pub use acme::{AcmeClient, AcmeDirectory, AcmeError, Issued, write_private};
 pub use brevo_domains::{BrevoDomain, BrevoDomains, BrevoError, BrevoRecord};
 pub use certificate::not_after;
 pub use changes::Changes;

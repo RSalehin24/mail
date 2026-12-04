@@ -31,11 +31,13 @@ impl Default for HttpsLimits {
     }
 }
 
-/// A reply: its status and its whole body.
+/// A reply: its status, headers and whole body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpsReply {
     /// The HTTP status code.
     pub status: u16,
+    /// The headers (ACME reads its nonces and locations there).
+    pub headers: hyper::HeaderMap,
     /// The body, at most `reply_bytes` long.
     pub body: Vec<u8>,
 }
@@ -108,12 +110,17 @@ impl HttpsClient {
             .await
             .map_err(|error| HttpsError::Failed(error.to_string()))?;
         let status = response.status().as_u16();
+        let headers = response.headers().clone();
         let body = Limited::new(response.into_body(), self.limits.reply_bytes)
             .collect()
             .await
             .map_err(|_| HttpsError::Reply)?
             .to_bytes()
             .to_vec();
-        Ok(HttpsReply { status, body })
+        Ok(HttpsReply {
+            status,
+            headers,
+            body,
+        })
     }
 }

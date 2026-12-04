@@ -38,13 +38,20 @@ pub fn run(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
     if let Some(tls) = &config.tls {
         report.push(certificate(tls, now())?);
     }
+    if config.acme.is_some() {
+        secrets
+            .cloudflare_dns_token
+            .as_ref()
+            .ok_or("[acme] needs cloudflare_dns_token in the secrets file")?;
+        report.push("ok: [acme] has its Cloudflare token".to_owned());
+    }
     report.push(data_directory(&config)?);
     Ok(report.join("\n"))
 }
 
 /// The secrets file, read when a part needs it or when one was named.
 fn load_secrets(config: &Config, path: Option<&str>) -> Result<Secrets, Box<dyn Error>> {
-    let needed = config.dns_update.is_some() || config.backup.is_some();
+    let needed = config.dns_update.is_some() || config.backup.is_some() || config.acme.is_some();
     match (path, needed) {
         (Some(path), _) => secrets::load(Path::new(path)),
         (None, true) => secrets::load(&secrets::service_path()),

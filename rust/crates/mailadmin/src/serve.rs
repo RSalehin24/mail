@@ -35,6 +35,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::backups;
+use crate::certificates::{self, Renewal, renew_certificates};
 use crate::config::{self, Config, Tls};
 use crate::dns_update::Updater;
 use crate::secrets::{self, Secrets};
@@ -84,7 +85,8 @@ async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {
 
 async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     // Only what needs a secret reads the secrets file, so a server without it starts as before.
-    let secrets = if config.dns_update.is_some() || config.backup.is_some() {
+    let secrets = if config.dns_update.is_some() || config.backup.is_some() || config.acme.is_some()
+    {
         secrets::load(&secrets::service_path())?
     } else {
         Secrets::default()
@@ -94,6 +96,13 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     let backups = backups::engine(&config, &secrets)?;
     let store_for_backups = Arc::clone(&store);
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
+    if let Some(tls) = &tls {
+        certificates::adopt_saved(&config.data_directory, tls);
+    }
+    let renewal = match &tls {
+        Some(tls) => Renewal::from(&config, &secrets, Arc::clone(tls))?,
+        None => None,
+    };
     let listeners = Listeners {
         smtp: bind(config.smtp_listen).await?,
         imap: bind_optional(config.imap_listen).await?,
@@ -226,9 +235,15 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             .await;
         }
     };
+    let renewing = async {
+        if let Some(renewal) = renewal {
+            renew_certificates(renewal, requested(stopped.clone())).await;
+        }
+    };
     tokio::join!(
         address_update,
         backups,
+        renewing,
         smtp.serve(listeners.smtp, requested(stopped.clone())),
         imap,
         submission,

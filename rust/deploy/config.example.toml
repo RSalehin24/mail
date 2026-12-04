@@ -47,3 +47,11 @@ listen = "[::]:25"
 # [backup]
 # endpoint = "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
 # bucket = "mail-backup"
+
+# Certificates by ACME DNS-01 (7.1): the server renews its certificate when 30 days remain
+# (checked every 12 hours) and swaps it in without a restart. [tls] is the certificate it
+# starts with; renewed ones are kept in <data_directory>/tls. Needs `cloudflare_dns_token`
+# in secrets.toml. Test with the "staging" directory first.
+# [acme]
+# directory = "production"
+# zone_id = "0123456789abcdef0123456789abcdef"

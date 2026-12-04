@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use mailadmin_core::{Address, is_domain};
-use mailadmin_net::is_cloudflare_id;
+use mailadmin_net::{AcmeDirectory, is_cloudflare_id};
 use serde::Deserialize;
 
 /// What the file says, as written.
@@ -23,6 +23,25 @@ struct File {
     tls: Option<Tls>,
     dns_update: Option<DnsUpdateFile>,
     backup: Option<BackupFile>,
+    acme: Option<AcmeFile>,
+}
+
+/// Certificates by ACME as written: `staging` or `production`, and the Cloudflare zone the
+/// DNS-01 challenge is published in.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcmeFile {
+    directory: String,
+    zone_id: String,
+}
+
+/// The server keeps its own certificate for `hostname` (7.1); `[tls]` stays the first one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Acme {
+    /// Let's Encrypt staging or production.
+    pub directory: AcmeDirectory,
+    /// Cloudflare's zone identifier.
+    pub zone_id: String,
 }
 
 /// Where backups go (7.8): an S3 endpoint (R2) and bucket.
@@ -109,6 +128,9 @@ pub struct Config {
     pub dns_update: Option<DnsUpdate>,
     /// Daily backups; they need `backup_password` and the R2 key in the secrets file.
     pub backup: Option<Backup>,
+    /// Certificates by ACME; they need `[tls]` (the certificate to start with) and
+    /// `cloudflare_dns_token` in the secrets file.
+    pub acme: Option<Acme>,
 }
 
 pub fn load(path: &Path) -> Result<Config, Box<dyn Error>> {
@@ -154,6 +176,10 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         .map(|update| dns_update(update, &file.hostname))
         .transpose()?;
     let backup = file.backup.map(backup).transpose()?;
+    if file.acme.is_some() && file.tls.is_none() {
+        return Err("[acme] needs [tls]: the certificate the server starts with".into());
+    }
+    let acme = file.acme.map(acme).transpose()?;
     Ok(Config {
         hostname: file.hostname,
         primary_domain: file.primary_domain,
@@ -167,6 +193,22 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         tls: file.tls,
         dns_update,
         backup,
+        acme,
+    })
+}
+
+fn acme(file: AcmeFile) -> Result<Acme, Box<dyn Error>> {
+    let directory = match file.directory.as_str() {
+        "staging" => AcmeDirectory::Staging,
+        "production" => AcmeDirectory::Production,
+        _ => return Err("[acme] directory must be \"staging\" or \"production\"".into()),
+    };
+    if !is_cloudflare_id(&file.zone_id) {
+        return Err("[acme] zone_id must be Cloudflare's 32 hex digits".into());
+    }
+    Ok(Acme {
+        directory,
+        zone_id: file.zone_id,
     })
 }
 
@@ -249,6 +291,26 @@ mod tests {
     }
 
     #[test]
+    fn acme_needs_tls_a_known_directory_and_a_zone() {
+        let tls = "[tls]\ncertificate = \"/c\"\nkey = \"/k\"\n";
+        let acme = |directory: &str, zone: &str| {
+            format!("[acme]\ndirectory = \"{directory}\"\nzone_id = \"{zone}\"\n")
+        };
+        let zone = "0123456789abcdef0123456789abcdef";
+        let config = parse(&format!("{GOOD}{tls}{}", acme("staging", zone))).expect("config");
+        assert_eq!(
+            config.acme.map(|acme| acme.directory),
+            Some(AcmeDirectory::Staging)
+        );
+        assert!(
+            parse(&format!("{GOOD}{}", acme("production", zone))).is_err(),
+            "no [tls]"
+        );
+        assert!(parse(&format!("{GOOD}{tls}{}", acme("testing", zone))).is_err());
+        assert!(parse(&format!("{GOOD}{tls}{}", acme("production", "zone"))).is_err());
+    }
+
+    #[test]
     fn the_example_file_for_deployment_is_valid() {
         let example = include_str!("../../../deploy/config.example.toml");
         let config = parse(example).expect("config");
@@ -270,6 +332,10 @@ mod tests {
             Some(587)
         );
         assert_eq!(config.web_listen.map(|address| address.port()), Some(443));
+        assert_eq!(
+            config.acme.map(|acme| acme.directory),
+            Some(AcmeDirectory::Production)
+        );
         let update = config.dns_update.expect("dns update");
         assert_eq!(update.record_name, "mail.rsalehin24.me");
     }

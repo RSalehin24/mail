@@ -5,6 +5,7 @@
 
 mod backups;
 mod bootstrap;
+mod certificates;
 mod check_config;
 mod config;
 mod data_directory;
@@ -28,6 +29,8 @@ const USAGE: &str =
                      mailadmin bootstrap DATA_DIR
        \
                      mailadmin check-config --config FILE [--secrets FILE]
+       \
+                     mailadmin renew-certificate --config FILE [--secrets FILE] [--force]
        \
                      mailadmin dns-update --config FILE [--secrets FILE] [--dry-run]
        \
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
         ["quarantine", rest @ ..] => report(quarantine::run(rest)),
         ["bootstrap", rest @ ..] => report(bootstrap::run(rest)),
         ["check-config", rest @ ..] => report(check_config::run(rest)),
+        ["renew-certificate", rest @ ..] => report(certificates::run(rest)),
         ["dns-update", rest @ ..] => report(dns_update::run(rest)),
         ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
         ["restore-backup", rest @ ..] => report(backups::run_restore(rest)),

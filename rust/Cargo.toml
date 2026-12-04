@@ -49,6 +49,9 @@ http-body-util = "=0.1.5"
 # Outbound HTTPS (Brevo quota, Cloudflare) over our own root store (D-190).
 hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "tls12", "aws-lc-rs"] }
 serde_json = { version = "=1.0.154" }
+# ACME DNS-01 certificates (7.1, D-190).
+instant-acme = { version = "=0.8.5", default-features = false, features = ["aws-lc-rs", "rcgen"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 # TOTP QR for the dashboard (D-191).
 qrcodegen = "=1.8.0"
 # Free space and inodes of the data directory for the monitors (D-206).
