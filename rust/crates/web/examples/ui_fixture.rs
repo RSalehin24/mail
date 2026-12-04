@@ -5,8 +5,10 @@
 //! Outgoing mail goes to a fake Brevo on `127.0.0.1:587` (the scripted relay of the Rust tests,
 //! with a throwaway certificate for `smtp-relay.brevo.com` that only this fixture trusts); the
 //! run must be inside `tools/browser_sandbox.sh`, whose private `/etc/hosts` points that name
-//! here and which has no network, so nothing reaches the real Brevo (D-222). Loopback only;
-//! never a production entry point.
+//! here and which has no network, so nothing reaches the real Brevo (D-222). With `--preview`
+//! (`tools/preview.sh`, D-225) it serves the owner's own browser instead: the network is shared,
+//! the private `/etc/hosts` still points Brevo's name here, and no fake listens on 587, so relay
+//! tests fail and nothing is sent. Loopback only; never a production entry point.
 
 #![allow(clippy::expect_used, clippy::print_stdout, clippy::print_stderr)]
 
@@ -240,6 +242,27 @@ fn seed_backups(parts: &support::Parts) {
     store.record_backup(&failed, None).expect("failed run");
 }
 
+/// What the owner needs to sign in to the preview (synthetic, valid until it stops).
+fn print_sign_in(report: &Value) {
+    let codes = report["recovery_codes"]
+        .as_array()
+        .map(|codes| {
+            codes
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .unwrap_or_default();
+    println!(
+        "Preview: https://{HOST}  (self-signed: in Chrome choose Advanced, then Proceed)\n\
+         Master password: {PASSWORD}\n\
+         Second step: `make preview-code` prints the current 6-digit code,\n\
+         or use a recovery code (each works once): {codes}\n\
+         Fake data only; no mail is sent. Stop with Ctrl+C."
+    );
+}
+
 fn write_report(path: &Path, report: &Value) {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -271,9 +294,13 @@ fn require_sandbox() {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     require_sandbox();
-    let brevo_listener = tokio::net::TcpListener::bind(("127.0.0.1", BREVO_PORT))
+    let preview = std::env::args().any(|argument| argument == "--preview");
+    // A preview cannot take port 587 (shared network, no privilege); its fake only supplies the
+    // certificate the relay client trusts, and the relay's connections to 587 are refused.
+    let brevo_port = if preview { 0 } else { BREVO_PORT };
+    let brevo_listener = tokio::net::TcpListener::bind(("127.0.0.1", brevo_port))
         .await
-        .expect("bind the fake Brevo on 587");
+        .expect("bind the fake Brevo");
     let script = support::relay_support::Script::default();
     let brevo = support::relay_support::serve_relay(brevo_listener, script, (BREVO, usize::MAX));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -319,6 +346,9 @@ async fn main() {
         "certificate": String::from_utf8_lossy(&certificate.chain),
     });
     write_report(&build.join("ui-fixture.json"), &report);
+    if preview {
+        print_sign_in(&report);
+    }
     let listener = tokio::net::TcpListener::bind(LISTEN)
         .await
         .expect("bind 8765");

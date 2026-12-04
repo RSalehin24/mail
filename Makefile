@@ -3,7 +3,7 @@ PYTHON ?= .venv/bin/python
 # Every Docker suite rebuilds and retags mail-admin:qualification; parallel runs replace each other's image.
 .NOTPARALLEL:
 
-.PHONY: rust-check rust-musl ui fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
+.PHONY: rust-check rust-musl ui preview preview-code fixture-space wheels restic build lint typecheck unit integration maddy-integration runtime-integration linux-check browser check
 fixture-space:
 	$(PYTHON) tools/check_fixture_disk.py
 restic:
@@ -55,6 +55,12 @@ rust-check:
 ui:
 	npm --prefix frontend run build
 	find frontend/dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.webmanifest' \) -exec gzip -9 -k -n -f {} +
+# The dashboard with fake data in your own Chrome (D-225); `make preview-code` prints a sign-in code.
+preview: ui
+	cd rust && cargo build --locked -p mailadmin-web --example ui_fixture
+	sh tools/preview.sh
+preview-code:
+	$(PYTHON) tools/preview_code.py
 # Static musl release binary built in a pinned builder container (workstation only, never on the server).
 # Needs `make ui` first; the UI is embedded.
 rust-musl:

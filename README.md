@@ -51,6 +51,7 @@ Rust application: `make rust-check` and `make rust-musl` (static release build).
 | `make unit` `make integration` | unit and API integration tests |
 | `make reads` | frontend read-path tests |
 | `make build` | the runtime image (pinned Node 24 and Python 3.15 stages, hash-locked wheels) |
+| `make preview` | the dashboard with fake data in your own Chrome at https://localhost:8765 (no mail is sent); `make preview-code` prints a sign-in code |
 | `make browser` | headless Chrome against the Rust UI fixture (`rust/crates/web/examples/ui_fixture.rs`; set `MAIL_ADMIN_CHROME` for another Chrome) |
 | `make maddy-integration` | real Maddy 0.9.5 fixture ([patched image](tools/maddy-fixture/README.md)), synthetic mail |
 | `make runtime-integration` | the non-root HTTPS image: in-process host and real Maddy, TLS, enrollment, restarts |
