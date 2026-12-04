@@ -7,11 +7,14 @@ import { usePagination } from './PaginationControls';
 import { SenderVerification } from './SenderVerification';
 import { sendingState } from './sendingState';
 import { PageHeader } from './ui';
+import { inDomain, useDomainScope } from './domainScope';
 
 type Chosen = string[] | null;
 // Same shape as Incoming delivery: every mailbox, its sending state, and the action that moves it forward.
 export function OutgoingDelivery({ authorize, notify }: { authorize: Authorize; notify: Notify }) {
-  const [mailboxes, setMailboxes] = useState<Mailbox[] | null>(() => cached<Mailbox[]>('/accounts') ?? null);
+  const [loaded, setMailboxes] = useState<Mailbox[] | null>(() => cached<Mailbox[]>('/accounts') ?? null);
+  const { domain } = useDomainScope();
+  const mailboxes = loaded && loaded.filter(mailbox => inDomain(mailbox.email, domain));
   const [error, setError] = useState('');
   const [verifying, setVerifying] = useState<Chosen>(null);
   const load = useCallback(async () => {

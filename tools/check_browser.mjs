@@ -692,6 +692,18 @@ async function domainsFlows(connection, fixture) {
   await connection.click({ tag: 'button', name: 'Create mailbox' });
   await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('a[href="/mailboxes/no-reply%40library.rsalehin24.me/details"]') !== null`);
 
+  // The top-bar domain switcher limits Mailboxes and Outgoing to the picked domain (D-227).
+  const SWITCH = `document.querySelector('.domain-switch select')`;
+  const pick = value => connection.read(`(() => { const select = ${SWITCH}; select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  await connection.until(`[...(${SWITCH}?.options ?? [])].map(option => option.textContent).join() === 'All domains,rsalehin24.me,library.rsalehin24.me'`);
+  await pick('library.rsalehin24.me');
+  await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length === 1 && document.querySelector('a[href="/mailboxes/no-reply%40library.rsalehin24.me/details"]') !== null`);
+  await connection.click({ tag: 'button', name: 'Outgoing' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Outgoing delivery' && document.querySelectorAll('.desktop-table tbody tr').length === 1`);
+  assert.equal(await connection.read(`${SWITCH}.value`), 'library.rsalehin24.me', 'The picked domain stays across pages');
+  await pick('');
+  await connection.until(`document.querySelectorAll('.desktop-table tbody tr').length > 1`);
+
   // A pending domain needs "Create anyway"; a domain with a mailbox cannot be deleted.
   await openDomains(connection);
   await addDomain(connection, fixture, 'cloud');

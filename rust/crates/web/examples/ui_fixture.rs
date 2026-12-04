@@ -97,14 +97,31 @@ impl DomainDns for FileDns {
     }
 }
 
-/// The primary passes every check; `library` has only MX and DMARC (01 section 6.8).
-fn default_dns() -> Value {
-    json!({
+/// A subdomain only the preview starts with, active and with one mailbox, so the owner sees the
+/// top-bar domain switcher (D-227) without adding a domain first.
+const PREVIEW_SUBDOMAIN: &str = "news";
+
+/// The primary passes every check; `library` has only MX and DMARC (01 section 6.8). The preview
+/// also publishes every record of its subdomain.
+fn default_dns(preview: bool) -> Value {
+    let mut answers = json!({
         PRIMARY: { "mx": [MAIL_HOST], "txt": ["v=spf1 include:spf.brevo.com ~all"] },
         format!("brevo1._domainkey.{PRIMARY}"): { "cname": ["b1.rsalehin24-me.dkim.brevo.com"] },
         format!("_dmarc.{PRIMARY}"): { "txt": ["v=DMARC1; p=quarantine"] },
         format!("library.{PRIMARY}"): { "mx": [MAIL_HOST] },
-    })
+    });
+    if let (true, Some(map)) = (preview, answers.as_object_mut()) {
+        let name = format!("{PREVIEW_SUBDOMAIN}.{PRIMARY}");
+        map.insert(
+            format!("brevo1._domainkey.{name}"),
+            json!({ "cname": ["b1.news-rsalehin24-me.dkim.brevo.com"] }),
+        );
+        map.insert(
+            name,
+            json!({ "mx": [MAIL_HOST], "txt": ["v=spf1 include:spf.brevo.com ~all"] }),
+        );
+    }
+    answers
 }
 
 fn now() -> i64 {
@@ -200,6 +217,29 @@ fn seed(parts: &support::Parts) {
         .set_policy(&policy)
         .expect("protected");
     seed_backups(parts);
+}
+
+/// The preview's active subdomain and its one mailbox.
+async fn seed_preview_subdomain(parts: &support::Parts) {
+    let name = format!("{PREVIEW_SUBDOMAIN}.{PRIMARY}");
+    let domains = &parts.dashboard.domains;
+    domains.add(&name, now()).expect("preview subdomain");
+    domains
+        .refresh(&name, now())
+        .await
+        .expect("preview subdomain checks");
+    let creation = Creation {
+        request_id: "00000000-0000-4000-8000-100000000000".to_owned(),
+        address: Address::parse(&format!("hello@{name}")).expect("address"),
+        password: Secret::new(MAILBOX_PASSWORD.to_owned()),
+        display_name: String::new(),
+        notes: String::new(),
+    };
+    parts
+        .dashboard
+        .mailboxes
+        .create(&creation, now())
+        .expect("preview subdomain mailbox");
 }
 
 /// Daily snapshots ending now, and one failed run, so the Backups page has history.
@@ -307,7 +347,7 @@ async fn main() {
     let build = root.join("build");
     std::fs::create_dir_all(&build).expect("build directory");
     let dns_file = build.join("fixture-dns.json");
-    std::fs::write(&dns_file, default_dns().to_string()).expect("fixture DNS");
+    std::fs::write(&dns_file, default_dns(preview).to_string()).expect("fixture DNS");
     let data = tempfile::tempdir().expect("data directory");
     // The relay client trusts only the fake Brevo's certificate.
     let roots = Arc::clone(&brevo.settings.tls);
@@ -337,6 +377,9 @@ async fn main() {
     );
     let enrolled = set_up(&app, token.expose()).await;
     seed(&parts);
+    if preview {
+        seed_preview_subdomain(&parts).await;
+    }
     let report = json!({
         "scope": "synthetic local fixture only",
         "password": PASSWORD,

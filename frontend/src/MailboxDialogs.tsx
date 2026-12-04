@@ -4,6 +4,7 @@ import { ApiError, api, cached, generatePassword, validMailboxPassword, type Aut
 import { domainChoices, type DomainList } from './domains';
 import { Alert, Button, Checkbox, Field, SelectField, Tabs } from './kit';
 import { Dialog } from './overlays';
+import { useDomainScope } from './domainScope';
 import { CopyRow, Disclosure, NoteList, Section } from './ui';
 
 interface Common { onClose: () => void; onChanged: () => void; notify: Notify; authorize: Authorize }
@@ -71,10 +72,11 @@ export function PasswordDialog({ mode, mailbox, onClose, onChanged, notify, auth
   </Dialog>;
 }
 
-// The Domain select of the Create Mailbox dialog: primary preselected, a pending domain needs "Create anyway".
+// The Domain select of the Create Mailbox dialog: the top-bar domain (or the primary) preselected, a pending domain needs "Create anyway".
 function useDomainChoice(enabled: boolean) {
   const [list, setList] = useState<DomainList | null>(() => cached<DomainList>('/domains') ?? null);
-  const [picked, setPicked] = useState('');
+  const scope = useDomainScope();
+  const [picked, setPicked] = useState(scope.domain);
   const [override, setOverride] = useState(false);
   const [error, setError] = useState('');
   const reload = useCallback(() => {

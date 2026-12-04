@@ -12,6 +12,7 @@ import { navigate, mailboxPath } from './navigation';
 import { Icon } from './icons';
 import { Alert, Button, Field, IconButton } from './kit';
 import { MenuButton } from './overlays';
+import { inDomain, useDomainScope } from './domainScope';
 
 type SendingFilter = 'all' | 'verified' | 'awaiting' | 'untested';
 const FILTERS: { key: SendingFilter; label: string; matches: (readiness: string) => boolean }[] = [
@@ -22,7 +23,9 @@ const FILTERS: { key: SendingFilter; label: string; matches: (readiness: string)
 ];
 
 export function Dashboard({ authorize, notify }: { authorize: Authorize; notify: Notify }) {
-  const [mailboxes, setMailboxes] = useState<Mailbox[]>(() => cached<Mailbox[]>('/accounts') ?? []);
+  const [loaded, setMailboxes] = useState<Mailbox[]>(() => cached<Mailbox[]>('/accounts') ?? []);
+  const { domain } = useDomainScope();
+  const mailboxes = loaded.filter(mailbox => inDomain(mailbox.email, domain));
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(() => cached<Diagnostics>('/diagnostics') ?? null);
   const [loading, setLoading] = useState(!cached('/accounts'));
   const [error, setError] = useState('');
@@ -121,7 +124,7 @@ export function Dashboard({ authorize, notify }: { authorize: Authorize; notify:
           </div>
           <div className="row" style={{ marginTop: 8, paddingLeft: 28, ['--gap' as string]: '12px' }}>{inbox(mailbox)}{sending(mailbox)}<span className="small muted">{creationDate(mailbox)}</span></div>
         </div>)}</div>
-        {!loading && !error && !filtered.length && <EmptyState title={search ? 'No matching mailboxes' : 'No mailboxes'}/>}
+        {!loading && !error && !filtered.length && <EmptyState title={search || domain ? 'No matching mailboxes' : 'No mailboxes'}/>}
         <PaginationControls count={filtered.length} page={currentPage} size={rowsPerPage} onPage={setPage} onSize={value => { setRowsPerPage(value); setPage(0); }}/>
       </div>
     </div>

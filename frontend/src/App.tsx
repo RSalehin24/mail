@@ -18,6 +18,7 @@ import { OutgoingDelivery } from './OutgoingDelivery';
 import { BackupSettings } from './BackupSettings';
 import { IncomingDelivery } from './IncomingDelivery';
 import { NavigationList } from './Navigation';
+import { DomainScopeProvider, DomainSwitcher } from './domainScope';
 
 export function App() {
   const [authenticated, setAuthenticated] = useState(false);
@@ -86,11 +87,12 @@ export function App() {
   const topBar = <header className={authenticated ? 'top-bar signed-in' : 'top-bar'}>
     {authenticated && <IconButton label="Open navigation" icon="MenuOutlined" className="menu-button" onClick={() => setNavigation(true)}/>}
     {home}<span className="grow"/>
+    {authenticated && <DomainSwitcher/>}
     <ThemeToggle/>
     {authenticated && <IconButton label="Sign out" icon="LogoutOutlined" onClick={() => { void execute(async () => { await api('/logout', {}); revoke([]); }); }}/>}
   </header>;
   const signedIn = authenticated || !ready || !!sessionError;
-  return <>
+  return <DomainScopeProvider active={authenticated} refreshKey={path}>
     {navigation && authenticated && <Drawer label="Navigation" onClose={closeNavigation}><NavigationList current={view} onNavigate={closeNavigation}/></Drawer>}
     <div className="shell">
       {authenticated && <aside className="rail"><div className="rail-mark" aria-hidden><Icon name="MailOutlineOutlined" size={24}/></div><NavigationList current={view}/></aside>}
@@ -108,5 +110,5 @@ export function App() {
     }}/>}
     {codes.length > 0 && <RecoveryCodes codes={codes} onSaved={() => setCodes([])}/>}
     {toast && <Toast text={toast.text} tone={toast.severity} onClose={closeToast}/>}
-  </>;
+  </DomainScopeProvider>;
 }
