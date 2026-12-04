@@ -65,6 +65,30 @@ The page talks to the store through a small JSON API, not IMAP.
 6. Live updates while the page is open (server-sent events from the store's change feed).
 7. Settings: password change, display name, signature.
 
+## 4a. Webmail design (10.4, D-249)
+1. **Store (migration 15):** `message_index` (one row per message: from name and address, to,
+   subject, date, snippet, has attachments, thread key from Message-ID/References), an FTS5
+   table `message_search` (subject, people, body text; rowid = message id), `labels`
+   (per account) and `message_labels`. Rows go with their message (foreign keys cascade).
+2. **Indexer (web crate, mail-parser):** fills missing index and search rows from the message
+   files: on demand when a list is read, and in the background after deliveries (the store's
+   change feed). Delivery paths stay unchanged; an unindexed message shows once indexed.
+3. **Sign-in:** mailbox address and password (the same hasher and per-account throttle as
+   IMAP), a session cookie on `mail.<domain>` only (host-only `__Host-` cookie), its own
+   `webmail_sessions` table (hashed tokens, idle and absolute expiry), CSRF token as the
+   dashboard. A disabled or deleted mailbox ends its sessions.
+4. **API (`/api/webmail/...`, webmail host only):** folders with unread counts; list (folder,
+   label or search; paged; newest first); message (headers, text, attachments list); the HTML
+   body from a separate URL with `Content-Security-Policy: sandbox; default-src 'none';
+   style-src 'unsafe-inline'; img-src data:` (remote images only when the user allows them,
+   through `img-src https:` on that one response); attachment download
+   (`Content-Disposition: attachment`, `nosniff`); flags (read, star); move, delete (to
+   Trash, then for good); labels (create, rename, delete, add, remove); compose, reply,
+   forward, drafts, attachments (size cap = submission's), sending through the same queue and
+   From check as SMTP submission, with a copy in Sent; live updates by server-sent events.
+5. **UI:** the same design system, a three-pane layout on desktop (folders, list, message),
+   one pane at a time on phones.
+
 ## 5. Free-tier limits for 10 to 20 users (the customer should know these)
 | Limit | Free amount | What it means |
 |---|---|---|
