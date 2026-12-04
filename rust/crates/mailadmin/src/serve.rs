@@ -17,6 +17,7 @@ use mailadmin_net::{
 use mailadmin_smtp::{Limits, Listener};
 use mailadmin_store::Store;
 use mailadmin_web::SecretKeys;
+use mailadmin_web::backups::BackupsDesk;
 use mailadmin_web::domains::{DomainsDesk, refresh_checks};
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{
@@ -32,9 +33,11 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
+use crate::backups;
 use crate::config::{self, Config, Tls};
 use crate::dns_update::Updater;
-use crate::secrets;
+use crate::secrets::{self, Secrets};
+use mailadmin_backup::run_backups;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -80,11 +83,15 @@ async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {
 
 async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     // Only what needs a secret reads the secrets file, so a server without it starts as before.
-    let address_update = match &config.dns_update {
-        Some(_) => Updater::from(&config, &secrets::load(&secrets::service_path())?)?,
-        None => None,
+    let secrets = if config.dns_update.is_some() || config.backup.is_some() {
+        secrets::load(&secrets::service_path())?
+    } else {
+        Secrets::default()
     };
+    let address_update = Updater::from(&config, &secrets)?;
     let store = Arc::new(Mutex::new(open_store(&config)?));
+    let backups = backups::engine(&config, &secrets, &store)?;
+    let store_for_backups = Arc::clone(&store);
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
     let listeners = Listeners {
         smtp: bind(config.smtp_listen).await?,
@@ -207,8 +214,19 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
             }
         }
     };
+    let backups = async {
+        if let Some(engine) = backups {
+            run_backups(
+                engine,
+                Arc::clone(&store_for_backups),
+                requested(stopped.clone()),
+            )
+            .await;
+        }
+    };
     tokio::join!(
         address_update,
+        backups,
         smtp.serve(listeners.smtp, requested(stopped.clone())),
         imap,
         submission,
@@ -285,6 +303,7 @@ fn web_server(
         relay: relay.clone(),
         tls: Arc::clone(&tls),
         data_directory: config.data_directory.clone(),
+        backups: config.backup.is_some(),
     });
     let dashboard = Dashboard {
         assets: Assets::new([]),
@@ -295,6 +314,7 @@ fn web_server(
         domains: domains.clone(),
         monitor: monitor.clone(),
         recovery,
+        backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: config.hostname.clone(),
     };
     let routes = router(

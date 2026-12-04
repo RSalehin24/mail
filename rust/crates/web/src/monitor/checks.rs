@@ -36,7 +36,23 @@ pub(crate) struct Facts {
     pub(crate) relay_refusals: i64,
     /// The outbound queue.
     pub(crate) queue: QueueHealth,
+    /// The newest backup, when backups are configured.
+    pub(crate) backup: Option<BackupFacts>,
 }
+
+/// What the backup catalog says.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BackupFacts {
+    /// Cutoff of the newest snapshot, if any.
+    pub(crate) cutoff: Option<i64>,
+    /// Whether it was verified.
+    pub(crate) verified: bool,
+    /// Whether the newest run failed.
+    pub(crate) last_run_failed: bool,
+}
+
+/// The backup age the old monitor alerted at: 26 h.
+pub(crate) const RECOVERY_POINT_SECONDS: i64 = 93_600;
 
 /// One alert's condition now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +79,11 @@ pub(crate) const fn disk_free_minimum(disk: Disk) -> u64 {
 pub(crate) fn conditions(facts: &Facts) -> Vec<Condition> {
     let certificate = certificate(facts.certificate_expiry, facts.now);
     let mut found: Vec<Condition> = facts.disk.map(capacity).into_iter().collect();
+    found.extend(
+        facts
+            .backup
+            .map(|backup| backup_condition(backup, facts.now)),
+    );
     found.extend([
         // One certificate serves IMAP and HTTPS; both old alert names stay.
         Condition {
@@ -82,6 +103,16 @@ pub(crate) fn conditions(facts: &Facts) -> Vec<Condition> {
         over_limit("relay_refusal", facts.relay_refusals > 0, "refused"),
     ]);
     found
+}
+
+/// `failed_or_missed` unless the newest snapshot is verified, at most 26 h old, and the newest
+/// run did not fail (00-INVENTORY 8.2).
+fn backup_condition(backup: BackupFacts, now: i64) -> Condition {
+    let fresh = backup
+        .cutoff
+        .is_some_and(|cutoff| now - cutoff <= RECOVERY_POINT_SECONDS);
+    let healthy = fresh && backup.verified && !backup.last_run_failed;
+    over_limit("backup", !healthy, "failed_or_missed")
 }
 
 fn capacity(disk: Disk) -> Condition {
@@ -138,6 +169,7 @@ mod tests {
                 waiting: 0,
                 oldest: None,
             },
+            backup: None,
         }
     }
 
@@ -153,6 +185,36 @@ mod tests {
         let all = conditions(&healthy());
         assert_eq!(all.len(), 6);
         assert!(all.iter().all(|condition| condition.healthy()));
+    }
+
+    #[test]
+    fn the_backup_must_be_verified_recent_and_its_last_run_good() {
+        let mut facts = healthy();
+        let good = BackupFacts {
+            cutoff: Some(NOW - RECOVERY_POINT_SECONDS),
+            verified: true,
+            last_run_failed: false,
+        };
+        facts.backup = Some(good);
+        assert_eq!(condition_of(&facts, "backup"), Some(RECOVERED));
+        for bad in [
+            BackupFacts {
+                cutoff: Some(NOW - RECOVERY_POINT_SECONDS - 1),
+                ..good
+            },
+            BackupFacts {
+                verified: false,
+                ..good
+            },
+            BackupFacts {
+                last_run_failed: true,
+                ..good
+            },
+            BackupFacts::default(),
+        ] {
+            facts.backup = Some(bad);
+            assert_eq!(condition_of(&facts, "backup"), Some("failed_or_missed"));
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Stage R0 only proves the build: the command line has `--version` and `selftest`, which
 //! exercise every approved dependency (runtime, TLS provider, SQLite) and report resource use.
 
+mod backups;
 mod bootstrap;
 mod config;
 mod data_directory;
@@ -26,7 +27,9 @@ const USAGE: &str =
        \
                      mailadmin dns-update --config FILE [--secrets FILE] [--dry-run]
        \
-                     mailadmin restore-mailbox DATA_DIR ID";
+                     mailadmin restore-mailbox DATA_DIR ID
+       \
+                     mailadmin restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR";
 const DEFAULT_TEST_ADDRESS: &str = "127.0.0.1:0";
 
 fn main() -> ExitCode {
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         ["bootstrap", rest @ ..] => report(bootstrap::run(rest)),
         ["dns-update", rest @ ..] => report(dns_update::run(rest)),
         ["restore-mailbox", rest @ ..] => report(restore_mailbox::run(rest)),
+        ["restore-backup", rest @ ..] => report(backups::run_restore(rest)),
         ["serve", "--config", path] => report_failure(serve::run(path)),
         ["serve", "--test-mode"] => run_test_server(DEFAULT_TEST_ADDRESS),
         ["serve", "--test-mode", address] => run_test_server(address),

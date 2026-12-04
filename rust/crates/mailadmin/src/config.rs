@@ -22,6 +22,27 @@ struct File {
     web: Option<Web>,
     tls: Option<Tls>,
     dns_update: Option<DnsUpdateFile>,
+    backup: Option<BackupFile>,
+}
+
+/// Where backups go (7.8): an S3 endpoint (R2) and bucket.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupFile {
+    endpoint: String,
+    bucket: String,
+    region: Option<String>,
+}
+
+/// The backup bucket (7.8); its keys and the backup password are in the secrets file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    /// The endpoint host, for example `<account>.r2.cloudflarestorage.com`.
+    pub endpoint: String,
+    /// The bucket.
+    pub bucket: String,
+    /// The signing region (`auto` for R2).
+    pub region: String,
 }
 
 /// The boot address update as written: the Cloudflare zone and, if not the hostname, the
@@ -86,6 +107,8 @@ pub struct Config {
     pub tls: Option<Tls>,
     /// The boot address update; it needs `cloudflare_dns_token` in the secrets file.
     pub dns_update: Option<DnsUpdate>,
+    /// Daily backups; they need `backup_password` and the R2 key in the secrets file.
+    pub backup: Option<Backup>,
 }
 
 pub fn load(path: &Path) -> Result<Config, Box<dyn Error>> {
@@ -130,6 +153,7 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         .dns_update
         .map(|update| dns_update(update, &file.hostname))
         .transpose()?;
+    let backup = file.backup.map(backup).transpose()?;
     Ok(Config {
         hostname: file.hostname,
         primary_domain: file.primary_domain,
@@ -142,6 +166,26 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
         web_owner,
         tls: file.tls,
         dns_update,
+        backup,
+    })
+}
+
+fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
+    if !is_domain(&file.endpoint) || file.endpoint != file.endpoint.to_ascii_lowercase() {
+        return Err("[backup] endpoint must be a lower-case host name".into());
+    }
+    let bucket_ok = (3..=63).contains(&file.bucket.len())
+        && file
+            .bucket
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !bucket_ok {
+        return Err("[backup] bucket must be 3 to 63 lower-case letters, digits or '-'".into());
+    }
+    Ok(Backup {
+        endpoint: file.endpoint,
+        bucket: file.bucket,
+        region: file.region.unwrap_or_else(|| "auto".to_owned()),
     })
 }
 
@@ -217,6 +261,23 @@ mod tests {
         assert_eq!(config.web_listen.map(|address| address.port()), Some(443));
         let update = config.dns_update.expect("dns update");
         assert_eq!(update.record_name, "mail.rsalehin24.me");
+    }
+
+    #[test]
+    fn the_backup_needs_a_host_and_a_bucket() {
+        let good = format!(
+            "{GOOD}[backup]\nendpoint = \"abc.r2.cloudflarestorage.com\"\nbucket = \"mail-backup\"\n"
+        );
+        let backup = parse(&good).expect("config").backup.expect("backup");
+        assert_eq!(backup.region, "auto");
+        for bad in [
+            good.replace("abc.r2", "ABC.r2"),
+            good.replace("mail-backup", "Mail_Backup"),
+            good.replace("mail-backup", "mb"),
+            format!("{good}password = \"x\"\n"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

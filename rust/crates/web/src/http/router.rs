@@ -12,8 +12,8 @@ use super::boundary::{Boundary, guard};
 use super::error::ApiError;
 use super::state::Dashboard;
 use super::{
-    auth_routes, domain_routes, forwarding_routes, mailbox_routes, monitor_routes, recovery_routes,
-    relay_routes,
+    auth_routes, backup_routes, domain_routes, forwarding_routes, mailbox_routes, monitor_routes,
+    recovery_routes, relay_routes,
 };
 
 /// The whole dashboard: every request passes `boundary` first.
@@ -27,6 +27,7 @@ pub fn router(boundary: Arc<Boundary>, dashboard: Dashboard) -> Router {
         .merge(domain_routes::routes(&dashboard))
         .merge(monitor_routes::routes(&dashboard))
         .merge(recovery_routes::routes(&dashboard))
+        .merge(backup_routes::routes(&dashboard))
         .route("/api", any(api_not_found))
         // `{*rest}` needs at least one character, so the bare prefix is named too.
         .route("/api/", any(api_not_found))

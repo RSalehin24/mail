@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use super::assets::Assets;
 use super::error::ApiError;
 use super::server::ClientAddress;
+use crate::backups::BackupsDesk;
 use crate::domains::DomainsDesk;
 use crate::forwarding::ForwardingDesk;
 use crate::mailboxes::Mailboxes;
@@ -45,6 +46,8 @@ pub struct Dashboard {
     pub monitor: Monitor,
     /// Deleted mailboxes.
     pub recovery: RecoveryDesk,
+    /// The backup catalog.
+    pub backups: BackupsDesk,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
 }

@@ -39,3 +39,11 @@ listen = "[::]:25"
 # Check with `mailadmin dns-update --config FILE --secrets FILE --dry-run`.
 # [dns_update]
 # zone_id = "0123456789abcdef0123456789abcdef"
+
+# Daily encrypted backups to Cloudflare R2 at 03:00 Asia/Dhaka (format: docs/plan/BACKUP-FORMAT.md).
+# Needs `backup_password`, `r2_access_key_id` and `r2_secret_access_key` in secrets.toml; keep an
+# offline copy of the backup password: without it the backups cannot be opened.
+# Restore onto an empty directory with `mailadmin restore-backup --config FILE TARGET_DIR`.
+# [backup]
+# endpoint = "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+# bucket = "mail-backup"

@@ -60,7 +60,8 @@ pub struct Engine {
     objects: Arc<dyn Objects>,
     password: Secret<String>,
     data_directory: PathBuf,
-    store: Arc<Mutex<Store>>,
+    /// The store backed up; `None` for an engine that only restores.
+    store: Option<Arc<Mutex<Store>>>,
     /// One run or restore at a time: they share the staging directory, and one run's
     /// collection would delete what another has uploaded but not yet listed.
     running: tokio::sync::Mutex<()>,
@@ -92,7 +93,19 @@ impl Engine {
             objects,
             password,
             data_directory,
-            store,
+            store: Some(store),
+            running: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// An engine that only restores (a blank machine has no store yet).
+    #[must_use]
+    pub fn for_restore(objects: Arc<dyn Objects>, password: Secret<String>) -> Self {
+        Self {
+            objects,
+            password,
+            data_directory: PathBuf::new(),
+            store: None,
             running: tokio::sync::Mutex::new(()),
         }
     }
@@ -155,7 +168,11 @@ impl Engine {
 
     /// The database copied into `staging` and the files it refers to.
     async fn capture(&self, staging: &Path) -> Result<Vec<String>, BackupError> {
-        let (store, staging) = (Arc::clone(&self.store), staging.to_owned());
+        let store = self
+            .store
+            .clone()
+            .ok_or_else(|| BackupError::Local("no store to back up".to_owned()))?;
+        let staging = staging.to_owned();
         blocking(move || {
             let _ = std::fs::remove_dir_all(&staging);
             std::fs::create_dir(&staging).map_err(local)?;

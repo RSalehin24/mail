@@ -1064,6 +1064,7 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
  "mailadmin-auth",
+ "mailadmin-backup",
  "mailadmin-core",
  "mailadmin-net",
  "mailadmin-smtp",

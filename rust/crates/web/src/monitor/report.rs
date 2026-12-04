@@ -5,13 +5,11 @@
 use mailadmin_store::{Store, StoreError};
 use serde_json::{Map, Value, json};
 
-use super::checks::{INODE_FREE_MINIMUM, disk_free_minimum};
+use super::checks::{INODE_FREE_MINIMUM, RECOVERY_POINT_SECONDS, disk_free_minimum};
 use super::{Monitor, lock};
 
 /// The age past which the last monitor round is stale (00-INVENTORY 8.1).
 const MONITORING_STALE_SECONDS: i64 = 600;
-/// The backup age the old monitor alerted at (26 h); backups arrive with 7.8.
-const RECOVERY_POINT_SECONDS: i64 = 93_600;
 
 impl Monitor {
     /// The host summary at `now` (Unix seconds).
@@ -26,7 +24,7 @@ impl Monitor {
         fields.insert("monitoring".into(), self.monitoring(now));
         // The Google verifier was dropped (D-204); Google's own checks keep running.
         fields.insert("external_monitoring".into(), unknown("not_configured"));
-        fields.insert("backup".into(), unknown("unavailable"));
+        fields.insert("backup".into(), self.backup());
         Value::Object(fields)
     }
 
@@ -75,6 +73,28 @@ impl Monitor {
             "expiry": expiry,
             "consumers": { "maddy": served, "mail-admin": served },
         })
+    }
+
+    /// The newest backup, in the old observation's names.
+    fn backup(&self) -> Value {
+        if !self.0.backups {
+            return unknown("not_configured");
+        }
+        let status = lock(&self.0.store).backup_status();
+        let Ok((snapshot, run)) = status else {
+            return unknown("unavailable");
+        };
+        let available = run.as_ref().is_some_and(|run| run.state == "complete");
+        let checked = run.as_ref().map(|run| run.updated);
+        match snapshot {
+            Some(row) => json!({
+                "observed_at": row.observed, "cutoff": iso_utc(row.cutoff),
+                "verified": row.verified, "available": available,
+                "restore_passed": row.verified, "availability_observed_at": checked,
+            }),
+            None => json!({ "state": "unknown", "reason": "no_backup_yet",
+                            "available": available, "availability_observed_at": checked }),
+        }
     }
 
     fn monitoring(&self, now: i64) -> Value {
@@ -144,6 +164,24 @@ fn relay_state(store: &Store, sender: &str) -> Result<&'static str, StoreError> 
     } else {
         "configured_unverified"
     })
+}
+
+/// `2026-12-03T21:00:00Z`, which the UI parses as a date.
+fn iso_utc(unix: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(unix).map_or_else(
+        |_| unix.to_string(),
+        |moment| {
+            format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                moment.year(),
+                u8::from(moment.month()),
+                moment.day(),
+                moment.hour(),
+                moment.minute(),
+                moment.second()
+            )
+        },
+    )
 }
 
 fn unknown(reason: &str) -> Value {

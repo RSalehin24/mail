@@ -16,6 +16,7 @@ use mailadmin_core::Secret;
 use mailadmin_net::TlsSource;
 use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
 use mailadmin_store::{RelayChange, Store};
+use mailadmin_web::backups::BackupsDesk;
 use mailadmin_web::domains::DomainsDesk;
 use mailadmin_web::forwarding::ForwardingDesk;
 use mailadmin_web::http::{Assets, ClientAddress, Dashboard, serve_connection};
@@ -192,6 +193,7 @@ fn over(
         relay: relay.clone(),
         tls: Arc::new(tls),
         data_directory: directory.to_owned(),
+        backups: false,
     });
     let dashboard = Dashboard {
         assets,
@@ -206,6 +208,7 @@ fn over(
         ),
         monitor,
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
+        backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
     };
     Parts {

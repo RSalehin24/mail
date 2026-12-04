@@ -20,6 +20,9 @@ const OTHERS: u32 = 0o007;
 #[serde(deny_unknown_fields)]
 struct File {
     cloudflare_dns_token: Option<String>,
+    backup_password: Option<String>,
+    r2_access_key_id: Option<String>,
+    r2_secret_access_key: Option<String>,
 }
 
 /// The secrets the server uses. The file may be empty.
@@ -27,6 +30,12 @@ struct File {
 pub struct Secrets {
     /// The Cloudflare token that edits the zone's DNS (D-191): boot address update, ACME.
     pub cloudflare_dns_token: Option<Secret<String>>,
+    /// Derives the backup keys (7.8); losing it loses the backups.
+    pub backup_password: Option<Secret<String>>,
+    /// The R2 access key id for the backup bucket.
+    pub r2_access_key_id: Option<Secret<String>>,
+    /// The R2 secret access key.
+    pub r2_secret_access_key: Option<Secret<String>>,
 }
 
 /// The file systemd handed the service, or the default path when run by hand.
@@ -67,21 +76,38 @@ fn read_private(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn parse(text: &str) -> Result<Secrets, &'static str> {
-    let file: File =
-        toml::from_str(text).map_err(|_| "not valid TOML, or a key this server does not know")?;
-    let token = file
-        .cloudflare_dns_token
+fn parse(text: &str) -> Result<Secrets, String> {
+    let file: File = toml::from_str(text)
+        .map_err(|_| "not valid TOML, or a key this server does not know".to_owned())?;
+    Ok(Secrets {
+        cloudflare_dns_token: token(file.cloudflare_dns_token, "cloudflare_dns_token")?,
+        backup_password: password(file.backup_password)?,
+        r2_access_key_id: token(file.r2_access_key_id, "r2_access_key_id")?,
+        r2_secret_access_key: token(file.r2_secret_access_key, "r2_secret_access_key")?,
+    })
+}
+
+/// A token or key: printable ASCII without spaces (it goes into HTTP headers).
+fn token(value: Option<String>, name: &str) -> Result<Option<Secret<String>>, String> {
+    value
         .map(|token| {
             let usable = !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic());
             usable
                 .then(|| Secret::new(token))
-                .ok_or("cloudflare_dns_token must be printable ASCII without spaces")
+                .ok_or_else(|| format!("{name} must be printable ASCII without spaces"))
         })
-        .transpose()?;
-    Ok(Secrets {
-        cloudflare_dns_token: token,
-    })
+        .transpose()
+}
+
+/// The backup password: at least 16 characters (it protects every backup).
+fn password(value: Option<String>) -> Result<Option<Secret<String>>, String> {
+    value
+        .map(|password| {
+            (password.chars().count() >= 16)
+                .then(|| Secret::new(password))
+                .ok_or_else(|| "backup_password must have at least 16 characters".to_owned())
+        })
+        .transpose()
 }
 
 #[cfg(test)]

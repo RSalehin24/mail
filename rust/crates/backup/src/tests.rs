@@ -244,3 +244,70 @@ async fn a_run_without_the_key_file_fails() {
     std::fs::remove_file(fixture.directory.path().join("keys")).expect("remove");
     assert!(fixture.engine("p").back_up(NOW).await.is_err());
 }
+
+/// The checked-in bucket written by format version 1 (`docs/plan/BACKUP-FORMAT.md`), also read
+/// by `tools/backup_reader.py`. Regenerate with
+/// `WRITE_BACKUP_FIXTURE=1 cargo test -p mailadmin-backup checked_in` from `rust/`.
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bucket-v1");
+const FIXTURE_PASSWORD: &str = "fixture password for tests only";
+
+#[tokio::test]
+async fn the_checked_in_version_1_bucket_still_restores() {
+    if std::env::var_os("WRITE_BACKUP_FIXTURE").is_some() {
+        let fixture = Fixture::new();
+        fixture
+            .engine(FIXTURE_PASSWORD)
+            .back_up(NOW)
+            .await
+            .expect("backup");
+        let _ = std::fs::remove_dir_all(FIXTURE);
+        for (key, bytes) in fixture.objects.0.lock().expect("objects").iter() {
+            let path = std::path::Path::new(FIXTURE).join(key);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            std::fs::write(path, bytes).expect("write");
+        }
+    }
+    let objects = MemoryObjects::default();
+    for prefix in ["config", "data", "snapshots"] {
+        let root = std::path::Path::new(FIXTURE).join(prefix);
+        let entries: Vec<std::path::PathBuf> = if root.is_dir() {
+            std::fs::read_dir(&root)
+                .expect("list")
+                .map(|entry| entry.expect("entry").path())
+                .collect()
+        } else {
+            vec![root]
+        };
+        for path in entries {
+            let key = path
+                .strip_prefix(FIXTURE)
+                .expect("inside")
+                .to_string_lossy()
+                .into_owned();
+            let bytes = std::fs::read(&path).expect("read");
+            objects.0.lock().expect("objects").insert(key, bytes);
+        }
+    }
+    let engine = Engine::for_restore(
+        Arc::new(objects) as Arc<dyn crate::Objects>,
+        Secret::new(FIXTURE_PASSWORD.to_owned()),
+    );
+    let target = tempfile::tempdir().expect("target");
+    let snapshot = format!("{NOW:012}");
+    engine
+        .restore(Some(&snapshot), target.path())
+        .await
+        .expect("restore");
+    let store = Store::open(target.path()).expect("open");
+    let address = Address::parse("mail@rsalehin24.me").expect("address");
+    let account = store
+        .find_account(&address)
+        .expect("find")
+        .expect("account");
+    let inbox = store
+        .folder_id(account, "INBOX")
+        .expect("read")
+        .expect("inbox");
+    let body = store.read(inbox, mailadmin_store::Uid(1)).expect("message");
+    assert_eq!(body, b"Subject: kept\r\n\r\nbody\r\n");
+}

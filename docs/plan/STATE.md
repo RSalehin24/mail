@@ -1,8 +1,8 @@
 # Rewrite state
 
-Last updated: 2026-12-03.
+Last updated: 2026-12-04.
 
-**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-214).
+**Resume instruction:** read this file, then the current stage in `PLAN-TREE.md`, and continue at "Next action". Do not re-derive decisions (`docs/archive/DECISIONS.md`, latest D-215).
 
 **Standing rule (D-152):** always keep working; run testing in parallel subagents; stop only for an owner decision, when no approved work is left, or when the owner says stop.
 
@@ -28,7 +28,7 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 
 ## Next action
 1. R4 complete (2026-12-02): 6.6 sent through Brevo, SPF, DKIM and DMARC pass at Gmail (D-188).
-2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. 7.6 forwarding routes built and break-tested (D-200 direct MX at cutover, no Worker sync; D-201, D-202). 7.7 domains built (D-203), break-test fixed (D-205). 7.9 monitors, alerts, `/api/telemetry` and `/api/diagnostics` built (D-204, D-206 rustix, D-207); break-test fixed (D-209). 7.11 boot address update built (D-208, not run live), break-test fixed (D-211). 7.10 deleted-mailbox archive built (D-210 restore by VM command, D-212), break-test fixed (D-213). 7.8 in progress (D-214): S3 client, `backup` engine (upload, verify, retention, restore) break-tested and fixed, catalog, schedule; left: config and secrets, `serve` wiring, `/api/backups`, backup alert and telemetry, `restore-backup` command, format document, Python reader. Next 7.8 backup; 7.1 ACME code offline (live run blocked on a DNS token).
+2. R5 is approved (D-180, crates D-190, D-191): 7.2 done; 7.3 built and break-tested (D-193; emailed codes wait for 7.5; the Python `tests/integration` auth files run against the binary in 7.14). 7.4 mailbox routes built and break-tested (D-194, D-196; delete and restore with 7.10). 7.5 built (D-195 to D-199): relay saved sealed in the database, connection and delivery tests, receipt confirmation, history, Brevo quota (no API key kept, D-198), emailed sign-in codes; live delivery test arrived (D-197, D-198); break-test findings fixed. 7.6 forwarding routes built and break-tested (D-200 direct MX at cutover, no Worker sync; D-201, D-202). 7.7 domains built (D-203), break-test fixed (D-205). 7.9 monitors, alerts, `/api/telemetry` and `/api/diagnostics` built (D-204, D-206 rustix, D-207); break-test fixed (D-209). 7.11 boot address update built (D-208, not run live), break-test fixed (D-211). 7.10 deleted-mailbox archive built (D-210 restore by VM command, D-212), break-test fixed (D-213). 7.8 native backup built (D-214, D-215): engine break-tested and fixed, wired into `serve`, `/api/backups`, backup alert, `restore-backup`, format doc and Python reader; not run live (needs R2 key, backup password, owner approval). Next: break-test of the 7.8 wiring (config, secrets, `restore-backup`, route, alert), then 7.12 frontend Domains tab and CSRF header, 7.13 embed UI, 7.14 old suites against the binary; 7.1 ACME code offline (live run blocked on a DNS token).
 3. Not approved: 4.8 live real-sender test, 5.9 client matrix, R6 onwards, any deploy. Throttle stays as it is (D-165).
 
 ## How to check
@@ -39,10 +39,10 @@ Stages R1, R2 (without the live real-sender test) and R3 (without real-client te
 - Fuzzing: `sh rust/deploy/fuzz.sh TARGET [SECONDS]` with targets `smtp_session`, `inbound_message`, `dns_records`, `imap_message`, `imap_commands`, `imap_framing`.
 
 ## Known limits
-- Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start, to delete mail or to change queue rows. Exercised for the queue on a full tmpfs (D-174); a disk too small for the reserve cannot shrink a full queue. It is not re-created until the next start. Backups (7.8) should leave it out.
+- Full disk: `serve` keeps a 16 MiB `reserve` file that the store gives up to start, to delete mail or to change queue rows. Exercised for the queue on a full tmpfs (D-174); a disk too small for the reserve cannot shrink a full queue. It is not re-created until the next start. Backups (7.8) leave it out (only the database, `keys` and the files the database refers to are backed up; quarantine is not).
 - Outbound: the sending-rate counts live in memory (a restart forgets them) and count messages, not recipients; a submitted message is held whole in memory (twice briefly); junk is not forwarded (D-176, D-177).
 - Mail is not sent anywhere until a relay is saved in the dashboard (D-195; sealed in the database). `/etc/mailadmin/secrets.toml` must exist for the unit (may be empty); `[dns_update]` (7.11) needs `cloudflare_dns_token` in it.
-- `mailadmin quarantine`, `bootstrap` and `restore-mailbox` need the server stopped and must run as the data directory's owner.
+- `mailadmin quarantine`, `bootstrap` and `restore-mailbox` need the server stopped; `restore-backup` writes into an empty directory and closes sign-in until `bootstrap` and must run as the data directory's owner.
 - Dashboard sign-in (7.3): emailed codes need a confirmed delivery test and the owner turning them on (7.5); the frontend does not send `X-CSRF-Token` yet (7.12), so state changes from today's UI are refused until then; `recovery_required` (set by an offline restore) closes sign-in but nothing sets it yet (7.8).
 - Port 25 limits (open for the owner): two client addresses can still hold all 10 slots for up to 30 min at a time (limits 10 total, 5 per client are Maddy parity). 50 recipients per message is below the 100 that RFC 5321 asks a server to take; senders deliver the rest separately.
 - Senders written as address literals (`<a@[192.0.2.1]>`) are refused by `smtp-proto`.

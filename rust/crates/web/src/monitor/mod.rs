@@ -14,7 +14,7 @@ use std::time::Duration;
 use mailadmin_net::TlsSource;
 use mailadmin_store::{AlertEvent, Event, Store, StoreError};
 
-use self::checks::{Condition, Facts, WINDOW_SECONDS, conditions};
+use self::checks::{BackupFacts, Condition, Facts, WINDOW_SECONDS, conditions};
 use self::host::HostProbe;
 use crate::http::RequestId;
 use crate::relay_desk::RelayDesk;
@@ -41,6 +41,8 @@ pub struct MonitorParts {
     pub tls: Arc<TlsSource>,
     /// Where the data lives; its disk is watched.
     pub data_directory: PathBuf,
+    /// Whether backups are configured, so their absence is an alert.
+    pub backups: bool,
 }
 
 /// The monitors, shared by the background task and the routes.
@@ -53,6 +55,7 @@ struct Inner {
     relay: RelayDesk,
     tls: Arc<TlsSource>,
     host: HostProbe,
+    backups: bool,
     /// When the last round ran and how it ended (`checks_completed` or `failed_or_deferred`).
     last_round: Mutex<Option<(i64, &'static str)>>,
 }
@@ -66,6 +69,7 @@ impl Monitor {
             relay: parts.relay,
             tls: parts.tls,
             host: HostProbe::new(parts.data_directory),
+            backups: parts.backups,
             last_round: Mutex::new(None),
         }))
     }
@@ -136,6 +140,11 @@ impl Monitor {
             sign_in_failures: store.events_since(Event::SignInFailure, since)?,
             relay_refusals: store.events_since(Event::RelayRefusal, since)?,
             queue: store.queue_health()?,
+            backup: if self.0.backups {
+                Some(backup_facts(&store)?)
+            } else {
+                None
+            },
         })
     }
 
@@ -163,6 +172,16 @@ impl Monitor {
             }
         }
     }
+}
+
+/// The catalog's newest snapshot and run.
+fn backup_facts(store: &Store) -> Result<BackupFacts, StoreError> {
+    let (snapshot, run) = store.backup_status()?;
+    Ok(BackupFacts {
+        cutoff: snapshot.as_ref().map(|row| row.cutoff),
+        verified: snapshot.is_some_and(|row| row.verified),
+        last_run_failed: run.is_some_and(|run| run.state != "complete"),
+    })
 }
 
 /// Records one condition; a change queues an alert mail.

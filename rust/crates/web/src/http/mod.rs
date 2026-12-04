@@ -2,6 +2,7 @@
 
 mod assets;
 mod auth_routes;
+mod backup_routes;
 mod boundary;
 mod domain_routes;
 mod error;
