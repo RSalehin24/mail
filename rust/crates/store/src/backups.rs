@@ -41,6 +41,9 @@ pub struct SnapshotRow {
     pub missing: i64,
 }
 
+/// Runs kept in the log: a month and more of daily runs with hourly retries between.
+pub(crate) const KEPT_RUNS: i64 = 500;
+
 impl Store {
     /// Records a finished run, with its snapshot when it wrote one.
     pub fn record_backup(
@@ -76,6 +79,11 @@ impl Store {
                 ],
             )?;
         }
+        // A bucket failing for weeks must not grow the log for ever.
+        transaction.execute(
+            "DELETE FROM backup_runs WHERE id <= (SELECT max(id) FROM backup_runs) - ?1",
+            [KEPT_RUNS],
+        )?;
         transaction.commit()?;
         Ok(())
     }

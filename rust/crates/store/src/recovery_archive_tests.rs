@@ -174,6 +174,28 @@ fn the_policy_changes_only_from_its_current_revision() {
 }
 
 #[test]
+fn a_snapshot_neither_waits_for_nor_sees_an_open_write() {
+    let fixture = fixture();
+    let directory = fixture.directory.path();
+    let writer = rusqlite::Connection::open(directory.join(crate::DATABASE_FILE)).expect("open");
+    writer
+        .execute_batch("BEGIN IMMEDIATE; CREATE TABLE unfinished(x);")
+        .expect("write");
+    let copy = directory.join("copy.db");
+    crate::snapshot_database(directory, &copy).expect("snapshot during a write");
+    let copied = rusqlite::Connection::open(&copy).expect("copy");
+    let tables: i64 = copied
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'unfinished'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(tables, 0);
+    writer.execute_batch("ROLLBACK").expect("rollback");
+}
+
+#[test]
 fn a_snapshot_lists_exactly_the_files_its_database_refers_to() {
     let mut fixture = fixture();
     let mailbox = address("mail@rsalehin24.me");
@@ -182,7 +204,7 @@ fn a_snapshot_lists_exactly_the_files_its_database_refers_to() {
         .deliver(fixture.inbox, message(b"Subject: one\r\n\r\nfirst\r\n"))
         .expect("deliver");
     let copy = fixture.directory.path().join("copy.db");
-    let files = store.snapshot_to(&copy).expect("snapshot");
+    let files = crate::snapshot_database(fixture.directory.path(), &copy).expect("snapshot");
     assert_eq!(files.len(), 1);
     let file = files.first().expect("file");
     assert!(file.starts_with("mail/mail@rsalehin24.me/"), "{file}");
@@ -191,9 +213,8 @@ fn a_snapshot_lists_exactly_the_files_its_database_refers_to() {
     store
         .delete_to_archive(&deletion(&mailbox, ID), &plain)
         .expect("delete");
-    let files = store
-        .snapshot_to(&fixture.directory.path().join("again.db"))
-        .expect("snapshot");
+    let again = fixture.directory.path().join("again.db");
+    let files = crate::snapshot_database(fixture.directory.path(), &again).expect("snapshot");
     assert_eq!(files, [format!("archive/{ID}.enc")]);
 }
 

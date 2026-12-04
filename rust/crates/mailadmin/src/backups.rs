@@ -5,10 +5,10 @@
 
 use std::error::Error;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mailadmin_backup::{Engine, Objects};
+use mailadmin_backup::{BackupError, Engine, Objects};
 use mailadmin_core::Secret;
 use mailadmin_net::{
     Bucket, BucketAddress, HttpsClient, HttpsLimits, S3Credentials, trusted_roots,
@@ -16,10 +16,12 @@ use mailadmin_net::{
 use mailadmin_store::Store;
 
 use crate::config::{self, Backup, Config};
+use crate::data_directory;
 use crate::secrets::{self, Secrets};
 
 const USAGE: &str =
     "usage: restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR";
+const SNAPSHOT_ID_DIGITS: usize = 12;
 /// A 4 MiB chunk or a 1,000-key listing fits; a slow link gets two minutes.
 const BUCKET_LIMITS: HttpsLimits = HttpsLimits {
     total: Duration::from_secs(120),
@@ -49,17 +51,13 @@ fn bucket(backup: &Backup, secrets: &Secrets) -> Result<BucketAndPassword, Box<d
 }
 
 /// The engine `[backup]` asks for, if any.
-pub fn engine(
-    config: &Config,
-    secrets: &Secrets,
-    store: &Arc<Mutex<Store>>,
-) -> Result<Option<Engine>, Box<dyn Error>> {
+pub fn engine(config: &Config, secrets: &Secrets) -> Result<Option<Engine>, Box<dyn Error>> {
     let Some(backup) = &config.backup else {
         return Ok(None);
     };
     let (objects, password) = bucket(backup, secrets)?;
-    let parts = (config.data_directory.clone(), Arc::clone(store));
-    Ok(Some(Engine::new(objects, password, parts)))
+    let directory = config.data_directory.clone();
+    Ok(Some(Engine::new(objects, password, directory)))
 }
 
 /// Runs the command line restore.
@@ -68,6 +66,9 @@ pub fn run_restore(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
         return Err(USAGE.into());
     };
     let (secrets_path, snapshot, target) = options(rest)?;
+    // Run as another user (say with `sudo`), the restored files would be unreadable to the
+    // server and `bootstrap` would refuse them.
+    data_directory::require_owner(Path::new(target))?;
     let config = config::load(Path::new(config_path))?;
     let backup = config
         .backup
@@ -80,9 +81,8 @@ pub fn run_restore(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let restored = runtime.block_on(engine.restore(snapshot, Path::new(target)))?;
-    let mut store = Store::open(Path::new(target))?;
-    store.prepare_restored(unix_now())?;
+    let restored =
+        runtime.block_on(engine.restore_prepared(snapshot, Path::new(target), prepare))?;
     Ok(format!(
         "restored snapshot {} ({} files, {} missing) into {target}; sign-in is closed until \
          `mailadmin bootstrap {target}` and re-enrolment",
@@ -90,6 +90,14 @@ pub fn run_restore(arguments: &[&str]) -> Result<String, Box<dyn Error>> {
         restored.files,
         restored.missing.len()
     ))
+}
+
+/// Opens the restored store where it was written and makes it safe to start; a store this
+/// program cannot open (a newer schema) fails here, before anything moves into place.
+fn prepare(directory: std::path::PathBuf) -> Result<(), BackupError> {
+    let failed = |error: mailadmin_store::StoreError| BackupError::Local(error.to_string());
+    let mut store = Store::open(&directory).map_err(failed)?;
+    store.prepare_restored(unix_now()).map_err(failed)
 }
 
 type Options<'a> = (Option<&'a str>, Option<&'a str>, &'a str);
@@ -104,6 +112,10 @@ fn options<'a>(rest: &[&'a str]) -> Result<Options<'a>, Box<dyn Error>> {
                 remaining = tail;
             }
             ["--snapshot", id, tail @ ..] => {
+                // Snapshot ids are 12 digits (BACKUP-FORMAT.md); anything else is a typo.
+                if id.len() != SNAPSHOT_ID_DIGITS || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("--snapshot takes a 12-digit snapshot id".into());
+                }
                 snapshot = Some(*id);
                 remaining = tail;
             }
@@ -136,5 +148,8 @@ mod tests {
         assert!(options(&[]).is_err());
         assert!(options(&["/t", "/u"]).is_err());
         assert!(options(&["--snapshot"]).is_err());
+        for bad in ["../../x", "1796342400", "00179634240a", "0017963424000"] {
+            assert!(options(&["--snapshot", bad, "/t"]).is_err(), "{bad}");
+        }
     }
 }

@@ -1,8 +1,9 @@
 //! Restoring a snapshot into an empty data directory (02 section 11 step 5): every file
 //! rebuilt chunk by chunk, each chunk checked against its id and the file against its size.
-//! Files go to `.incoming/` first and move into place only when all are written, so a failed
-//! restore leaves the target empty for a retry. The caller then opens the store and prepares
-//! it (`Store::prepare_restored`).
+//! Files go to `.incoming/` first; the caller's `prepare` (open the store, `prepare_restored`)
+//! runs there too, and only then does everything move into place. So a failed restore, or a
+//! snapshot this program cannot open, leaves the target empty for a retry. A `.incoming/` left
+//! by a killed restore is cleared by the next one.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write as _;
@@ -31,14 +32,19 @@ pub struct Restored {
 impl Engine {
     /// Restores snapshot `id` (the newest with `None`) into `target`, which must be empty.
     pub async fn restore(&self, id: Option<&str>, target: &Path) -> Result<Restored, BackupError> {
+        self.restore_prepared(id, target, |_| Ok(())).await
+    }
+
+    /// As `restore`, with `prepare` run on the restored files before they move into `target`;
+    /// if it fails, nothing moves.
+    pub async fn restore_prepared(
+        &self,
+        id: Option<&str>,
+        target: &Path,
+        prepare: impl FnOnce(PathBuf) -> Result<(), BackupError> + Send + 'static,
+    ) -> Result<Restored, BackupError> {
         let _running = self.exclusive().await;
-        let empty = fs::read_dir(target).map_err(local)?.next().is_none();
-        if !empty {
-            return Err(BackupError::Local(format!(
-                "{} is not empty",
-                target.display()
-            )));
-        }
+        require_empty(target)?;
         let vault = self.vault().await?;
         let id = match id {
             Some(id) => id.to_owned(),
@@ -50,7 +56,17 @@ impl Engine {
         let manifest = self.manifest(&vault, &id).await?;
         let incoming = target.join(INCOMING);
         let written = self.write_all(&vault, &manifest.files, &incoming).await;
-        let moved = written.and_then(|()| move_into_place(&incoming, target));
+        let prepared = match written {
+            Ok(()) => {
+                blocking({
+                    let incoming = incoming.clone();
+                    move || prepare(incoming)
+                })
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let moved = prepared.and_then(|()| move_into_place(&incoming, target));
         if let Err(error) = moved {
             let _ = fs::remove_dir_all(&incoming);
             return Err(error);
@@ -83,6 +99,23 @@ impl Engine {
             blocking(move || output.sync_all().map_err(local)).await?;
         }
         Ok(())
+    }
+}
+
+/// Refuses a target that is missing or holds anything but a `.incoming/` from a killed restore,
+/// which it removes.
+fn require_empty(target: &Path) -> Result<(), BackupError> {
+    let shown = target.display();
+    let entries = fs::read_dir(target)
+        .map_err(|error| BackupError::Local(format!("cannot use {shown}: {error}")))?;
+    let names = entries
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(local)?;
+    match names.as_slice() {
+        [] => Ok(()),
+        [only] if only == INCOMING => fs::remove_dir_all(target.join(INCOMING)).map_err(local),
+        _ => Err(BackupError::Local(format!("{shown} is not empty"))),
     }
 }
 

@@ -16,6 +16,9 @@ const DAY: i64 = 86_400;
 const RUN_AT_UTC_SECONDS: i64 = 21 * 3600;
 /// A missed day is caught up this long after start, when the server has settled.
 const CATCH_UP_AFTER: i64 = 10 * 60;
+/// After a failed run the next waits at least this long: each run costs a key derivation and a
+/// full database copy, too much to repeat every 10 min on the small VM.
+const RETRY_AFTER: i64 = 3600;
 
 /// Runs backups until `shutdown`; a run cut off by shutdown is simply not recorded.
 pub async fn run_backups(
@@ -24,9 +27,10 @@ pub async fn run_backups(
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     tokio::pin!(shutdown);
+    let mut failed_at = None;
     loop {
         let now = unix_now();
-        let wait = next_run(now, last_cutoff(&store)) - now;
+        let wait = not_before_retry(next_run(now, last_cutoff(&store)), failed_at) - now;
         let pause = Duration::from_secs(u64::try_from(wait).unwrap_or(0));
         tokio::select! {
             () = &mut shutdown => return,
@@ -34,7 +38,9 @@ pub async fn run_backups(
         }
         tokio::select! {
             () = &mut shutdown => return,
-            _ = back_up_and_record(&engine, &store, unix_now()) => {}
+            outcome = back_up_and_record(&engine, &store, unix_now()) => {
+                failed_at = outcome.is_err().then(unix_now);
+            }
         }
     }
 }
@@ -120,9 +126,27 @@ fn next_run(now: i64, last: Option<i64>) -> i64 {
     if today > now { today } else { today + DAY }
 }
 
+/// `next`, or later when a run failed less than `RETRY_AFTER` ago.
+fn not_before_retry(next: i64, failed_at: Option<i64>) -> i64 {
+    failed_at.map_or(next, |failed| next.max(failed + RETRY_AFTER))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_run_is_retried_after_an_hour_not_ten_minutes() {
+        let catch_up = next_run(MIDNIGHT, Some(MIDNIGHT - 2 * DAY));
+        assert_eq!(catch_up, MIDNIGHT + CATCH_UP_AFTER);
+        assert_eq!(not_before_retry(catch_up, None), catch_up);
+        assert_eq!(
+            not_before_retry(catch_up, Some(MIDNIGHT)),
+            MIDNIGHT + RETRY_AFTER
+        );
+        let tonight = MIDNIGHT + 21 * 3600;
+        assert_eq!(not_before_retry(tonight, Some(MIDNIGHT)), tonight);
+    }
 
     const MIDNIGHT: i64 = 1_796_342_400; // 2026-12-03 00:00 UTC
 

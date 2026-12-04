@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -63,9 +64,14 @@ class Vault:
         return plain
 
 
-def newest(bucket: Path) -> str:
+DAY_SECONDS = 86_400
+
+
+def newest(bucket: Path, now: int | None = None) -> str:
+    """The newest snapshot not dated more than a day ahead, the rule the Rust engine uses."""
+    limit = (int(time.time()) if now is None else now) + DAY_SECONDS
     names = (path.name for path in (bucket / "snapshots").iterdir())
-    ids = [name for name in names if len(name) == 12 and name.isdigit()]
+    ids = [name for name in names if len(name) == 12 and name.isdigit() and int(name) <= limit]
     if not ids:
         raise BackupError("no snapshot")
     return max(ids)

@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use mailadmin_core::Secret;
-use mailadmin_store::{DATABASE_FILE, Store};
+use mailadmin_store::{DATABASE_FILE, snapshot_database};
 
 use crate::manifest::{FileEntry, MANIFEST_FORMAT, Manifest};
 use crate::objects::Objects;
@@ -60,8 +60,8 @@ pub struct Engine {
     objects: Arc<dyn Objects>,
     password: Secret<String>,
     data_directory: PathBuf,
-    /// The store backed up; `None` for an engine that only restores.
-    store: Option<Arc<Mutex<Store>>>,
+    /// False for an engine that only restores (a blank machine has no store yet).
+    backs_up: bool,
     /// One run or restore at a time: they share the staging directory, and one run's
     /// collection would delete what another has uploaded but not yet listed.
     running: tokio::sync::Mutex<()>,
@@ -82,18 +82,18 @@ struct Uploads {
 }
 
 impl Engine {
-    /// Backups of `store` (in `data_directory`) into `objects`, sealed with `password`.
+    /// Backups of the store in `data_directory` into `objects`, sealed with `password`.
     #[must_use]
     pub fn new(
         objects: Arc<dyn Objects>,
         password: Secret<String>,
-        (data_directory, store): (PathBuf, Arc<Mutex<Store>>),
+        data_directory: PathBuf,
     ) -> Self {
         Self {
             objects,
             password,
             data_directory,
-            store: Some(store),
+            backs_up: true,
             running: tokio::sync::Mutex::new(()),
         }
     }
@@ -105,7 +105,7 @@ impl Engine {
             objects,
             password,
             data_directory: PathBuf::new(),
-            store: None,
+            backs_up: false,
             running: tokio::sync::Mutex::new(()),
         }
     }
@@ -168,17 +168,14 @@ impl Engine {
 
     /// The database copied into `staging` and the files it refers to.
     async fn capture(&self, staging: &Path) -> Result<Vec<String>, BackupError> {
-        let store = self
-            .store
-            .clone()
-            .ok_or_else(|| BackupError::Local("no store to back up".to_owned()))?;
-        let staging = staging.to_owned();
+        if !self.backs_up {
+            return Err(BackupError::Local("no store to back up".to_owned()));
+        }
+        let (directory, staging) = (self.data_directory.clone(), staging.to_owned());
         blocking(move || {
             let _ = std::fs::remove_dir_all(&staging);
             std::fs::create_dir(&staging).map_err(local)?;
-            let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-            store
-                .snapshot_to(&staging.join(DATABASE_FILE))
+            snapshot_database(&directory, &staging.join(DATABASE_FILE))
                 .map_err(|error| BackupError::Local(error.to_string()))
         })
         .await

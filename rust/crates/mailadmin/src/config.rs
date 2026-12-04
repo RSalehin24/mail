@@ -170,6 +170,8 @@ fn parse(text: &str) -> Result<Config, Box<dyn Error>> {
     })
 }
 
+const REGION_MAX_LENGTH: usize = 32;
+
 fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
     if !is_domain(&file.endpoint) || file.endpoint != file.endpoint.to_ascii_lowercase() {
         return Err("[backup] endpoint must be a lower-case host name".into());
@@ -182,10 +184,19 @@ fn backup(file: BackupFile) -> Result<Backup, Box<dyn Error>> {
     if !bucket_ok {
         return Err("[backup] bucket must be 3 to 63 lower-case letters, digits or '-'".into());
     }
+    let region = file.region.unwrap_or_else(|| "auto".to_owned());
+    // The region goes into the SigV4 credential scope of every request.
+    let region_ok = (1..=REGION_MAX_LENGTH).contains(&region.len())
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !region_ok {
+        return Err("[backup] region must be 1 to 32 lower-case letters, digits or '-'".into());
+    }
     Ok(Backup {
         endpoint: file.endpoint,
         bucket: file.bucket,
-        region: file.region.unwrap_or_else(|| "auto".to_owned()),
+        region,
     })
 }
 
@@ -275,6 +286,10 @@ mod tests {
             good.replace("mail-backup", "Mail_Backup"),
             good.replace("mail-backup", "mb"),
             format!("{good}password = \"x\"\n"),
+            format!("{good}region = \"\"\n"),
+            format!("{good}region = \"a\\r\\nX-Injected: 1\"\n"),
+            format!("{good}region = \"a b\"\n"),
+            format!("{good}region = \"{}\"\n", "a".repeat(33)),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }

@@ -68,7 +68,11 @@ the naming key. A reader must check that an opened chunk's HMAC equals its id.
 
 ## Restore
 
-`mailadmin restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR` writes every
-file into `TARGET_DIR/.incoming/`, moves them into place only when all are written, then prepares
-the store: every folder gets a new UIDVALIDITY, sessions go, and the dashboard is set back to not
-set up until the owner runs `mailadmin bootstrap TARGET_DIR` and enrols again.
+`mailadmin restore-backup --config FILE [--secrets FILE] [--snapshot ID] TARGET_DIR` restores the
+newest snapshot not dated more than a day ahead (or the 12-digit `--snapshot`). It must run as
+the owner of `TARGET_DIR`, which must be empty (a `.incoming/` left by a killed restore is
+cleared). It writes every file into `TARGET_DIR/.incoming/` and prepares the store there: every
+folder gets a new UIDVALIDITY, sessions go, and the dashboard is set back to not set up until the
+owner runs `mailadmin bootstrap TARGET_DIR` and enrols again. Only then does everything move into
+place, so a failed restore, or a store this program cannot open (a newer schema), leaves the
+target empty.

@@ -90,7 +90,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     };
     let address_update = Updater::from(&config, &secrets)?;
     let store = Arc::new(Mutex::new(open_store(&config)?));
-    let backups = backups::engine(&config, &secrets, &store)?;
+    let backups = backups::engine(&config, &secrets)?;
     let store_for_backups = Arc::clone(&store);
     let tls = config.tls.as_ref().map(load_tls).transpose()?;
     let listeners = Listeners {

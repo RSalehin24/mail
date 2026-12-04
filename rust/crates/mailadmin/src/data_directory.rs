@@ -19,15 +19,22 @@ pub fn open_existing(directory: &str) -> Result<Store, Box<dyn Error>> {
 
 pub fn open(directory: &str) -> Result<Store, Box<dyn Error>> {
     let path = Path::new(directory);
-    let owner = std::fs::metadata(path)
-        .map_err(|error| format!("cannot use {directory}: {error}"))?
-        .uid();
-    // `/proc/self` belongs to the effective user of this process.
-    require_same_user(owner, std::fs::metadata("/proc/self")?.uid())?;
+    require_owner(path)?;
     match Store::open(path) {
         Err(StoreError::InUse) => Err("the server is running; stop it first".into()),
         other => Ok(other?),
     }
+}
+
+/// Refuses a directory that is missing or belongs to another user than this process's
+/// effective user, whose files the server could not read.
+pub fn require_owner(directory: &Path) -> Result<(), Box<dyn Error>> {
+    let owner = std::fs::metadata(directory)
+        .map_err(|error| format!("cannot use {}: {error}", directory.display()))?
+        .uid();
+    // `/proc/self` belongs to the effective user of this process.
+    require_same_user(owner, std::fs::metadata("/proc/self")?.uid())?;
+    Ok(())
 }
 
 fn require_same_user(owner: u32, user: u32) -> Result<(), String> {

@@ -48,7 +48,7 @@ pub use sign_in::{
     Answer, BudgetLimits, Challenge, ChallengePurpose, Factor, RecentSession, Reservation, Session,
     TotpReplacement,
 };
-pub use snapshot::{DATABASE_FILE, referenced_files};
+pub use snapshot::{DATABASE_FILE, referenced_files, snapshot_database};
 pub use store::{RepairReport, Store};
 
 #[cfg(test)]

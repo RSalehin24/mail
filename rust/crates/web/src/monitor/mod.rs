@@ -180,7 +180,8 @@ fn backup_facts(store: &Store) -> Result<BackupFacts, StoreError> {
     Ok(BackupFacts {
         cutoff: snapshot.as_ref().map(|row| row.cutoff),
         verified: snapshot.is_some_and(|row| row.verified),
-        last_run_failed: run.is_some_and(|run| run.state != "complete"),
+        last_run_failed: run.as_ref().is_some_and(|run| run.state != "complete"),
+        ran: run.is_some(),
     })
 }
 

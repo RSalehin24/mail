@@ -49,10 +49,14 @@ pub(crate) struct BackupFacts {
     pub(crate) verified: bool,
     /// Whether the newest run failed.
     pub(crate) last_run_failed: bool,
+    /// Whether any run is recorded: a new server has none until its first run (10 min in).
+    pub(crate) ran: bool,
 }
 
 /// The backup age the old monitor alerted at: 26 h.
 pub(crate) const RECOVERY_POINT_SECONDS: i64 = 93_600;
+/// How far ahead of the clock a snapshot may be dated and still count (clock adjustments).
+const CLOCK_SKEW_SECONDS: i64 = 300;
 
 /// One alert's condition now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,13 +109,15 @@ pub(crate) fn conditions(facts: &Facts) -> Vec<Condition> {
     found
 }
 
-/// `failed_or_missed` unless the newest snapshot is verified, at most 26 h old, and the newest
-/// run did not fail (00-INVENTORY 8.2).
+/// `failed_or_missed` unless the newest snapshot is verified, at most 26 h old (and not dated
+/// in the future), and the newest run did not fail (00-INVENTORY 8.2). Before the first run
+/// there is nothing to judge, so a new server does not alert at once.
 fn backup_condition(backup: BackupFacts, now: i64) -> Condition {
-    let fresh = backup
-        .cutoff
-        .is_some_and(|cutoff| now - cutoff <= RECOVERY_POINT_SECONDS);
-    let healthy = fresh && backup.verified && !backup.last_run_failed;
+    let fresh = backup.cutoff.is_some_and(|cutoff| {
+        (-CLOCK_SKEW_SECONDS..=RECOVERY_POINT_SECONDS).contains(&(now - cutoff))
+    });
+    let not_started = !backup.ran && backup.cutoff.is_none();
+    let healthy = not_started || (fresh && backup.verified && !backup.last_run_failed);
     over_limit("backup", !healthy, "failed_or_missed")
 }
 
@@ -194,9 +200,16 @@ mod tests {
             cutoff: Some(NOW - RECOVERY_POINT_SECONDS),
             verified: true,
             last_run_failed: false,
+            ran: true,
         };
         facts.backup = Some(good);
         assert_eq!(condition_of(&facts, "backup"), Some(RECOVERED));
+        facts.backup = Some(BackupFacts::default());
+        assert_eq!(
+            condition_of(&facts, "backup"),
+            Some(RECOVERED),
+            "no run yet"
+        );
         for bad in [
             BackupFacts {
                 cutoff: Some(NOW - RECOVERY_POINT_SECONDS - 1),
@@ -210,7 +223,15 @@ mod tests {
                 last_run_failed: true,
                 ..good
             },
-            BackupFacts::default(),
+            BackupFacts {
+                cutoff: Some(NOW + 10 * 86_400),
+                ..good
+            },
+            BackupFacts {
+                cutoff: None,
+                last_run_failed: true,
+                ..good
+            },
         ] {
             facts.backup = Some(bad);
             assert_eq!(condition_of(&facts, "backup"), Some("failed_or_missed"));

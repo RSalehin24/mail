@@ -53,6 +53,21 @@ fn runs_and_snapshots_are_listed_newest_first_and_follow_the_bucket() {
 }
 
 #[test]
+fn the_run_log_keeps_only_the_newest_runs() {
+    let mut fixture = fixture();
+    let store = &mut fixture.store;
+    for _ in 0..crate::backups::KEPT_RUNS + 3 {
+        store.record_backup(&run("failed", ""), None).expect("run");
+    }
+    store
+        .record_backup(&run("complete", "a"), Some(&snapshot("a", NOW)))
+        .expect("last");
+    let (runs, total) = store.backup_run_page((0, 10)).expect("runs");
+    assert_eq!(total, crate::backups::KEPT_RUNS);
+    assert_eq!(runs.first().map(|run| run.state.as_str()), Some("complete"));
+}
+
+#[test]
 fn a_restored_store_closes_sign_in_and_renews_every_uidvalidity() {
     let mut fixture = fixture();
     let store = &mut fixture.store;

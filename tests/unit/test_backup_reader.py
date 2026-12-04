@@ -1,3 +1,4 @@
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -23,6 +24,13 @@ class BackupReaderTests(unittest.TestCase):
             database.close()
             body = (Path(target) / "mail" / file).read_bytes()
             self.assertEqual(body, b"Subject: kept\r\n\r\nbody\r\n")
+
+    def test_a_snapshot_dated_more_than_a_day_ahead_is_skipped(self):
+        with tempfile.TemporaryDirectory() as copy, tempfile.TemporaryDirectory() as target:
+            bucket = Path(copy) / "bucket"
+            shutil.copytree(BUCKET, bucket)
+            (bucket / "snapshots/999999999999").write_bytes(b"junk")
+            self.assertEqual(restore(bucket, PASSWORD, Path(target))["id"], "001796342400")
 
     def test_a_wrong_password_is_refused(self):
         with tempfile.TemporaryDirectory() as target:

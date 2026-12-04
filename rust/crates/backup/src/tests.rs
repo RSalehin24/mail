@@ -51,7 +51,7 @@ impl Fixture {
         Engine::new(
             Arc::clone(&self.objects) as Arc<dyn crate::Objects>,
             Secret::new(password.to_owned()),
-            (self.directory.path().to_owned(), Arc::clone(&self.store)),
+            self.directory.path().to_owned(),
         )
     }
 
@@ -310,4 +310,66 @@ async fn the_checked_in_version_1_bucket_still_restores() {
         .expect("inbox");
     let body = store.read(inbox, mailadmin_store::Uid(1)).expect("message");
     assert_eq!(body, b"Subject: kept\r\n\r\nbody\r\n");
+}
+
+#[tokio::test]
+async fn a_backup_runs_while_the_server_holds_the_store() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("backup password");
+    // Before, the copy took the server's store lock for its whole length, stalling mail.
+    // The lock is held by another thread, as a busy server would.
+    let (locked, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let store = Arc::clone(&fixture.store);
+    let holder = std::thread::spawn(move || {
+        let _held = store.lock().expect("store");
+        locked.0.send(()).expect("signal");
+        release.1.recv().ok();
+    });
+    locked.1.recv().expect("locked");
+    let report = tokio::time::timeout(std::time::Duration::from_secs(30), engine.back_up(NOW))
+        .await
+        .expect("not blocked by the store lock")
+        .expect("backup");
+    release.0.send(()).expect("release");
+    holder.join().expect("holder");
+    assert!(report.verified);
+}
+
+#[tokio::test]
+async fn a_restore_clears_what_a_killed_restore_left() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("backup password");
+    engine.back_up(NOW).await.expect("backup");
+    let target = tempfile::tempdir().expect("target");
+    std::fs::create_dir_all(target.path().join(".incoming/mail")).expect("leftover");
+    std::fs::write(target.path().join(".incoming/keys"), b"half").expect("leftover");
+    engine.restore(None, target.path()).await.expect("restore");
+    assert!(!target.path().join(".incoming").exists());
+    assert_eq!(
+        std::fs::read(target.path().join("keys")).expect("keys"),
+        [7_u8; 64]
+    );
+    let missing = target.path().join("missing");
+    let refused = engine.restore(None, &missing).await.expect_err("missing");
+    assert!(refused.to_string().contains("missing"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_failed_preparation_moves_nothing_into_place() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine("backup password");
+    engine.back_up(NOW).await.expect("backup");
+    let target = tempfile::tempdir().expect("target");
+    let refused = engine
+        .restore_prepared(None, target.path(), |incoming| {
+            assert!(
+                incoming.join("keys").is_file(),
+                "prepared where it was written"
+            );
+            Err(BackupError::Local("newer schema".to_owned()))
+        })
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(std::fs::read_dir(target.path()).expect("target").count(), 0);
+    engine.restore(None, target.path()).await.expect("retry");
 }
