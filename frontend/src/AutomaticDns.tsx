@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, cached, type Authorize, type Notify } from './api';
 import type { DnsStatus } from './domains';
-import { Button, Field } from './kit';
+import { Icon, type IconName } from './icons';
+import { Alert, Button, Field } from './kit';
 import { navigate } from './navigation';
-import { Dialog } from './overlays';
-import { Section, StatusDot } from './ui';
+import { InfoList, Section, StatusDot } from './ui';
 
 const ZONE_ID = /^[0-9a-f]{32}$/;
 
@@ -20,38 +20,57 @@ export function useDnsStatus() {
   return { status, error, load };
 }
 
-// The Domains page's automatic setup: Cloudflare connected, Brevo API key saved.
-export function AutomaticDns({ status, onSaved, authorize, notify }: { status: DnsStatus | null; onSaved: () => void; authorize: Authorize; notify: Notify }) {
-  const [editing, setEditing] = useState(false);
-  return <Section title="Automatic Setup" action={<Button onClick={() => setEditing(true)} disabled={!status}>{status?.configured ? 'Change Cloudflare Token' : 'Connect Cloudflare'}</Button>}>
-    <div className="row" style={{ ['--gap' as string]: '24px' }}>
-      <StatusDot tone={status?.configured ? 'success' : 'warning'} label={status?.configured ? 'Cloudflare connected' : 'Cloudflare not connected'}/>
-      <StatusDot tone={status?.brevo_key_saved ? 'success' : 'warning'} label={status?.brevo_key_saved ? 'Brevo API key saved' : 'Brevo API key not saved'}/>
-      {status && !status.brevo_key_saved && <Button small onClick={() => navigate('/settings?tab=outgoing')}>Add Brevo API Key</Button>}
-    </div>
-    {editing && <CloudflareDialog zone={status?.zone_id ?? ''} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onSaved(); notify('Cloudflare connected'); }} authorize={authorize}/>}
+interface Service { icon: IconName; name: string; ready: boolean; readyLabel: string; missingLabel: string; tab: string; tabLabel: string }
+
+// One service the automatic setup needs, shown the same way for both: its state and the
+// Settings tab where it is entered.
+function ServiceRow({ service }: { service: Service }) {
+  return <li>
+    <Icon name={service.icon} size={20} className="tone-text-neutral"/>
+    <span className="automatic-service">{service.name}</span>
+    <StatusDot tone={service.ready ? 'success' : 'warning'} label={service.ready ? service.readyLabel : service.missingLabel}/>
+    <span className="grow"/>
+    <Button small onClick={() => navigate(`/settings?tab=${service.tab}`)}>Open {service.tabLabel}</Button>
+  </li>;
+}
+
+// The Domains page's automatic setup: Cloudflare for the DNS records, Brevo for sending.
+export function AutomaticDns({ status }: { status: DnsStatus | null }) {
+  const services: Service[] = [
+    { icon: 'CloudOutlined', name: 'Cloudflare DNS', ready: !!status?.configured, readyLabel: 'Connected', missingLabel: 'Not connected', tab: 'cloudflare', tabLabel: 'Cloudflare DNS' },
+    { icon: 'SendOutlined', name: 'Brevo API key', ready: !!status?.brevo_key_saved, readyLabel: 'Saved', missingLabel: 'Not saved', tab: 'outgoing', tabLabel: 'Outgoing Mail Provider' },
+  ];
+  return <Section title="Automatic Setup">
+    <ul className="automatic-services">{services.map(service => <ServiceRow key={service.tab} service={service}/>)}</ul>
   </Section>;
 }
 
-function CloudflareDialog({ zone, onClose, onSaved, authorize }: { zone: string; onClose: () => void; onSaved: () => void; authorize: Authorize }) {
-  const [zoneId, setZoneId] = useState(zone);
+// Settings → Cloudflare DNS: the zone and the DNS-edit token, laid out like the outgoing provider.
+export function CloudflareSettings({ authorize, notify }: { authorize: Authorize; notify: Notify }) {
+  const dns = useDnsStatus();
+  const [zoneId, setZoneId] = useState(() => cached<DnsStatus>('/settings/dns')?.zone_id ?? '');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+  useEffect(() => { if (dns.status?.zone_id) setZoneId(dns.status.zone_id); }, [dns.status?.zone_id]);
   const validZone = ZONE_ID.test(zoneId.trim());
   function save() {
     authorize(async () => {
       setBusy(true);
-      try { await api('/settings/dns', { zone_id: zoneId.trim(), token: token.trim() }, 'PUT'); setToken(''); onSaved(); }
+      try { await api('/settings/dns', { zone_id: zoneId.trim(), token: token.trim() }, 'PUT'); setToken(''); await dns.load(); notify('Cloudflare token saved'); }
       finally { setBusy(false); }
     });
   }
-  return <Dialog title="Connect Cloudflare" titleId="cloudflare-title" onClose={busy ? undefined : onClose}
-    actions={<><Button kind="quiet" disabled={busy} onClick={onClose}>Cancel</Button><Button kind="primary" disabled={busy || !validZone || !token.trim()} onClick={save}>Save</Button></>}>
-    <div className="stack" style={{ ['--gap' as string]: '16px' }}>
-      <Field label="Zone ID" value={zoneId} onChange={setZoneId} autoFocus error={!!zoneId && !validZone}
-        hint="Cloudflare → rsalehin24.me → Overview → Zone ID"/>
-      <Field label="API Token" type="password" autoComplete="new-password" value={token} onChange={setToken}
-        hint="A token with Zone · DNS · Edit for rsalehin24.me only; it is never shown again"/>
-    </div>
-  </Dialog>;
+  return <div className="stack" style={{ ['--gap' as string]: '24px' }}>
+    {dns.error && <Alert tone="error" action={<Button small onClick={() => { void dns.load(); }}>Retry</Button>}>{dns.error}</Alert>}
+    <section className="panel"><fieldset disabled={dns.status === null || busy} className="stack" style={{ border: 0, margin: 0, padding: 0, minWidth: 0, ['--gap' as string]: '20px' }}>
+      <div className="row spread">
+        <h2>Cloudflare DNS</h2>
+        <StatusDot tone={dns.status?.configured ? 'success' : 'warning'} label={dns.status?.configured ? 'Connected' : 'Not connected'}/>
+      </div>
+      <InfoList items={[{ label: 'Zone', value: 'rsalehin24.me' }, { label: 'Permission', value: 'Zone · DNS · Edit' }, { label: 'Saved revision', value: dns.status?.revision || '—' }]}/>
+      <Field label="Cloudflare zone ID" value={zoneId} onChange={setZoneId} error={!!zoneId && !validZone} hint="Cloudflare → rsalehin24.me → Overview → Zone ID"/>
+      <Field label="Cloudflare API token" type="password" autoComplete="new-password" value={token} onChange={setToken} hint="Used to add and remove a subdomain's records; never shown again"/>
+      <div className="row"><Button kind="primary" disabled={!validZone || !token.trim()} onClick={save}>Save Cloudflare Token</Button></div>
+    </fieldset></section>
+  </div>;
 }

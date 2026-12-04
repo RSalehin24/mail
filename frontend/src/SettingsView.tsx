@@ -4,6 +4,7 @@ import { Alert, Button, Field, Tabs } from './kit';
 import { Tooltip } from './overlays';
 import { api, cached, type Authorize, type Notify, type RelaySettings } from './api';
 import { SecuritySettings } from './SecuritySettings';
+import { CloudflareSettings } from './AutomaticDns';
 import { AdminTable } from './AdminTable';
 import { InfoList, Section, StatusBadge, StatusDot } from './ui';
 
@@ -13,7 +14,7 @@ import { useDeliveryHistory } from './DeliveryHistoryPagination';
 import { navigate } from './navigation';
 
 const RECENT_TESTS = 3;
-const TABS = [{ value: 'security', label: 'Security' }, { value: 'outgoing', label: 'Outgoing mail provider' }];
+const TABS = [{ value: 'security', label: 'Security' }, { value: 'outgoing', label: 'Outgoing mail provider' }, { value: 'cloudflare', label: 'Cloudflare DNS' }];
 
 export function SettingsView({ authorize, notify, onRevoked }: Props) {
   const names = TABS.map(item => item.value);
@@ -28,6 +29,7 @@ export function SettingsView({ authorize, notify, onRevoked }: Props) {
     <div role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-${tab}`}>
       {tab === 'security' && <SecuritySettings authorize={authorize} onRevoked={onRevoked} onDeliverySettings={() => choose('outgoing')}/>}
       {tab === 'outgoing' && <OutgoingSettings authorize={authorize} notify={notify}/>}
+      {tab === 'cloudflare' && <CloudflareSettings authorize={authorize} notify={notify}/>}
     </div>
   </div>;
 }

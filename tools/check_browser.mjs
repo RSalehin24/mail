@@ -103,7 +103,7 @@ async function recoveryControls(connection) {
 
 async function settingsTabs(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider']);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Security', 'Outgoing mail provider', 'Cloudflare DNS']);
   await connection.call('Page.navigate', { url: `${BASE}/settings?tab=protected` });
   await connection.until(`location.pathname === '/deleted'`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`), ['Deleted', 'Protected', 'Configure']);
@@ -762,16 +762,20 @@ async function reauthenticateIfAsked(connection, fixture, code) {
 // (the fixture's Cloudflare double writes them into its DNS answers); deleting it takes them away.
 async function automaticDnsFlows(connection, fixture) {
   const token = 'synthetic-cloudflare-token';
+  const services = `[...document.querySelectorAll('.automatic-services li')].map(item => item.textContent)`;
   await openDomains(connection);
-  await connection.until(`document.body.textContent.includes('Cloudflare not connected')`);
-  await connection.click({ tag: 'button', name: 'Connect Cloudflare' });
-  await connection.until(`document.querySelector('#cloudflare-title') !== null`);
-  await connection.fill('Zone ID', '0123456789abcdef0123456789abcdef');
-  await connection.fill('API Token', token);
-  await connection.click({ tag: 'button', name: 'Save' });
+  await connection.until(`${services}.join('|') === 'Cloudflare DNSNot connectedOpen Cloudflare DNS|Brevo API keyNot savedOpen Outgoing Mail Provider'`);
+  // Both services are entered in Settings; the Domains page links to the matching tab.
+  await connection.click({ tag: 'button', name: 'Open Cloudflare DNS' });
+  await connection.until(`location.search === '?tab=cloudflare' && document.querySelector('[role=tab][aria-selected=true]')?.textContent === 'Cloudflare DNS'`);
+  await connection.fill('Cloudflare zone ID', '0123456789abcdef0123456789abcdef');
+  await connection.fill('Cloudflare API token', token);
+  await connection.click({ tag: 'button', name: 'Save Cloudflare Token' });
   await reauthenticateIfAsked(connection, fixture, fixture.recovery_codes.at(-4));
-  await connection.until(`document.querySelector('[role=dialog]') === null && document.body.textContent.includes('Cloudflare connected')`);
+  await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('#settings-panel-cloudflare')?.textContent.includes('Connected') === true`);
   assert.equal(await connection.read(`document.documentElement.outerHTML.includes('${token}')`), false, 'The token is never shown again');
+  await openDomains(connection);
+  await connection.until(`${services}[0] === 'Cloudflare DNSConnectedOpen Cloudflare DNS'`);
   await addDomain(connection, fixture, 'auto');
   const auto = DOMAIN_ROW('auto.rsalehin24.me');
   // No Brevo API key in this run: Cloudflare is done, Brevo is left to the owner.

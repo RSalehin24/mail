@@ -312,3 +312,8 @@ button.chip:hover { background: var(--surface-hover); }
 .overview-domains li { display: flex; align-items: center; gap: 10px; min-height: 48px; border-top: 1px solid var(--line); }
 .overview-domains li:first-child { border-top: 0; }
 .overview-domain-name { font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
+/* Domains → Automatic Setup: one line per service (D-235). */
+.automatic-services { list-style: none; margin: 0; padding: 0; }
+.automatic-services li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 52px; border-top: 1px solid var(--line); }
+.automatic-services li:first-child { border-top: 0; }
+.automatic-service { font-weight: 500; min-width: 120px; }
