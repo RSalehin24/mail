@@ -1,5 +1,5 @@
 # 11 Product: one install per customer, setup on the IP, webmail (R9)
-Status: Draft for owner review (D-239, 2026-12-05).
+Status: Approved (D-239, D-240, 2026-12-05).
 
 ## 1. Goal
 Sell the mail server to small companies (10 to 20 employees, owner 2026-12-05) as one install
@@ -73,7 +73,7 @@ Incoming traffic is free. The dashboard shows egress and Brevo use against these
 5. Install command and customer guide; a clean-VM install test.
 6. Then rsalehin24.me moves to the product build (its keys are already in place).
 
-## 7. Open questions for the owner
-1. Product name, and whether the customer guide is in English only.
-2. Whether customers may skip backups.
-3. Whether to show the free-tier usage (egress, Brevo) as warnings or only numbers.
+## 7. Owner answers and what stays open
+1. Backups may be skipped in the wizard; the dashboard warns until they are set (D-240).
+2. Free-tier usage is shown as numbers with a warning at 80 % (D-240).
+3. Open: the product name, and whether the customer guide is in English only.
