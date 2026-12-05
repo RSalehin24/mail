@@ -24,7 +24,7 @@ function place(anchor: DOMRect, size: { width: number; height: number }, placeme
   };
 }
 
-function useFloating(anchor: HTMLElement | null, open: boolean, placement: Placement) {
+export function useFloating(anchor: HTMLElement | null, open: boolean, placement: Placement) {
   const box = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: -9999, top: -9999 });
   useLayoutEffect(() => {

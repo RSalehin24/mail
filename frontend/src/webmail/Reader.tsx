@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { change, get, type Listed, type Mailbox, type Message, type Person } from './api';
 import { LinkedText, PeopleList, type AddressActions } from './EmailAddress';
 import { LabelTag } from './Sidebar';
+import { LabelPicker } from './LabelPicker';
 import type { Draft } from './Compose';
 import { addressList, fileSize, folderName, labelColor, labelTags, personName, quoted } from './people';
 import { formatDate, formatDayWithDate, formatTime } from '../format';
@@ -11,12 +12,15 @@ import { MenuButton, Tooltip, type MenuEntry } from '../overlays';
 
 interface ReaderProps {
   id: number; mailbox: Mailbox; inDrafts: boolean; version: number; self: string;
-  listHidden: boolean; onToggleList: () => void;
+  listHidden: boolean; onToggleList: () => void; stepping: Stepping;
   onClose: () => void; onWrite: (draft: Draft) => void; onChanged: () => void;
   notify: (text: string, tone?: 'success' | 'error') => void;
 }
 
-export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onToggleList, onClose, onWrite, onChanged, notify }: ReaderProps) {
+/** Moving to the newer or older email of the list (buttons here, arrow keys in Mail). */
+export interface Stepping { newer: boolean; older: boolean; position: string; step: (direction: 1 | -1) => void }
+
+export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onToggleList, stepping, onClose, onWrite, onChanged, notify }: ReaderProps) {
   const [message, setMessage] = useState<Message | null>(null);
   const [thread, setThread] = useState<Listed[]>([]);
   const [error, setError] = useState('');
@@ -45,10 +49,6 @@ export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onTog
   const star: MenuEntry = { label: message.starred ? 'Remove Star' : 'Star', icon: message.starred ? 'StarRounded' : 'StarBorderRounded',
     onSelect: () => { void act(path, { starred: !message.starred }, 'PATCH'); } };
   const unread: MenuEntry = { label: 'Mark Unread', icon: 'MarkEmailUnreadOutlined', onSelect: () => { void leave(path, { seen: false }, 'PATCH', 'Marked Unread'); } };
-  const labelItems: MenuEntry[] = labels.map(label => {
-    const on = message.labels.includes(label.id);
-    return { label: label.name, icon: on ? 'CheckRounded' : 'LabelOutlined', onSelect: () => { void act(`${path}/labels/${label.id}`, {}, on ? 'DELETE' : 'PUT'); } };
-  });
   const moveItems: MenuEntry[] = mailbox.folders.map(folder => ({
     label: folderName(folder), onSelect: () => { void leave(`${path}/move`, { folder: folder.id }, 'POST', `Moved to ${folderName(folder)}`); },
   }));
@@ -56,7 +56,7 @@ export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onTog
     <div className="wm-toolbar row nowrap">
       <Back onClose={onClose}/>
       <IconButton className="wm-list-toggle" label={listHidden ? 'Show Message List' : 'Hide Message List'}
-        icon={listHidden ? 'ChevronRightRounded' : 'ChevronLeftRounded'} aria-pressed={listHidden} onClick={onToggleList}/>
+        icon={listHidden ? 'CloseFullscreenRounded' : 'OpenInFullRounded'} aria-pressed={listHidden} onClick={onToggleList}/>
       {inDrafts
         ? <Button small icon="EditOutlined" onClick={() => onWrite(editDraft(message))}>Edit Draft</Button>
         : <>
@@ -68,13 +68,17 @@ export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onTog
       <span className="wm-wide row nowrap">
         <IconButton label={star.label} icon={message.starred ? 'StarRounded' : 'StarBorderRounded'} className={message.starred ? 'wm-star on' : 'wm-star'} onClick={star.onSelect}/>
         <IconButton label="Mark Unread" icon="MarkEmailUnreadOutlined" onClick={unread.onSelect}/>
-        {labelItems.length > 0 && <MenuButton label="Labels" icon="LabelOutlined" items={labelItems}/>}
+        <LabelPicker message={message} labels={labels} trigger="icon" onChanged={onChanged} notify={notify}/>
         <MenuButton label="Move To" icon="DriveFileMoveOutlined" items={moveItems}/>
       </span>
       <span className="wm-more"><MenuButton label="More Actions" items={[star, unread,
-        ...labelItems.map(item => ({ ...item, label: `Label ${item.label}` })),
         ...moveItems.map(item => ({ ...item, label: `Move to ${item.label}` }))]}/></span>
       <IconButton danger label="Delete" icon="DeleteOutlined" onClick={() => { void leave(path, {}, 'DELETE', 'Deleted'); }}/>
+      <span className="wm-steps row nowrap">
+        {stepping.position && <span className="small muted number">{stepping.position}</span>}
+        <IconButton label="Newer (←)" icon="ChevronLeftRounded" disabled={!stepping.newer} onClick={() => stepping.step(-1)}/>
+        <IconButton label="Older (→)" icon="ChevronRightRounded" disabled={!stepping.older} onClick={() => stepping.step(1)}/>
+      </span>
     </div>
     <div className="wm-subject-row">
       <h2 className="wm-message-subject keep-case">{message.subject || '(No Subject)'}</h2>
@@ -82,6 +86,7 @@ export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onTog
         const label = labels.find(entry => entry.id === labelId);
         return label && <span key={labelId} className="wm-label-chip keep-case"><LabelTag tag={tags.get(labelId) ?? ''} color={labelColor(labelId)}/>{label.name}</span>;
       })}
+      <LabelPicker message={message} labels={labels} trigger="chip" onChanged={onChanged} notify={notify}/>
     </div>
     <Headers message={message} self={self} actions={{ onWrite, notify }}/>
     {thread.length > 1 && <Conversation thread={thread} current={id}/>}

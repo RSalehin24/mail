@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { change, get, listPath, type Mailbox, type Page, type Source } from './api';
 import { go, placePath, readPlace, sameSource, usePlace } from './route';
 import { Sidebar } from './Sidebar';
 import { MessageList } from './MessageList';
-import { Reader } from './Reader';
+import { Reader, type Stepping } from './Reader';
 import { Compose, type Draft } from './Compose';
 import { SettingsDialog } from './SettingsDialog';
 import { IconButton } from '../kit';
@@ -56,6 +56,8 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
     return () => { current = false; };
   }, [source, offset, version, notify]);
   useLiveUpdates(refresh);
+  const stepping = useStepping({ page, offset, opened: place.message }, { open: (id, seen) => { void open(id, seen); }, setOffset });
+  useArrowKeys(stepping, place.message !== null ? () => go({ source: place.source, message: null }) : null);
 
   const pick = useCallback((next: Source) => { setDrawer(false); go({ source: next, message: null }); }, []);
   const open = useCallback(async (id: number, seen: boolean) => {
@@ -91,7 +93,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
         <section className="wm-reader" aria-label="Message">
           {place.message !== null && mailbox
             ? <Reader key={place.message} id={place.message} mailbox={mailbox} inDrafts={inDrafts} version={version} self={address}
-              listHidden={listHidden} onToggleList={() => setListHidden(!listHidden)}
+              listHidden={listHidden} onToggleList={() => setListHidden(!listHidden)} stepping={stepping}
               onClose={() => go({ source: place.source, message: null })} onWrite={setCompose} onChanged={refresh} notify={notify}/>
             : <div className="wm-empty" aria-hidden><Icon name="MailOutlineRounded" size={48}/></div>}
         </section>
@@ -110,6 +112,55 @@ function SearchBox({ source, onSearch }: { source: Source | null; onSearch: (que
     <Icon name="SearchRounded"/>
     <input type="search" aria-label="Search Mail" placeholder="Search" value={query} maxLength={256} onChange={event => setQuery(event.target.value)}/>
   </form>;
+}
+
+/** Newer and older from the open email, in the list's order; past the end of a page the next
+ * (or previous) page is loaded and its first (or last) email opened. */
+function useStepping(
+  { page, offset, opened }: { page: Page | null; offset: number; opened: number | null },
+  { open, setOffset }: { open: (id: number, seen: boolean) => void; setOffset: (offset: number) => void },
+): Stepping {
+  const pending = useRef<'first' | 'last' | null>(null);
+  const items = page?.items ?? [];
+  useEffect(() => {
+    const target = pending.current === 'first' ? items[0] : pending.current === 'last' ? items.at(-1) : undefined;
+    if (!target) return;
+    pending.current = null;
+    open(target.id, target.seen);
+  // Only a newly loaded page answers a pending step.
+  }, [page]);
+  const index = items.findIndex(item => item.id === opened);
+  const total = page?.total ?? 0;
+  const newer = index > 0 || (index === 0 && offset > 0);
+  const older = (index >= 0 && index < items.length - 1) || (index === items.length - 1 && offset + items.length < total);
+  const step = (direction: 1 | -1) => {
+    if (index < 0) { if (direction === 1 && items[0]) open(items[0].id, items[0].seen); return; }
+    const next = items[index + direction];
+    if (next) { open(next.id, next.seen); return; }
+    if (direction === 1 && older) { pending.current = 'first'; setOffset(offset + PAGE_SIZE); }
+    if (direction === -1 && newer) { pending.current = 'last'; setOffset(Math.max(0, offset - PAGE_SIZE)); }
+  };
+  return { newer, older, position: index >= 0 ? `${offset + index + 1} of ${total}` : '', step };
+}
+
+/** ← and K: newer; → and J: older (with nothing open, the first email); Esc closes it. Not
+ * while typing, with a dialog open, or with a modifier held. */
+function useArrowKeys(stepping: Stepping, close: (() => void) | null) {
+  const latest = useRef({ stepping, close });
+  latest.current = { stepping, close };
+  useEffect(() => {
+    const keys = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = !!target?.closest('input, textarea, select, [contenteditable=true]');
+      if (typing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('[role=dialog], [role=menu]')) return;
+      const { stepping: current, close: closing } = latest.current;
+      if (event.key === 'ArrowLeft' || event.key === 'k') { event.preventDefault(); if (current.newer) current.step(-1); }
+      else if (event.key === 'ArrowRight' || event.key === 'j') { event.preventDefault(); current.step(1); }
+      else if (event.key === 'Escape' && closing) closing();
+    };
+    addEventListener('keydown', keys);
+    return () => removeEventListener('keydown', keys);
+  }, []);
 }
 
 const LIST_KEY = 'message-list';

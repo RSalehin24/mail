@@ -127,6 +127,50 @@ async function hideList(connection) {
   await connection.until(`getComputedStyle(document.querySelector('.wm-list')).display !== 'none' && localStorage.getItem('message-list') === null`);
 }
 
+/** A key press as the user makes it. */
+async function press(connection, key, code) {
+  for (const type of ['keyDown', 'keyUp']) await connection.call('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: { ArrowRight: 39, ArrowLeft: 37, Escape: 27 }[key] ?? 0 });
+}
+
+// Owner request 2026-12-05: newer and older email by the ‹ › buttons and the arrow keys.
+async function stepThrough(connection, webmail) {
+  await folder(connection, 'Inbox');
+  await open(connection, webmail.product);
+  assert.equal(await connection.read(`document.querySelector('.wm-steps .small').textContent`), '1 of 69');
+  await connection.read(`document.activeElement?.blur()`);
+  await press(connection, 'ArrowRight', 'ArrowRight');
+  await connection.until(`document.querySelector('.wm-message-subject')?.textContent === 'December news' && document.querySelector('.wm-steps .small').textContent === '2 of 69'`);
+  await connection.click({ tag: 'button', name: 'Older (→)' });
+  await connection.until(`document.querySelector('.wm-message-subject')?.textContent === 'Lunch on Friday?'`);
+  await press(connection, 'ArrowLeft', 'ArrowLeft');
+  await connection.until(`document.querySelector('.wm-message-subject')?.textContent === 'December news'`);
+  await press(connection, 'Escape', 'Escape');
+  await connection.until(`!location.search.includes('m=')`);
+}
+
+// Owner request 2026-12-05: label this email, or all mail from its sender, from the top of it.
+async function labelPicker(connection) {
+  await folder(connection, 'Inbox');
+  await open(connection, 'Lunch on Friday?');
+  await connection.click({ tag: 'button', name: 'Label' });
+  await connection.until(`document.querySelector('.wm-picker input')?.matches(':focus')`);
+  assert.equal(await connection.read(`document.querySelector('.wm-picker-head').textContent`), 'This EmailAll From Ann Lee');
+  await connection.call('Input.insertText', { text: 'Friends' });
+  await connection.until(`document.querySelector('.wm-picker-create')?.textContent.includes('Friends')`);
+  await connection.screenshot('webmail-label-picker');
+  await connection.click({ tag: 'button', name: 'Create “Friends”' });
+  await connection.until(`[...document.querySelectorAll('.wm-message .wm-label-chip')].some(chip => chip.textContent.endsWith('Friends'))`);
+  await connection.until(`[...document.querySelectorAll('.wm-picker-row')].some(row => row.textContent.includes('Friends'))`);
+  await connection.click({ tag: 'button', name: 'Always label mail from ann@example.net as Friends' });
+  await connection.until(`document.querySelector('[aria-label="Always label mail from ann@example.net as Friends"]')?.getAttribute('aria-checked') === 'true'`);
+  await connection.until(toast('Friends: all mail from ann@example.net'));
+  await connection.screenshot('webmail-label-picker-always');
+  await press(connection, 'Escape', 'Escape');
+  await connection.until(`document.querySelector('.wm-picker') === null`);
+  await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.querySelector('.grow')?.textContent === 'Friends').click()`);
+  await connection.until(`location.pathname.startsWith('/label/') && ${subjects}.includes('Weekly report 64')`);
+}
+
 async function replyAndConversation(connection) {
   await open(connection, 'Lunch on Friday?');
   await connection.click({ tag: 'button', name: 'Reply' });
@@ -302,12 +346,14 @@ export async function webmailFlows(connection, fixture, violations) {
   await htmlMail(connection, webmail.newsletter);
   await htmlImagesAndHeaders(connection, webmail);
   await hideList(connection);
+  await stepThrough(connection, webmail);
   await replyAndConversation(connection);
   await filesLabelsSearchAndPaging(connection);
   await draftsUploadsAndLiveUpdates(connection, webmail);
   await unreadAndBulkLabels(connection);
   await collapsedFolders(connection);
   await labelSenders(connection, webmail);
+  await labelPicker(connection);
   await settings(connection);
   await sizes(connection);
   await connection.click({ tag: 'button', name: 'Sign Out' });
