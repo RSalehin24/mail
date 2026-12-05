@@ -567,6 +567,18 @@ impl Store {
         )
     }
 
+    /// How many of the account's emails carry each of its labels, as (label id, count).
+    pub fn label_counts(&self, account: AccountId) -> Result<Vec<(i64, i64)>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT l.id, count(k.message_id) FROM labels l
+             LEFT JOIN keywords k ON k.keyword = l.name AND k.message_id IN
+               (SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ?1)
+             WHERE l.account_id = ?1 GROUP BY l.id",
+        )?;
+        let rows = statement.query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Ends one session.
     pub fn end_webmail_session(&mut self, token_hash: &str) -> Result<(), StoreError> {
         self.connection.execute(

@@ -285,6 +285,7 @@ impl Webmail {
             })
             .collect();
         let senders = store.label_senders(account)?;
+        let counts = store.label_counts(account)?;
         let labels: Vec<Value> = store
             .labels(account)?
             .into_iter()
@@ -294,7 +295,11 @@ impl Webmail {
                     .filter(|(label, _)| *label == id)
                     .map(|(_, address)| address.as_str())
                     .collect();
-                json!({ "id": id, "name": name, "senders": own })
+                let count = counts
+                    .iter()
+                    .find(|(label, _)| *label == id)
+                    .map_or(0, |(_, count)| *count);
+                json!({ "id": id, "name": name, "senders": own, "count": count })
             })
             .collect();
         Ok(json!({ "folders": folders, "labels": labels }))

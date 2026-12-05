@@ -159,18 +159,16 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-picker { width: min(360px, calc(100vw - 16px)); padding: 8px; }
 .wm-picker-filter { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); font: 14px var(--font); }
 .wm-picker-filter:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
-.wm-picker-head { display: flex; justify-content: space-between; gap: 8px; padding: 8px 6px 4px 34px; }
-.wm-picker-head span:last-child { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-picker-scopes { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; }
+.wm-scope, .wm-picker-label { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 8px 0 4px; border: 0; border-radius: 6px; background: none; color: var(--text); font: 14px var(--font); text-align: left; cursor: pointer; }
+.wm-scope span.grow, .wm-picker-label span.grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-scope:hover, .wm-picker-label:hover:not([aria-disabled=true]) { background: var(--surface-hover); }
+.wm-scope.selected, .wm-picker-label.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.wm-tick { display: inline-grid; place-items: center; width: 22px; flex-shrink: 0; color: var(--primary); }
+.wm-scope:focus-visible, .wm-picker-label:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.wm-picker .divider { margin: 6px 0; }
 .wm-picker-list { max-height: 280px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
-.wm-picker-row { display: flex; align-items: center; gap: 6px; border-radius: 6px; }
-.wm-picker-row:hover { background: var(--surface-hover); }
-.wm-picker-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 40px; padding: 0 6px; border-radius: 6px; cursor: pointer; }
-.wm-picker-label .wm-check { margin: 0; }
-.wm-picker-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wm-always { flex-shrink: 0; height: 28px; margin-right: 4px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 14px; background: none; color: var(--text-2); font: 500 12px var(--font); cursor: pointer; }
-.wm-always:hover { border-color: var(--primary); color: var(--primary); }
-.wm-always.on { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
-.wm-picker-label:focus-visible, .wm-always:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.wm-picker-list.waiting .wm-picker-label, .wm-picker-create[aria-disabled=true] { opacity: .45; cursor: default; }
 .wm-picker-empty { padding: 10px 6px; }
 .wm-picker-create { width: 100%; margin-top: 4px; border-top: 1px solid var(--line); }
 

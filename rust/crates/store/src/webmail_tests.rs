@@ -707,3 +707,22 @@ fn two_step_is_offered_enabled_used_once_and_turned_off() {
         Err(StoreError::NotFound)
     ));
 }
+
+#[test]
+fn label_counts_count_the_accounts_labelled_mail() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let first = deliver(&mut fixture, NOW, Flags::default());
+    let second = deliver(&mut fixture, NOW + 1, Flags::default());
+    let busy = fixture.store.create_label(account, "Busy").expect("label");
+    let quiet = fixture.store.create_label(account, "Quiet").expect("label");
+    for message in [first, second] {
+        fixture
+            .store
+            .set_label((account, busy), message, true)
+            .expect("on");
+    }
+    let mut counts = fixture.store.label_counts(account).expect("counts");
+    counts.sort_unstable();
+    assert_eq!(counts, [(busy, 2), (quiet, 0)]);
+}

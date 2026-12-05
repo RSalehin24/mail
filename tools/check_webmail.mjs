@@ -149,22 +149,40 @@ async function stepThrough(connection, webmail) {
   await connection.until(`!location.search.includes('m=')`);
 }
 
-// Owner request 2026-12-05: label this email, or all mail from its sender, from the top of it.
+// Owner requests 2026-12-05 (D-263): the label dropdown on an email: This Mail or All From
+// (tick and highlight on the chosen one, none at first), a line, the 5 most used labels (greyed
+// until a choice is made), and search.
 async function labelPicker(connection) {
   await folder(connection, 'Inbox');
   await open(connection, 'Lunch on Friday?');
   await connection.click({ tag: 'button', name: 'Label' });
   await connection.until(`document.querySelector('.wm-picker input')?.matches(':focus')`);
-  assert.equal(await connection.read(`document.querySelector('.wm-picker-head').textContent`), 'This EmailAll From Ann Lee');
-  await connection.call('Input.insertText', { text: 'Friends' });
-  await connection.until(`document.querySelector('.wm-picker-create')?.textContent.includes('Friends')`);
+  const scopes = `[...document.querySelectorAll('.wm-scope')]`;
+  assert.deepEqual(await connection.read(`${scopes}.map(scope => scope.textContent)`), ['This Mail', 'All From ann@example.net']);
+  assert.equal(await connection.read(`${scopes}.some(scope => scope.classList.contains('selected') || scope.getAttribute('aria-checked') === 'true')`), false, 'Nothing chosen, nothing highlighted');
+  assert.equal(await connection.read(`document.querySelector('.wm-picker hr') !== null`), true);
+  const rows = `[...document.querySelectorAll('.wm-picker-label')]`;
+  assert.ok(await connection.read(`${rows}.length > 0 && ${rows}.length <= 5 && ${rows}.every(row => row.getAttribute('aria-disabled') === 'true')`), 'Labels wait for a choice');
+  const before = await connection.read(`document.querySelectorAll('.wm-message .wm-label-chip').length`);
+  await connection.read(`${rows}[0].click()`);
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(await connection.read(`document.querySelectorAll('.wm-message .wm-label-chip').length`), before, 'A greyed label does nothing');
+  assert.equal(await connection.read(`${rows}.map(row => row.textContent.slice(row.querySelector('.wm-tag').textContent.length))[0]`), 'Clients', 'The most used label first');
   await connection.screenshot('webmail-label-picker');
+  await connection.click({ tag: 'button', name: 'This Mail' });
+  await connection.until(`document.querySelector('.wm-scope.selected')?.textContent === 'This Mail' && document.querySelector('.wm-scope.selected .wm-tick svg') !== null`);
+  await connection.read(`document.querySelector('.wm-picker input').focus()`);
+  await connection.call('Input.insertText', { text: 'Friends' });
   await connection.click({ tag: 'button', name: 'Create “Friends”' });
   await connection.until(`[...document.querySelectorAll('.wm-message .wm-label-chip')].some(chip => chip.textContent.endsWith('Friends'))`);
-  await connection.until(`[...document.querySelectorAll('.wm-picker-row')].some(row => row.textContent.includes('Friends'))`);
-  await connection.click({ tag: 'button', name: 'Always label mail from ann@example.net as Friends' });
-  await connection.until(`document.querySelector('[aria-label="Always label mail from ann@example.net as Friends"]')?.getAttribute('aria-checked') === 'true'`);
+  await connection.click({ tag: 'button', name: 'All From ann@example.net' });
+  await connection.until(`document.querySelector('.wm-scope.selected')?.textContent === 'All From ann@example.net'`);
+  await connection.read(`document.querySelector('.wm-picker input').focus()`);
+  await connection.call('Input.insertText', { text: 'Friends' });
+  await connection.until(`[...document.querySelectorAll('.wm-picker-label')].length === 1 && document.querySelector('.wm-picker-label').getAttribute('aria-checked') === 'false'`);
+  await connection.read(`document.querySelector('.wm-picker-label').click()`);
   await connection.until(toast('Friends: all mail from ann@example.net'));
+  await connection.until(`document.querySelector('.wm-picker-label')?.getAttribute('aria-checked') === 'true' && document.querySelector('.wm-picker-label').classList.contains('on')`);
   await connection.screenshot('webmail-label-picker-always');
   await press(connection, 'Escape', 'Escape');
   await connection.until(`document.querySelector('.wm-picker') === null`);
