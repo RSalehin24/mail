@@ -5,13 +5,16 @@ use std::sync::Arc;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
+use super::boundary::ServedSite;
 use super::error::ApiError;
 
 const INDEX: &str = "index.html";
+/// The webmail's page, served for client routes by the webmail's name (R9 10.5).
+const WEBMAIL: &str = "webmail.html";
 /// A precompressed copy of a file sits beside it with this suffix (made by `make ui`).
 const GZIP_SUFFIX: &str = ".gz";
 /// Client routes under this prefix end in addresses, which contain dots.
@@ -147,8 +150,8 @@ impl Assets {
         listing
     }
 
-    /// The file a non-API path names, or the UI's `index.html` for a client route.
-    fn find(&self, path: &str) -> Result<&Asset, ApiError> {
+    /// The file a non-API path names, or the page `entry` for a client route.
+    fn find(&self, path: &str, entry: &str) -> Result<&Asset, ApiError> {
         if let Some(asset) = self.files.get(path) {
             return Ok(asset);
         }
@@ -156,22 +159,27 @@ impl Assets {
         if last.contains('.') && !path.starts_with(MAILBOX_ROUTES) {
             return Err(ApiError::ASSET_NOT_FOUND);
         }
-        self.files.get(INDEX).ok_or(ApiError::FRONTEND_UNAVAILABLE)
+        self.files.get(entry).ok_or(ApiError::FRONTEND_UNAVAILABLE)
     }
 }
 
-/// Serves every path that is not an API route.
+/// Serves every path that is not an API route: client routes get the dashboard's page, or by
+/// the webmail's name the webmail's.
 pub async fn fallback(
     State(assets): State<Arc<Assets>>,
-    method: Method,
-    uri: Uri,
+    site: Option<Extension<ServedSite>>,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
 ) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return ApiError::METHOD_NOT_ALLOWED.into_response();
     }
+    let entry = match site {
+        Some(Extension(ServedSite::Webmail)) => WEBMAIL,
+        _ => INDEX,
+    };
     let path = uri.path().trim_start_matches('/');
-    match assets.find(path) {
+    match assets.find(path, entry) {
         Ok(asset) => asset.response(&headers),
         Err(error) => error.into_response(),
     }
@@ -229,7 +237,7 @@ fn content_type(path: &str) -> &'static str {
 /// Hashed build files never change; `index.html` is always revalidated so a new binary is
 /// picked up on reload; the few unhashed files are kept for an hour.
 fn cache_control(path: &str) -> &'static str {
-    if path == INDEX {
+    if path == INDEX || path == WEBMAIL {
         "no-cache"
     } else if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
@@ -245,6 +253,7 @@ mod tests {
     fn assets() -> Arc<Assets> {
         Assets::new([
             (INDEX.to_owned(), b"<html>".to_vec()),
+            (WEBMAIL.to_owned(), b"<webmail>".to_vec()),
             ("assets/index-abc.js".to_owned(), b"js".to_vec()),
             ("favicon.svg".to_owned(), b"<svg/>".to_vec()),
         ])
@@ -253,7 +262,11 @@ mod tests {
     #[test]
     fn files_client_routes_and_unknown_files_are_told_apart() {
         let assets = assets();
-        let body = |path: &str| assets.find(path).map(|asset| asset.plain.body.to_vec());
+        let body = |path: &str| {
+            assets
+                .find(path, INDEX)
+                .map(|asset| asset.plain.body.to_vec())
+        };
         assert_eq!(body("assets/index-abc.js"), Ok(b"js".to_vec()));
         assert_eq!(body(""), Ok(b"<html>".to_vec()));
         assert_eq!(body("settings"), Ok(b"<html>".to_vec()));
@@ -264,9 +277,17 @@ mod tests {
         assert_eq!(body("mailboxes/a@b.me"), Ok(b"<html>".to_vec()));
         assert_eq!(body("assets/gone.js"), Err(ApiError::ASSET_NOT_FOUND));
         assert_eq!(body("robots.txt"), Err(ApiError::ASSET_NOT_FOUND));
+        // By the webmail's name a client route gets the webmail's page; files stay files.
+        let webmail = |path: &str| {
+            assets
+                .find(path, WEBMAIL)
+                .map(|asset| asset.plain.body.to_vec())
+        };
+        assert_eq!(webmail("inbox"), Ok(b"<webmail>".to_vec()));
+        assert_eq!(webmail("assets/index-abc.js"), Ok(b"js".to_vec()));
         let empty = Assets::empty();
         assert_eq!(
-            empty.find("settings").map(|_| ()),
+            empty.find("settings", INDEX).map(|_| ()),
             Err(ApiError::FRONTEND_UNAVAILABLE)
         );
     }
@@ -274,6 +295,7 @@ mod tests {
     #[test]
     fn each_kind_of_file_has_its_caching_and_type() {
         assert_eq!(cache_control(INDEX), "no-cache");
+        assert_eq!(cache_control(WEBMAIL), "no-cache");
         assert_eq!(
             cache_control("assets/index-abc.js"),
             "public, max-age=31536000, immutable"
@@ -291,7 +313,7 @@ mod tests {
     #[test]
     fn a_matching_etag_gets_304_without_a_body() {
         let assets = assets();
-        let asset = assets.find("favicon.svg").expect("asset");
+        let asset = assets.find("favicon.svg", INDEX).expect("asset");
         let full = asset.response(&HeaderMap::new());
         assert_eq!(full.status(), StatusCode::OK);
         let etag = full.headers().get(header::ETAG).expect("etag").clone();
@@ -310,7 +332,7 @@ mod tests {
             ("orphan.js.gz".to_owned(), b"zipped".to_vec()),
             ("favicon.svg".to_owned(), b"<svg/>".to_vec()),
         ]);
-        let asset = assets.find("assets/index-abc.js").expect("asset");
+        let asset = assets.find("assets/index-abc.js", INDEX).expect("asset");
         let plain = asset.response(&HeaderMap::new());
         assert_eq!(plain.headers().get(header::CONTENT_ENCODING), None);
         assert_eq!(
@@ -335,12 +357,12 @@ mod tests {
             plain.headers().get(header::ETAG)
         );
         let without = assets
-            .find("favicon.svg")
+            .find("favicon.svg", INDEX)
             .expect("asset")
             .response(&request);
         assert_eq!(without.headers().get(header::VARY), None);
         assert_eq!(
-            assets.find("orphan.js.gz").map(|_| ()),
+            assets.find("orphan.js.gz", INDEX).map(|_| ()),
             Err(ApiError::ASSET_NOT_FOUND)
         );
         let listed: Vec<String> = assets

@@ -253,13 +253,13 @@ pub async fn guard(
         Ok(request) => request,
         Err(error) => return finish(error.into_response(), &id, api),
     };
-    // Each name serves only its own routes: the webmail's API (its UI arrives with R9 10.5)
-    // by the webmail's name, everything else by the dashboard's.
+    // Each name serves only its own API: the webmail's by the webmail's name, the dashboard's
+    // by the dashboard's. Pages and files are served by both (each name gets its own page).
     let path = request.uri().path();
     let webmail_site = request.extensions().get::<ServedSite>() == Some(&ServedSite::Webmail);
     let webmail_path = is_webmail_api(path);
-    if webmail_site && !webmail_path && path != "/api/health" {
-        return finish(ApiError::WEBMAIL_UNAVAILABLE.into_response(), &id, api);
+    if webmail_site && api && !webmail_path && path != "/api/health" {
+        return finish(ApiError::API_NOT_FOUND.into_response(), &id, api);
     }
     if !webmail_site && webmail_path {
         return finish(ApiError::API_NOT_FOUND.into_response(), &id, api);

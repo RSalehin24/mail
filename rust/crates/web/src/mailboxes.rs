@@ -195,6 +195,20 @@ impl Mailboxes {
         Ok(self.lock()?.set_mailbox_details(address, details, now)?)
     }
 
+    /// A mailbox user's own new password (the webmail's settings, R9 10.5): checked and hashed
+    /// as the owner's reset is; the account's webmail sessions end.
+    pub fn change_password(
+        &self,
+        address: &Address,
+        password: &Secret<String>,
+        now: i64,
+    ) -> Result<(), MailboxError> {
+        let hash = self.hash(password)?;
+        Ok(self
+            .lock()?
+            .set_password_hash(address, hash.expose(), now)?)
+    }
+
     fn hash(&self, password: &Secret<String>) -> Result<Secret<String>, MailboxError> {
         check_mailbox_password(password.expose())?;
         self.hasher

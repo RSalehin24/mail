@@ -53,6 +53,8 @@ struct Attached {
 /// Headers and attachments taken from the messages a composed one refers to.
 #[derive(Default)]
 struct Context {
+    /// The user's display name, shown with their address in `From`.
+    from_name: String,
     in_reply_to: Option<String>,
     references: Vec<String>,
     attachments: Vec<Attached>,
@@ -134,7 +136,10 @@ impl Webmail {
         composed: &Composed,
     ) -> Result<(Address, Context), WebmailError> {
         let sender = Address::parse(&self.address(account)?).map_err(|_| WebmailError::Internal)?;
-        let mut context = Context::default();
+        let mut context = Context {
+            from_name: self.lock()?.account_settings(account)?.0,
+            ..Context::default()
+        };
         if let Some(original) = composed.in_reply_to {
             let bytes = self.read(account, original)?;
             let message = MessageParser::new()
@@ -230,8 +235,13 @@ impl Prepared<'_> {
     /// The message as sent (`with_bcc` false) or as kept for its writer (true).
     fn write(&self, with_bcc: bool) -> Result<Vec<u8>, WebmailError> {
         let composed = self.composed;
-        let mut builder = MessageBuilder::new()
-            .from(self.from)
+        let builder = MessageBuilder::new();
+        let mut builder = if self.context.from_name.is_empty() {
+            builder.from(self.from)
+        } else {
+            builder.from((self.context.from_name.as_str(), self.from))
+        };
+        builder = builder
             .subject(one_line(&composed.subject))
             .date(self.date)
             .message_id(self.message_id.as_str())

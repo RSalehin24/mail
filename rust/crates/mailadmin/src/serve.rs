@@ -394,10 +394,11 @@ fn web_server(
         mail_host: site.mail_host.clone(),
     });
     let relay_for_setup = relay.clone();
+    let mailboxes = Mailboxes::new(Arc::clone(&store), hasher);
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
         auth,
-        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
+        mailboxes: mailboxes.clone(),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
@@ -410,6 +411,7 @@ fn web_server(
             store: Arc::clone(&store),
             keys: Arc::clone(&keys),
             sign_in,
+            mailboxes,
             submission,
             changes,
             hostname: site.mail_host.clone(),

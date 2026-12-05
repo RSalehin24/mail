@@ -266,6 +266,7 @@ fn webmail(
     (store, keys): (&Arc<Mutex<Store>>, &Arc<SecretKeys>),
     (hasher, stopping): (Arc<PasswordHasher>, watch::Receiver<bool>),
 ) -> Webmail {
+    let hasher_for_settings = Arc::clone(&hasher);
     let sign_in = SignIn::new(Arc::clone(store), hasher);
     let changes = Changes::new();
     let storage = Storage {
@@ -283,6 +284,7 @@ fn webmail(
         store: Arc::clone(store),
         keys: Arc::clone(keys),
         sign_in,
+        mailboxes: Mailboxes::new(Arc::clone(store), hasher_for_settings),
         submission,
         changes,
         hostname: HOST.to_owned(),

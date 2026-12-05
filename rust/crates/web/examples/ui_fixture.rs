@@ -14,6 +14,8 @@
 
 #[path = "../tests/support/mod.rs"]
 mod support;
+#[path = "ui_fixture_parts/webmail_seed.rs"]
+mod webmail_seed;
 
 use std::net::ToSocketAddrs as _;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,11 @@ use serde_json::{Value, json};
 const HOST: &str = "localhost:8765";
 const ORIGIN: &str = "https://localhost:8765";
 const LISTEN: &str = "127.0.0.1:8765";
+/// The webmail (R9 10.5) by its own name: the same server state, a second port.
+const WEBMAIL_HOST: &str = "localhost:8766";
+const WEBMAIL_LISTEN: &str = "127.0.0.1:8766";
+/// The mailbox the webmail checks sign in to.
+const WEBMAIL_ADDRESS: &str = "mail@rsalehin24.me";
 /// The address the UI signs in with (`adminEmail` in `frontend/src/api.ts`).
 const OWNER: &str = "rsalehin24@gmail.com";
 const PRIMARY: &str = "rsalehin24.me";
@@ -392,6 +399,7 @@ fn print_sign_in(report: &Value) {
          Master password: {PASSWORD}\n\
          Second step: {PREVIEW_CODE} (preview only; it never expires),\n\
          or use a recovery code (each works once): {codes}\n\
+         Webmail: https://{WEBMAIL_HOST}  as {WEBMAIL_ADDRESS}, password: {MAILBOX_PASSWORD}\n\
          Fake data only; no mail is sent. Stop with Ctrl+C."
     );
 }
@@ -535,6 +543,7 @@ async fn main() {
         app
     };
     seed(&parts);
+    webmail_seed::seed(&parts.store, now());
     // Every domain checked at start, as `serve` does shortly after starting.
     parts.dashboard.domains.check_all(now()).await;
     if preview {
@@ -547,11 +556,27 @@ async fn main() {
         "totp_used_step": enrolled.used_step,
         "recovery_codes": enrolled.codes,
         "certificate": String::from_utf8_lossy(&certificate.chain),
+        "webmail": {
+            "url": format!("https://{WEBMAIL_HOST}"),
+            "address": WEBMAIL_ADDRESS,
+            "password": MAILBOX_PASSWORD,
+            "newsletter": webmail_seed::NEWSLETTER_SUBJECT,
+        },
     });
     write_report(&build.join("ui-fixture.json"), &report);
     if preview {
         print_sign_in(&report);
     }
+    // Mail sent from the webmail only waits in the queue: no queue worker runs here.
+    let webmail = router(
+        Boundary::named("admin.invalid", WEBMAIL_HOST, BoundaryLimits::default()),
+        parts.dashboard.clone(),
+    );
+    let webmail_listener = tokio::net::TcpListener::bind(WEBMAIL_LISTEN)
+        .await
+        .expect("bind 8766");
+    let webmail_server = HttpsServer::new(HttpsSettings::default(), webmail, Arc::clone(&tls));
+    tokio::spawn(webmail_server.serve(webmail_listener, std::future::pending()));
     let listener = tokio::net::TcpListener::bind(LISTEN)
         .await
         .expect("bind 8765");

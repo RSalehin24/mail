@@ -1,0 +1,92 @@
+/* Webmail (R9 10.5): the dashboard's design system (styles.css variables and kit) in a three-pane
+   layout: folders, list, message on desktops; folders in a drawer below 900 px; one pane at a
+   time below 700 px. */
+
+/* The panes scroll, never the page. */
+html:has(.wm-shell) { scrollbar-gutter: auto; overflow: hidden; }
+body:has(.wm-shell) { overflow: hidden; }
+.wm-shell { display: flex; height: 100vh; height: 100dvh; overflow: hidden; background: var(--canvas); }
+.wm-sidebar { display: none; width: 240px; flex-shrink: 0; overflow-y: auto; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--surface); }
+@media (min-width: 900px) { .wm-sidebar { display: block; } .wm-menu { display: none !important; } }
+.drawer-panel:has(.wm-nav) { background: var(--surface); }
+.wm-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+
+/* Top bar: search, account, settings. */
+.wm-top { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.wm-search { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; max-width: 640px; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface-low); color: var(--text-2); }
+.wm-search:focus-within { border-color: var(--primary); }
+.wm-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: 14px var(--font); outline: none; }
+.wm-address { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+@media (max-width: 599px) { .wm-address { display: none; } .wm-top { padding: 8px; } }
+
+/* Folders and labels. */
+.wm-nav { display: flex; flex-direction: column; gap: 12px; }
+.wm-nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.wm-nav-item { display: flex; align-items: center; border-radius: var(--radius); }
+.wm-nav-item:hover { background: var(--surface-hover); }
+.wm-nav-item.active { background: var(--primary-soft); }
+.wm-nav-item.active .wm-nav-button { color: var(--primary); font-weight: 600; }
+.wm-nav-item .icon-btn { width: 32px; height: 32px; }
+.wm-nav-button { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 40px; padding: 0 12px; border: 0; background: none; color: var(--text); font: 500 14px var(--font); text-align: left; cursor: pointer; }
+.wm-nav-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-count { min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 600; text-align: center; }
+.wm-nav-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 12px; }
+
+/* List and message side by side; below 700 px one at a time. */
+.wm-panes { display: flex; flex: 1; min-height: 0; }
+.wm-list { display: flex; flex-direction: column; width: 380px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); }
+.wm-reader { flex: 1; min-width: 0; overflow-y: auto; }
+.wm-back { display: none !important; }
+/* Below 600 px the secondary actions fold into one menu, so the toolbar fits a phone. */
+.wm-more { display: none; }
+@media (max-width: 599px) { .wm-wide { display: none !important; } .wm-more { display: contents; } }
+@media (max-width: 1099px) { .wm-list { width: 320px; } }
+@media (max-width: 699px) {
+  .wm-list { width: 100%; border-right: 0; }
+  .wm-reader { display: none; }
+  .wm-panes.reading .wm-list { display: none; }
+  .wm-panes.reading .wm-reader { display: block; }
+  .wm-back { display: inline-grid !important; }
+}
+.wm-empty { display: grid; place-items: center; height: 100%; min-height: 200px; color: var(--line-strong); }
+.wm-pad { padding: 16px; }
+
+/* Rows: unread bold, starred amber, selected tinted. */
+.wm-rows { margin: 0; padding: 0; list-style: none; }
+.wm-row { display: flex; align-items: flex-start; gap: 4px; padding: 8px 12px 8px 6px; border-bottom: 1px solid var(--line); }
+.wm-row:hover { background: var(--surface-hover); }
+.wm-row.selected { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.wm-row-open { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--text-2); font: 14px/1.4 var(--font); text-align: left; cursor: pointer; }
+.wm-row-top { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.wm-from { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-date { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.wm-subject, .wm-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-subject { color: var(--text); }
+.wm-snippet { font-size: 13px; color: var(--text-3); }
+.wm-row.unread .wm-from, .wm-row.unread .wm-subject { font-weight: 600; }
+.wm-row.unread .wm-date { color: var(--primary); font-weight: 600; }
+.wm-star.on, .wm-star.on:hover:not(:disabled) { color: var(--warning); }
+.wm-paging { justify-content: flex-end; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--line); margin-top: auto; }
+
+/* The open message. */
+.wm-message { display: flex; flex-direction: column; gap: 12px; min-height: 100%; padding: 8px 24px 24px; }
+@media (max-width: 599px) { .wm-message { padding: 8px 12px 16px; } }
+.wm-toolbar { position: sticky; top: 0; z-index: 1; gap: 2px; margin: 0 -8px; padding: 4px 0; background: var(--canvas); }
+.wm-message-subject { font-size: 1.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.wm-headers { display: flex; flex-direction: column; gap: 2px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.wm-header-name { display: inline-block; min-width: 36px; color: var(--text-3); }
+.wm-thread { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.wm-thread a { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 15px; color: var(--text-2); font-weight: 400; font-size: 13px; }
+.wm-thread a:hover { border-color: var(--line-hover); }
+.wm-thread .current a { border-color: var(--primary); color: var(--primary); }
+.wm-text { margin: 0; font: 14px/1.6 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* HTML mail is written for a white page: the frame stays white in dark mode too. */
+.wm-html { flex: 1; }
+.wm-frame { flex: 1; width: 100%; min-height: 480px; border: 1px solid var(--line); border-radius: var(--radius); background: #ffffff; }
+.wm-files { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.wm-files .btn { font-weight: 400; }
+
+/* Compose. */
+.wm-compose textarea { min-height: 220px; font: 14px/1.6 var(--font); }
+.wm-file { height: 32px; padding-right: 2px; }
+.wm-file .icon-btn { width: 28px; height: 28px; }

@@ -92,6 +92,8 @@ const LISTED: &str = "m.id, m.folder_id, m.uid, m.flags, m.size, m.internal_date
      i.from_name, i.from_address, i.recipients, i.subject, i.date, i.snippet, i.attachments, i.thread";
 
 const SEEN_BIT: u8 = Flags::SEEN.0;
+/// The most messages one conversation shows.
+const MAX_CONVERSATION: i64 = 200;
 
 impl Store {
     /// Messages with no index row yet (at most `limit`), as (row id, folder, UID).
@@ -478,6 +480,68 @@ impl Store {
                 },
             )?;
         Ok(format!("{fingerprint:?}"))
+    }
+
+    /// The account's display name and signature (R9 10.5).
+    pub fn account_settings(&self, account: AccountId) -> Result<(String, String), StoreError> {
+        self.connection
+            .query_row(
+                "SELECT display_name, signature FROM accounts WHERE id = ?1",
+                [account.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// Sets the account's display name and signature.
+    pub fn set_account_settings(
+        &mut self,
+        account: AccountId,
+        (display_name, signature): (&str, &str),
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE accounts SET display_name = ?2, signature = ?3, updated = ?4 WHERE id = ?1",
+            params![account.0, display_name, signature, now],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// The account's messages in the conversation of message `id` (same thread key, any
+    /// folder), oldest first; `NotFound` when `id` is not the account's or not indexed.
+    pub fn conversation(&self, account: AccountId, id: i64) -> Result<Vec<Listed>, StoreError> {
+        let thread: String = self
+            .connection
+            .query_row(
+                "SELECT i.thread FROM message_index i JOIN messages m ON m.id = i.message_id
+                 JOIN folders f ON f.id = m.folder_id WHERE i.message_id = ?1 AND f.account_id = ?2",
+                params![id, account.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        if thread.is_empty() {
+            return self.listed(
+                &format!(
+                    "SELECT {LISTED} FROM messages m JOIN message_index i ON i.message_id = m.id
+                          WHERE m.id = ?1"
+                ),
+                params![id],
+            );
+        }
+        self.listed(
+            &format!(
+                "SELECT {LISTED} FROM messages m JOIN folders f ON f.id = m.folder_id
+                 JOIN message_index i ON i.message_id = m.id
+                 WHERE f.account_id = ?1 AND i.thread = ?2
+                 ORDER BY i.date, m.id LIMIT {MAX_CONVERSATION}"
+            ),
+            params![account.0, thread],
+        )
     }
 
     /// Ends one session.

@@ -1,6 +1,6 @@
-//! Host routing (R9 10.3): a finished site serves the dashboard at `admin.mail.<domain>`,
-//! keeps `mail.<domain>` for the webmail (not built yet: only health answers there), refuses
-//! any other name, and checks `Origin` against the name each request came by.
+//! Host routing (R9 10.3, 10.5): a finished site serves the dashboard at `admin.mail.<domain>`
+//! and the webmail at `mail.<domain>` (each its own page and API), refuses any other name, and
+//! checks `Origin` against the name each request came by.
 
 #![allow(clippy::expect_used)]
 
@@ -21,7 +21,11 @@ fn shared() -> &'static Dashboard {
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-host-routing");
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("directory");
-        support::dashboard(&directory, Assets::empty())
+        let pages = [
+            ("index.html".to_owned(), b"dashboard page".to_vec()),
+            ("webmail.html".to_owned(), b"webmail page".to_vec()),
+        ];
+        support::dashboard(&directory, Assets::new(pages))
     })
 }
 
@@ -44,23 +48,23 @@ fn post(host: &str, origin: &str, path: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_dashboard_answers_by_its_name_and_the_webmail_name_only_for_health() {
+async fn each_name_serves_its_own_page_and_api() {
     let status = exchange_with(app(), get(ADMIN, "/api/status").as_bytes()).await;
     assert_eq!(status.status, 200, "{}", status.body);
     let webmail_health = exchange_with(app(), get(MAIL, "/api/health").as_bytes()).await;
     assert_eq!(webmail_health.status, 200);
     let webmail_dashboard = exchange_with(app(), get(MAIL, "/api/status").as_bytes()).await;
-    assert_eq!(webmail_dashboard.status, 503);
+    assert_eq!(webmail_dashboard.status, 404);
     assert!(
-        webmail_dashboard.body.contains("webmail_unavailable"),
+        webmail_dashboard.body.contains("api_not_found"),
         "{}",
         webmail_dashboard.body
     );
-    let page = exchange_with(app(), get(MAIL, "/settings").as_bytes()).await;
-    assert_eq!(
-        page.status, 503,
-        "the dashboard's pages are not served by the webmail's name"
-    );
+    let webmail_page = exchange_with(app(), get(MAIL, "/settings").as_bytes()).await;
+    assert_eq!(webmail_page.status, 200);
+    assert_eq!(webmail_page.body, "webmail page");
+    let dashboard_page = exchange_with(app(), get(ADMIN, "/settings").as_bytes()).await;
+    assert_eq!(dashboard_page.body, "dashboard page");
 }
 
 #[tokio::test]

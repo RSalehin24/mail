@@ -10,7 +10,7 @@ use axum::body::to_bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use mailadmin_core::Secret;
@@ -61,6 +61,9 @@ pub(crate) fn routes() -> Router<Dashboard> {
             get(message).patch(set_flags).delete(delete),
         )
         .route("/api/webmail/messages/{id}/html", get(html))
+        .route("/api/webmail/messages/{id}/conversation", get(conversation))
+        .route("/api/webmail/settings", get(settings).patch(save_settings))
+        .route("/api/webmail/password", post(change_password))
         .route("/api/webmail/messages/{id}/move", post(move_to))
         .route(
             "/api/webmail/messages/{id}/attachments/{index}",
@@ -97,6 +100,8 @@ fn refusal(error: WebmailError) -> ApiError {
         WebmailError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         WebmailError::Invalid("page") => (StatusCode::BAD_REQUEST, "invalid_page"),
         WebmailError::Invalid("label") => (StatusCode::BAD_REQUEST, "invalid_label"),
+        WebmailError::Invalid("password") => (StatusCode::BAD_REQUEST, "invalid_mailbox_password"),
+        WebmailError::Invalid("settings") => (StatusCode::BAD_REQUEST, "invalid_text"),
         WebmailError::Invalid("recipient") => (StatusCode::BAD_REQUEST, "invalid_recipient"),
         WebmailError::Invalid("upload_type") => (StatusCode::BAD_REQUEST, "invalid_upload_type"),
         WebmailError::Invalid("uploads_too_large") => {
@@ -335,6 +340,70 @@ async fn list(user: User, query: Result<Query<ListQuery>, QueryRejection>) -> Re
     reply(blocking(move || webmail.list(account, &source, page)).await?)
 }
 
+async fn conversation(user: User, Ids(id): Ids<i64>) -> Reply {
+    let User {
+        webmail, account, ..
+    } = user;
+    reply(blocking(move || webmail.conversation(account, id)).await?)
+}
+
+async fn settings(user: User) -> Reply {
+    let User {
+        webmail, account, ..
+    } = user;
+    reply(blocking(move || webmail.settings(account)).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsRequest {
+    display_name: String,
+    signature: String,
+}
+
+async fn save_settings(user: User, body: Body<SettingsRequest>) -> Reply {
+    let Body(request) = body;
+    let User {
+        webmail, account, ..
+    } = user;
+    blocking(move || {
+        webmail.save_settings(account, (&request.display_name, &request.signature), now())
+    })
+    .await?;
+    reply(json!({ "saved": true }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordRequest {
+    current: String,
+    new: String,
+}
+
+/// A new password ends every session of the account; this browser gets a fresh one.
+async fn change_password(
+    user: User,
+    client: Option<Extension<ClientAddress>>,
+    body: Body<PasswordRequest>,
+) -> Reply {
+    let Body(request) = body;
+    within(&request.current, 1024)?;
+    within(&request.new, 1024)?;
+    let Some(Extension(ClientAddress(peer))) = client else {
+        return Err(ApiError::PEER_UNAVAILABLE);
+    };
+    let User {
+        webmail, account, ..
+    } = user;
+    let passwords = (Secret::new(request.current), Secret::new(request.new));
+    let (token, csrf) = webmail
+        .change_password(account, passwords, (peer, now()))
+        .await
+        .map_err(refusal)?;
+    let body = axum::Json(json!({ "changed": true, "csrf": csrf })).into_response();
+    Ok(with_cookie(body, token.expose(), COOKIE_SECONDS))
+}
+
 async fn message(user: User, Ids(id): Ids<i64>) -> Reply {
     let User {
         webmail, account, ..
@@ -373,6 +442,8 @@ async fn html(
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
         (header::CACHE_CONTROL, "private, no-store"),
+        // Links in mail must not be looked up before they are clicked.
+        (HeaderName::from_static("x-dns-prefetch-control"), "off"),
     ];
     Ok((headers, body).into_response())
 }

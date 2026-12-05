@@ -53,7 +53,7 @@ impl ApiError {
     pub const INVALID_HOST: Self = Self::new(StatusCode::BAD_REQUEST, "invalid_host");
     /// A state change from another site, or without `Origin`.
     pub const INVALID_ORIGIN: Self = Self::new(StatusCode::FORBIDDEN, "invalid_origin");
-    /// The webmail's name, before the webmail exists (R9 10.3).
+    /// The webmail's routes on a server without a webmail (tests of other routes).
     pub const WEBMAIL_UNAVAILABLE: Self =
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "webmail_unavailable");
     /// A state change whose body is not JSON.

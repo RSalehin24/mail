@@ -602,7 +602,7 @@ async fn changes_need_the_csrf_token_and_the_webmail_lives_only_on_its_name() {
     dashboard_api.host = HOST;
     site.send(&dashboard_api)
         .await
-        .assert_error(503, "webmail_unavailable");
+        .assert_error(404, "api_not_found");
     // The dashboard keeps its own framing and policy.
     let mut health = Request::new("GET", "/api/health", None);
     health.host = ADMIN;
@@ -1229,4 +1229,164 @@ async fn a_draft_keeps_the_attachments_the_user_keeps() {
         .filter_map(|attachment| attachment.pointer("/name").and_then(Value::as_str))
         .collect();
     assert_eq!(names, ["b.txt"]);
+}
+
+#[tokio::test]
+async fn settings_are_saved_and_the_name_goes_into_from() {
+    let site = Site::new("webmail-settings");
+    site.mailbox("mail@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let saved = site
+        .call(
+            &signed,
+            "PATCH",
+            "/api/webmail/settings",
+            Some(json!({ "display_name": " Reyan ", "signature": "-- \r\nReyan" })),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let read = site
+        .call(&signed, "GET", "/api/webmail/settings", None)
+        .await
+        .json();
+    assert_eq!(
+        read,
+        json!({ "address": "mail@rsalehin24.me", "display_name": "Reyan", "signature": "-- \nReyan" })
+    );
+    for body in [
+        json!({ "display_name": "a\u{7}b", "signature": "" }),
+        json!({ "display_name": "", "signature": "x".repeat(3000) }),
+    ] {
+        site.call(&signed, "PATCH", "/api/webmail/settings", Some(body))
+            .await
+            .assert_error(400, "invalid_text");
+    }
+    let sent = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(json!({ "to": ["a@example.org"], "text": "hi" })),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let copy = sent
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let (kept, _) = site.raw(copy);
+    assert!(
+        kept.contains("From: \"Reyan\" <mail@rsalehin24.me>"),
+        "{kept}"
+    );
+}
+
+#[tokio::test]
+async fn a_password_change_needs_the_current_one_and_ends_other_sessions() {
+    let site = Site::new("webmail-password");
+    site.mailbox("mail@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let other_browser = site.sign_in("mail@rsalehin24.me").await;
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/password",
+        Some(json!({ "current": "wrong", "new": "a fresh long password" })),
+    )
+    .await
+    .assert_error(401, "authentication_failed");
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/password",
+        Some(json!({ "current": PASSWORD, "new": "short" })),
+    )
+    .await
+    .assert_error(400, "invalid_mailbox_password");
+    let changed = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/password",
+            Some(json!({ "current": PASSWORD, "new": "a fresh long password" })),
+        )
+        .await;
+    assert_eq!(changed.status, 200, "{}", changed.body);
+    let cookie = changed.header("set-cookie").expect("cookie").to_owned();
+    let renewed = Signed {
+        token: cookie
+            .split(';')
+            .next()
+            .and_then(|pair| pair.strip_prefix("__Host-webmail="))
+            .expect("token")
+            .to_owned(),
+        csrf: changed
+            .json()
+            .pointer("/csrf")
+            .and_then(Value::as_str)
+            .expect("csrf")
+            .to_owned(),
+    };
+    for ended in [&signed, &other_browser] {
+        site.call(ended, "GET", "/api/webmail/session", None)
+            .await
+            .assert_error(401, "authentication_required");
+    }
+    let session = site
+        .call(&renewed, "GET", "/api/webmail/session", None)
+        .await;
+    assert_eq!(session.status, 200, "{}", session.body);
+}
+
+#[tokio::test]
+async fn a_conversation_gathers_a_message_and_its_reply() {
+    let site = Site::new("webmail-conversation");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let original = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("original");
+    let reply = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(json!({ "to": ["ann@example.net"], "text": "Thanks.", "in_reply_to": original })),
+        )
+        .await
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let thread = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{reply}/conversation"),
+            None,
+        )
+        .await;
+    assert_eq!(thread.status, 200, "{}", thread.body);
+    let ids: Vec<i64> = thread
+        .json()
+        .pointer("/items")
+        .and_then(Value::as_array)
+        .expect("items")
+        .iter()
+        .filter_map(|item| item.pointer("/id").and_then(Value::as_i64))
+        .collect();
+    assert_eq!(ids, [original, reply]);
+    site.mailbox("other@rsalehin24.me");
+    let other = site.sign_in("other@rsalehin24.me").await;
+    site.call(
+        &other,
+        "GET",
+        &format!("/api/webmail/messages/{reply}/conversation"),
+        None,
+    )
+    .await
+    .assert_error(404, "not_found");
 }

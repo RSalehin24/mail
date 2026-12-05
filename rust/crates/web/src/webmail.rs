@@ -4,6 +4,8 @@
 //! delete and label. Every message and folder is checked to be the signed-in account's.
 
 mod compose;
+mod html;
+mod settings;
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,6 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::SecretKeys;
 use crate::mail_index::index_pending;
+use crate::mailboxes::Mailboxes;
 use crate::sign_in::random_token;
 
 pub use compose::Composed;
@@ -98,6 +101,8 @@ pub struct WebmailParts {
     pub keys: Arc<SecretKeys>,
     /// The mail listeners' password check and throttle.
     pub sign_in: SignIn,
+    /// Password rules and hashing, shared with the dashboard's mailbox work.
+    pub mailboxes: Mailboxes,
     /// Port 587's checks, rate and queue, for sending.
     pub submission: Submission,
     /// Raised after the webmail changes mail, so IMAP clients waiting in `IDLE` hear of it.
@@ -114,6 +119,7 @@ pub struct Webmail {
     store: Arc<Mutex<Store>>,
     keys: Arc<SecretKeys>,
     sign_in: SignIn,
+    mailboxes: Mailboxes,
     submission: Submission,
     changes: Changes,
     hostname: Arc<str>,
@@ -130,6 +136,7 @@ impl Webmail {
             store: parts.store,
             keys: parts.keys,
             sign_in: parts.sign_in,
+            mailboxes: parts.mailboxes,
             submission: parts.submission,
             changes: parts.changes,
             hostname: parts.hostname.into(),
@@ -146,15 +153,32 @@ impl Webmail {
         now: i64,
     ) -> Result<(Secret<String>, String), WebmailError> {
         let address = Address::parse(address.trim()).ok();
-        let account = self
-            .sign_in
+        let account = self.check_password((address, password), peer).await?;
+        self.open_session(account, now)
+    }
+
+    /// The account whose password `password` is (the mail listeners' check and throttle).
+    async fn check_password(
+        &self,
+        (address, password): (Option<Address>, Secret<String>),
+        peer: IpAddr,
+    ) -> Result<AccountId, WebmailError> {
+        self.sign_in
             .check_password((address, password), peer)
             .await
             .map_err(|refusal| match refusal {
                 Refusal::Wrong => WebmailError::Wrong,
                 Refusal::Wait | Refusal::Busy => WebmailError::Wait,
                 Refusal::Unavailable => WebmailError::Internal,
-            })?;
+            })
+    }
+
+    /// A new session for `account`: its token (for the cookie) and CSRF token.
+    fn open_session(
+        &self,
+        account: AccountId,
+        now: i64,
+    ) -> Result<(Secret<String>, String), WebmailError> {
         let token = random_token().map_err(|_| WebmailError::Internal)?;
         let session = WebmailSession {
             account,
@@ -301,6 +325,13 @@ impl Webmail {
         Ok(page_json(&page))
     }
 
+    /// The account's messages in the conversation of message `id`, oldest first.
+    pub fn conversation(&self, account: AccountId, id: i64) -> Result<Value, WebmailError> {
+        index_pending(&self.store, INDEX_BEFORE_LIST).map_err(|_| WebmailError::Internal)?;
+        let items = self.lock()?.conversation(account, id)?;
+        Ok(json!({ "items": items.iter().map(listed_json).collect::<Vec<_>>() }))
+    }
+
     /// One message: headers, text, attachments, flags and labels.
     pub fn message(&self, account: AccountId, id: i64) -> Result<Value, WebmailError> {
         let (bytes, flags, labels) = {
@@ -362,7 +393,8 @@ impl Webmail {
         if !has_html(&message) {
             return Ok(None);
         }
-        Ok(Some(message.html_bodies().collect::<Vec<_>>().join("\n")))
+        let body = message.html_bodies().collect::<Vec<_>>().join("\n");
+        Ok(Some(html::framed(&body)))
     }
 
     /// Attachment `index` of the message: its name, type and bytes.

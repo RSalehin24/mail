@@ -10,6 +10,7 @@ import { get as httpsGet } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { connect } from './browser_connection.mjs';
+import { webmailFlows } from './check_webmail.mjs';
 
 // The Rust UI fixture (rust/crates/web/examples/ui_fixture.rs): HTTPS with a throwaway certificate it reports.
 const BASE = 'https://localhost:8765';
@@ -899,6 +900,7 @@ async function verify(connection, report) {
   await automaticDnsFlows(connection, fixture);
   await setupChecklistFlows(connection);
   assert.deepEqual(violations, [], 'No Content-Security-Policy violations');
+  await webmailFlows(connection, fixture, violations);
 }
 
 const profile = await mkdtemp(`${tmpdir()}/mail-admin-browser-`);

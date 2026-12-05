@@ -422,3 +422,55 @@ fn the_fingerprint_follows_one_accounts_mail_only() {
         "another account's change is not ours"
     );
 }
+
+#[test]
+fn settings_are_kept_and_a_conversation_gathers_its_thread() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    assert_eq!(
+        fixture.store.account_settings(account).expect("read"),
+        (String::new(), String::new())
+    );
+    fixture
+        .store
+        .set_account_settings(account, ("Reyan", "-- \nReyan"), NOW)
+        .expect("save");
+    assert_eq!(
+        fixture.store.account_settings(account).expect("read"),
+        ("Reyan".to_owned(), "-- \nReyan".to_owned())
+    );
+    assert!(matches!(
+        fixture.store.account_settings(AccountId(-1)),
+        Err(StoreError::NotFound)
+    ));
+
+    let first = deliver(&mut fixture, NOW, Flags::default());
+    let second = deliver(&mut fixture, NOW + 1, Flags::default());
+    let alone = deliver(&mut fixture, NOW + 2, Flags::default());
+    for (id, thread, date) in [(first, "t1", 2), (second, "t1", 1), (alone, "", 3)] {
+        let (mut index, search) = entry("x");
+        index.thread = thread.to_owned();
+        index.date = date;
+        fixture
+            .store
+            .save_index(id, (&index, &search))
+            .expect("index");
+    }
+    let ids = |listed: Vec<crate::Listed>| listed.iter().map(|item| item.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(fixture.store.conversation(account, first).expect("thread")),
+        [second, first]
+    );
+    assert_eq!(
+        ids(fixture.store.conversation(account, alone).expect("alone")),
+        [alone]
+    );
+    let other = fixture
+        .store
+        .create_account(&address("other@rsalehin24.me"), NOW)
+        .expect("account");
+    assert!(matches!(
+        fixture.store.conversation(other, first),
+        Err(StoreError::NotFound)
+    ));
+}

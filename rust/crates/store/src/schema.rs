@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     SETUP_FINISHED_SCHEMA,
     WEBMAIL_SCHEMA,
     WEBMAIL_UPLOADS_SCHEMA,
+    SIGNATURE_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -398,6 +399,11 @@ CREATE TABLE webmail_uploads (
 CREATE INDEX webmail_uploads_account ON webmail_uploads (account_id);
 ";
 
+/// The signature a webmail user adds to the mail they write (R9 10.5).
+const SIGNATURE_SCHEMA: &str = "
+ALTER TABLE accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -443,7 +449,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 16);
+        assert_eq!(read("PRAGMA user_version"), 17);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),
