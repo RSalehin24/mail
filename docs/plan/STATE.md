@@ -8,7 +8,7 @@ Last updated: 2026-12-05.
 
 ## Where things stand
 - **Server:** the VM is clean (D-145): no Docker, no Maddy, no dashboard, **mail is down**, no backup job runs. Offline restore point `~/mail-restore-point-20261201/` (0700, holds secrets).
-- **Branches (D-189):** `main` on GitHub is the Rust rewrite (default branch); the old Python/Maddy `main` is archived as branch `archive/python-main` and tag `archive/python-final`. Work is committed on `rewrite/rust-server` (local commits approved, D-153); a push, when the owner approves it, sends the branch and fast-forwards `main` to it. Pushed up to `90a119e` on 2026-12-02.
+- **Branches (D-189):** `main` on GitHub is the Rust rewrite (default branch); the old Python/Maddy `main` is archived as branch `archive/python-main` and tag `archive/python-final`. Work is committed on `rewrite/rust-server` (local commits approved, D-153); a push, when the owner approves it, sends the branch and fast-forwards `main` to it. Pushed up to `d37ea67` on 2026-12-05 (D-257).
 - **Designs:** 00 to 04 and 06 to 09 and PLAN-TREE approved; 05 approved for R0 (later crate sets approved per stage); 10 is a working list.
 - **R0 done:** workspace, `make rust-check`, static musl binary (3.18 MB), systemd unit (`systemd-analyze security` 1.4), deploy and rollback scripts with tests, `/api/health` test stub, harness with a real-Maddy baseline. A testing subagent found deploy-script and stub bugs; all are fixed with regression tests. Idle memory of the proof binary about 2 MB.
 - **R1 done (2026-12-01), gate met:** unit and property tests, real `kill -9` test, quarantine and restore tests, `make rust-check` and the musl build pass.
