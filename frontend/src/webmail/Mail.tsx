@@ -8,6 +8,7 @@ import { Compose, type Draft } from './Compose';
 import { SettingsDialog } from './SettingsDialog';
 import { IconButton } from '../kit';
 import { Drawer, Toast } from '../overlays';
+import { useCompactRail } from '../theme';
 import { Icon } from '../icons';
 
 const PAGE_SIZE = 50;
@@ -23,6 +24,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
   const [mailbox, setMailbox] = useState<Mailbox | null>(null);
   const [page, setPage] = useState<Page | null>(null);
   const [offset, setOffset] = useState(0);
+  const [checked, setChecked] = useState<number[]>([]);
   const [version, setVersion] = useState(0);
   const [compose, setCompose] = useState<Draft | null>(null);
   const [settings, setSettings] = useState(false);
@@ -42,6 +44,9 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
     get<Mailbox>('/mailbox').then(setMailbox).catch(failure => notify((failure as Error).message, 'error'));
   }, [version, notify]);
   useEffect(() => { setOffset(0); }, [source]);
+  useEffect(() => { setChecked([]); }, [source, offset]);
+  // Messages that left the list (moved, deleted) leave the selection too.
+  useEffect(() => { if (page) setChecked(current => current.filter(id => page.items.some(item => item.id === id))); }, [page]);
   useEffect(() => {
     if (!source) return;
     let current = true;
@@ -60,13 +65,14 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
   const drafts = mailbox?.folders.find(folder => folder.special === '\\Drafts');
   const inDrafts = !!drafts && sameSource(source, { kind: 'folder', id: drafts.id });
   const signOut = async () => { await change('/logout').catch(() => undefined); onSignedOut(); };
-  const sidebar = useMemo(() => mailbox && <Sidebar mailbox={mailbox} source={source} onPick={pick}
-    onCompose={() => { setDrawer(false); setCompose({}); }} onChanged={refresh} notify={notify}/>,
-  [mailbox, source, pick, refresh, notify]);
+  const [compact, setCompact] = useCompactRail();
+  const sidebar = (wide: boolean) => mailbox && <Sidebar mailbox={mailbox} source={source} onPick={pick}
+    onCompose={() => { setDrawer(false); setCompose({}); }} onChanged={refresh} notify={notify}
+    compact={wide && compact} onToggle={wide ? () => setCompact(!compact) : undefined}/>;
 
   return <div className="wm-shell">
-    <aside className="wm-sidebar">{sidebar}</aside>
-    {drawer && <Drawer label="Folders" onClose={() => setDrawer(false)}>{sidebar}</Drawer>}
+    <aside className={compact ? 'wm-sidebar compact' : 'wm-sidebar'}>{sidebar(true)}</aside>
+    {drawer && <Drawer label="Folders" onClose={() => setDrawer(false)}>{sidebar(false)}</Drawer>}
     <div className="wm-main">
       <header className="wm-top">
         <IconButton className="wm-menu" label="Folders" icon="MenuOutlined" onClick={() => setDrawer(true)}/>
@@ -77,8 +83,9 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
       </header>
       <div className={place.message === null ? 'wm-panes' : 'wm-panes reading'}>
         <section className="wm-list" aria-label="Messages">
-          <MessageList page={page} offset={offset} size={PAGE_SIZE} selected={place.message} onOffset={setOffset}
-            onOpen={(id, seen) => { void open(id, seen); }} onChanged={refresh} notify={notify}/>
+          {mailbox && <MessageList page={page} mailbox={mailbox} offset={offset} size={PAGE_SIZE} selected={place.message}
+            checked={checked} onCheck={setChecked} onOffset={setOffset}
+            onOpen={(id, seen) => { void open(id, seen); }} onChanged={refresh} notify={notify}/>}
         </section>
         <section className="wm-reader" aria-label="Message">
           {place.message !== null && mailbox

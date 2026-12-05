@@ -162,6 +162,29 @@ impl Store {
         Ok(Page { items, total })
     }
 
+    /// A page of `account`'s unread messages in every folder but Trash and Junk, newest first
+    /// (the webmail's Unread view).
+    pub fn unread_page(
+        &self,
+        account: AccountId,
+        (offset, limit): (i64, i64),
+    ) -> Result<Page, StoreError> {
+        let scope = "FROM messages m JOIN folders f ON f.id = m.folder_id AND f.account_id = ?1
+             LEFT JOIN message_index i ON i.message_id = m.id
+             WHERE (m.flags & ?2) = 0
+               AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')";
+        let items = self.listed(
+            &format!("SELECT {LISTED} {scope} ORDER BY m.internal_date DESC, m.id DESC LIMIT ?3 OFFSET ?4"),
+            params![account.0, SEEN_BIT, limit, offset],
+        )?;
+        let total = self.connection.query_row(
+            &format!("SELECT count(*) {scope}"),
+            params![account.0, SEEN_BIT],
+            |row| row.get(0),
+        )?;
+        Ok(Page { items, total })
+    }
+
     /// A page of one label's messages in `account`, newest first. A label on a message is
     /// the IMAP keyword of the same name, so mail clients show it too.
     pub fn label_page(

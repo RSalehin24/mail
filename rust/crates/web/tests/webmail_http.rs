@@ -1435,3 +1435,30 @@ async fn an_edited_reply_draft_keeps_its_thread() {
     );
     assert!(kept.contains("References: <invoice@example.net>"), "{kept}");
 }
+
+/// Owner request 2026-12-05: an Unread view across folders.
+#[tokio::test]
+async fn the_unread_view_lists_unread_mail_from_every_folder_but_trash_and_junk() {
+    let site = Site::new("webmail-unread");
+    let (inbox, trash) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    site.deliver(trash, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let unread = site
+        .call(&signed, "GET", "/api/webmail/messages?unread=true", None)
+        .await;
+    assert_eq!(
+        unread.json().pointer("/total"),
+        Some(&json!(1)),
+        "{}",
+        unread.body
+    );
+    site.call(
+        &signed,
+        "GET",
+        &format!("/api/webmail/messages?unread=true&folder={inbox}"),
+        None,
+    )
+    .await
+    .assert_error(422, "invalid_request");
+}

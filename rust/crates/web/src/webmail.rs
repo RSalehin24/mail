@@ -90,6 +90,8 @@ pub enum Source {
     Label(i64),
     /// A search over every folder.
     Search(String),
+    /// Unread mail in every folder but Trash and Junk.
+    Unread,
 }
 
 /// What the webmail shares with the rest of the server.
@@ -321,6 +323,7 @@ impl Webmail {
                 store.label_page((account, *label), (offset, limit))?
             }
             Source::Search(query) => store.search_page(account, query, (offset, limit))?,
+            Source::Unread => store.unread_page(account, (offset, limit))?,
         };
         Ok(page_json(&page))
     }

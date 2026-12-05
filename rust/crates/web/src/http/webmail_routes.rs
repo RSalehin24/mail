@@ -310,6 +310,8 @@ struct ListQuery {
     label: Option<i64>,
     q: Option<String>,
     #[serde(default)]
+    unread: bool,
+    #[serde(default)]
     offset: i64,
     limit: Option<i64>,
 }
@@ -318,13 +320,14 @@ impl ListQuery {
     /// Exactly one of folder, label and search.
     fn source(self) -> Result<(Source, (i64, i64)), ApiError> {
         let page = (self.offset, self.limit.unwrap_or(DEFAULT_PAGE));
-        let source = match (self.folder, self.label, self.q) {
-            (Some(folder), None, None) => Source::Folder(folder),
-            (None, Some(label), None) => Source::Label(label),
-            (None, None, Some(query)) => {
+        let source = match (self.folder, self.label, self.q, self.unread) {
+            (Some(folder), None, None, false) => Source::Folder(folder),
+            (None, Some(label), None, false) => Source::Label(label),
+            (None, None, Some(query), false) => {
                 within(&query, MAX_SEARCH_CHARACTERS)?;
                 Source::Search(query)
             }
+            (None, None, None, true) => Source::Unread,
             _ => return Err(ApiError::INVALID_REQUEST),
         };
         Ok((source, page))
@@ -690,6 +693,7 @@ mod tests {
             folder,
             label,
             q: q.map(str::to_owned),
+            unread: false,
             offset: 0,
             limit: None,
         };

@@ -77,12 +77,13 @@ export interface Message {
 export interface Settings { address: string; display_name: string; signature: string }
 
 /** Where a list comes from. */
-export type Source = { kind: 'folder'; id: number } | { kind: 'label'; id: number } | { kind: 'search'; query: string };
+export type Source = { kind: 'folder'; id: number } | { kind: 'label'; id: number } | { kind: 'search'; query: string } | { kind: 'unread' };
 
 export function listPath(source: Source, offset: number, limit: number): string {
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   if (source.kind === 'folder') query.set('folder', String(source.id));
   else if (source.kind === 'label') query.set('label', String(source.id));
+  else if (source.kind === 'unread') query.set('unread', 'true');
   else query.set('q', source.query);
   return `/messages?${query}`;
 }

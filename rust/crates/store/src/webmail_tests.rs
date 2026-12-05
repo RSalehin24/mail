@@ -474,3 +474,38 @@ fn settings_are_kept_and_a_conversation_gathers_its_thread() {
         Err(StoreError::NotFound)
     ));
 }
+
+#[test]
+fn the_unread_view_leaves_out_read_mail_trash_and_junk() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let unread = deliver(&mut fixture, NOW, Flags::default());
+    deliver(&mut fixture, NOW + 1, Flags::SEEN);
+    let folder = |fixture: &crate::tests::Fixture, name: &str| {
+        fixture
+            .store
+            .folder_id(account, name)
+            .expect("read")
+            .expect("folder")
+    };
+    for name in ["Trash", "Junk"] {
+        let target = folder(&fixture, name);
+        fixture
+            .store
+            .deliver(
+                target,
+                crate::NewMessage {
+                    bytes: b"Subject: x\r\n\r\nx\r\n",
+                    internal_date: NOW,
+                    flags: Flags::default(),
+                },
+            )
+            .expect("deliver");
+    }
+    let page = fixture.store.unread_page(account, (0, 10)).expect("page");
+    assert_eq!(page.total, 1);
+    assert_eq!(
+        page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [unread]
+    );
+}

@@ -31,6 +31,22 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-nav-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wm-count { min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 600; text-align: center; }
 .wm-nav-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 12px; }
+.wm-nav-top { display: flex; align-items: center; gap: 4px; }
+.wm-nav-li { list-style: none; }
+
+/* A label's mark: its colour and a tag no other label shares (the same in both widths). */
+.wm-tag { display: inline-grid; place-items: center; min-width: 24px; height: 20px; padding: 0 4px; border-radius: 4px; color: #ffffff; font: 600 11px/1 var(--font); letter-spacing: .02em; flex-shrink: 0; }
+
+/* Icons only: a 72 px panel; names and counts move to the tooltip, counts stay as badges. */
+.wm-sidebar.compact { width: 72px; padding: 16px 8px; }
+.wm-nav.compact { align-items: stretch; }
+.wm-nav.compact .wm-nav-top { flex-direction: column; gap: 8px; }
+.wm-nav.compact .wm-nav-head { justify-content: center; padding: 0; border-top: 1px solid var(--line); padding-top: 8px; }
+.wm-nav.compact .wm-nav-item .tooltip-anchor, .wm-nav.compact .wm-nav-item > span { display: flex !important; flex: 1; }
+.wm-nav.compact .wm-nav-button { position: relative; justify-content: center; gap: 0; padding: 0; min-height: 44px; }
+.wm-badge { position: absolute; top: 4px; right: 4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--primary); color: var(--on-primary); font-size: 10px; font-weight: 700; line-height: 18px; text-align: center; }
+.wm-compose-icon { display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto; border: 0; border-radius: 14px; background: var(--primary); color: var(--on-primary); cursor: pointer; }
+.wm-compose-icon:hover { background: color-mix(in srgb, var(--primary) 88%, var(--text)); }
 
 /* List and message side by side; below 700 px one at a time. */
 .wm-panes { display: flex; flex: 1; min-height: 0; }
@@ -56,6 +72,10 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-row { display: flex; align-items: flex-start; gap: 4px; padding: 8px 12px 8px 6px; border-bottom: 1px solid var(--line); }
 .wm-row:hover { background: var(--surface-hover); }
 .wm-row.selected { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.wm-row.checked { background: var(--surface-hover); }
+.wm-check { width: 18px; height: 18px; margin: 9px 2px 0 6px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
+.wm-bulk { position: sticky; top: 0; z-index: 1; gap: 2px; min-height: 44px; padding: 2px 8px 2px 6px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.wm-bulk .wm-check { margin-top: 0; }
 .wm-row-open { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--text-2); font: 14px/1.4 var(--font); text-align: left; cursor: pointer; }
 .wm-row-top { display: flex; align-items: center; gap: 6px; color: var(--text); }
 .wm-from { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

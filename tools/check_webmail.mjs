@@ -37,7 +37,7 @@ async function signIn(connection, webmail) {
 
 async function layout(connection) {
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-list')[0].querySelectorAll('.grow')].map(name => name.textContent)`),
-    ['Inbox', 'Drafts', 'Sent', 'Archive', 'Junk', 'Trash']);
+    ['Inbox', 'Unread', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash']);
   assert.equal(await connection.read(`document.querySelector('.wm-sidebar .wm-count')?.textContent`), '3', 'Three unread in the Inbox');
   assert.deepEqual(await connection.read(`${subjects}.slice(0, 3)`), ['December news', 'Lunch on Friday?', 'Invoice 2026-11']);
   assert.equal(await connection.read(`document.querySelector('.wm-row').classList.contains('unread')`), true);
@@ -88,7 +88,7 @@ async function filesLabelsSearchAndPaging(connection) {
   await connection.until(`document.querySelectorAll('.wm-files a[download]').length === 2`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-files a')].map(link => link.getAttribute('download'))`), ['invoice-2026-11.pdf', 'usage.csv']);
   assert.equal(await connection.read(`document.querySelector('.wm-message .chip')?.textContent`), 'Clients');
-  await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.textContent === 'Clients').click()`);
+  await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.querySelector('.grow')?.textContent === 'Clients').click()`);
   await connection.until(`location.pathname.startsWith('/label/') && ${ROWS}.length === 2`);
   await connection.fill('Search Mail', 'invoice');
   await connection.read(`document.querySelector('.wm-search').requestSubmit()`);
@@ -130,6 +130,45 @@ async function draftsUploadsAndLiveUpdates(connection, webmail) {
   // The new mail arrives in the open Inbox through the live updates, without a reload.
   await connection.until(`${subjects}[0] === 'Note to self'`);
   await rm(file, { force: true });
+}
+
+// Owner requests 2026-12-05: Unread across folders; label many messages at once from a search.
+async function unreadAndBulkLabels(connection) {
+  await folder(connection, 'Unread');
+  await connection.until(`location.pathname === '/unread' && ${ROWS}.length > 0 && [...${ROWS}].every(row => row.classList.contains('unread'))`);
+  await connection.screenshot('webmail-unread');
+  await connection.fill('Search Mail', 'bob@example.org');
+  await connection.read(`document.querySelector('.wm-search').requestSubmit()`);
+  await connection.until(`location.pathname.startsWith('/search/') && ${ROWS}.length > 2`);
+  const found = await connection.read(`${ROWS}.length`);
+  await connection.click({ tag: 'input', name: 'Select All' });
+  await connection.until(`document.querySelector('.wm-bulk')?.textContent.includes('${found} Selected')`);
+  await connection.screenshot('webmail-bulk');
+  await connection.click({ tag: 'button', name: 'Add Label' });
+  await connection.click({ tag: 'button', name: 'Clients' });
+  await connection.until(toast('Labelled Clients'));
+  await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.querySelector('.grow')?.textContent === 'Clients').click()`);
+  await connection.until(`location.pathname.startsWith('/label/') && ${ROWS}.length === ${found} + 2`);
+}
+
+// Icons only: every entry keeps its name for screen readers and on hover, and no two labels
+// share a mark.
+async function collapsedFolders(connection) {
+  await connection.click({ tag: 'button', name: 'New Label' });
+  await connection.fill('Name', 'Contracts');
+  await connection.click({ tag: 'button', name: 'Save' });
+  await connection.until(`document.querySelectorAll('.wm-sidebar .wm-tag').length === 2`);
+  await connection.click({ tag: 'button', name: 'Collapse Folders' });
+  await connection.until(`document.querySelector('.wm-sidebar').getBoundingClientRect().width === 72 && localStorage.getItem('navigation') === 'icons'`);
+  const marks = await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-tag')].map(tag => tag.textContent + ' ' + getComputedStyle(tag).backgroundColor)`);
+  assert.deepEqual(marks.map(mark => mark.split(' ')[0]), ['Cl', 'Co']);
+  assert.equal(new Set(marks).size, marks.length, 'Each label has its own mark');
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].map(button => button.querySelector('.visually-hidden')?.textContent)`),
+    ['Inbox', 'Unread', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash', 'Clients', 'Contracts']);
+  assert.equal(await connection.read(`[...document.querySelectorAll('[aria-describedby]')].some(element => element.getAttribute('aria-describedby').split(' ').some(id => document.getElementById(id)?.textContent === 'Contracts'))`), true, 'The full label name is the tooltip');
+  await connection.screenshot('webmail-collapsed');
+  await connection.click({ tag: 'button', name: 'Expand Folders' });
+  await connection.until(`document.querySelector('.wm-sidebar').getBoundingClientRect().width === 240 && localStorage.getItem('navigation') === null`);
 }
 
 async function settings(connection) {
@@ -183,6 +222,8 @@ export async function webmailFlows(connection, fixture, violations) {
   await replyAndConversation(connection);
   await filesLabelsSearchAndPaging(connection);
   await draftsUploadsAndLiveUpdates(connection, webmail);
+  await unreadAndBulkLabels(connection);
+  await collapsedFolders(connection);
   await settings(connection);
   await sizes(connection);
   await connection.click({ tag: 'button', name: 'Sign Out' });
