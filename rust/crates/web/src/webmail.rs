@@ -124,6 +124,13 @@ impl Webmail {
         Ok((token, csrf))
     }
 
+    /// The address of the signed-in account.
+    pub fn address(&self, account: AccountId) -> Result<String, WebmailError> {
+        self.lock()?
+            .account_address(account)?
+            .ok_or(WebmailError::NoSession)
+    }
+
     /// The account of a live session, which counts as activity.
     pub fn session(&self, token: &Secret<String>, now: i64) -> Result<AccountId, WebmailError> {
         let digest = self.digest(token);
@@ -245,8 +252,8 @@ impl Webmail {
             "subject": message.subject().unwrap_or_default(),
             "date": message.date().map(|date| date.to_timestamp()),
             "message_id": message.message_id(),
-            "text": message.body_text(0).unwrap_or_default(),
-            "has_html": message.body_html(0).is_some() && message.html_body().len() > 0,
+            "text": message.text_bodies().collect::<Vec<_>>().join("\n"),
+            "has_html": has_html(&message),
             "attachments": attachments,
             "seen": flags.contains(Flags::SEEN),
             "starred": flags.contains(Flags::FLAGGED),
@@ -260,7 +267,10 @@ impl Webmail {
         let message = MessageParser::new()
             .parse(&bytes)
             .ok_or(WebmailError::Invalid("message"))?;
-        Ok(message.body_html(0).map(|html| html.into_owned()))
+        if !has_html(&message) {
+            return Ok(None);
+        }
+        Ok(Some(message.html_bodies().collect::<Vec<_>>().join("\n")))
     }
 
     /// Attachment `index` of the message: its name, type and bytes.
@@ -418,6 +428,13 @@ fn label_name(name: &str) -> Result<String, WebmailError> {
     } else {
         Err(WebmailError::Invalid("label"))
     }
+}
+
+/// Whether the message has an HTML version of its own (a text-only message is shown as text).
+fn has_html(message: &mail_parser::Message<'_>) -> bool {
+    message
+        .html_body()
+        .any(|part| matches!(part.kind(), mail_parser::PartKind::Html))
 }
 
 fn content_type(part: &mail_parser::MessagePart<'_>) -> String {

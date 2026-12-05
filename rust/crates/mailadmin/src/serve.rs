@@ -44,6 +44,7 @@ use crate::setup_mode::{RestartRequested, serve_setup};
 use mailadmin_backup::run_backups;
 use mailadmin_web::mail_index::run_indexer;
 use mailadmin_web::site_setup::{SiteSetup, SiteSetupParts};
+use mailadmin_web::webmail::Webmail;
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -383,7 +384,7 @@ fn web_server(
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
         auth,
-        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
+        mailboxes: Mailboxes::new(Arc::clone(&store), Arc::clone(&hasher)),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
@@ -392,6 +393,11 @@ fn web_server(
         recovery,
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: site.mail_host.clone(),
+        webmail: Some(Webmail::new(
+            Arc::clone(&store),
+            Arc::clone(&keys),
+            SignIn::new(Arc::clone(&store), hasher),
+        )),
         site_setup: Some(SiteSetup::new(SiteSetupParts {
             store: Arc::clone(&store),
             keys: Arc::clone(&keys),

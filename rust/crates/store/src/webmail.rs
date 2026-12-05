@@ -398,12 +398,14 @@ impl Store {
         Ok(())
     }
 
-    /// A session by its token hash.
+    /// A session by its token hash; only an active account's session counts.
     pub fn webmail_session(&self, token_hash: &str) -> Result<Option<WebmailSession>, StoreError> {
         Ok(self
             .connection
             .query_row(
-                "SELECT account_id, last_activity, absolute_expiry FROM webmail_sessions WHERE token_hash = ?1",
+                "SELECT s.account_id, s.last_activity, s.absolute_expiry
+                 FROM webmail_sessions s JOIN accounts a ON a.id = s.account_id
+                 WHERE s.token_hash = ?1 AND a.status = 'active'",
                 [token_hash],
                 |row| {
                     Ok(WebmailSession {

@@ -234,12 +234,16 @@ pub async fn guard(
         Ok(request) => request,
         Err(error) => return finish(error.into_response(), &id, api),
     };
-    // The webmail's name serves only its own routes (none yet: R9 10.4), never the dashboard's.
+    // Each name serves only its own routes: the webmail's API (its UI arrives with R9 10.5)
+    // by the webmail's name, everything else by the dashboard's.
     let path = request.uri().path();
-    if request.extensions().get::<ServedSite>() == Some(&ServedSite::Webmail)
-        && path != "/api/health"
-    {
+    let webmail_site = request.extensions().get::<ServedSite>() == Some(&ServedSite::Webmail);
+    let webmail_path = is_webmail_api(path);
+    if webmail_site && !webmail_path && path != "/api/health" {
         return finish(ApiError::WEBMAIL_UNAVAILABLE.into_response(), &id, api);
+    }
+    if !webmail_site && webmail_path {
+        return finish(ApiError::API_NOT_FOUND.into_response(), &id, api);
     }
     // Taken once the body is in: a slow client holds its connection, never a work slot.
     let Ok(_slot) = Arc::clone(&boundary.admission).try_acquire_owned() else {
@@ -250,6 +254,10 @@ pub async fn guard(
 
 fn is_api(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
+}
+
+fn is_webmail_api(path: &str) -> bool {
+    path == "/api/webmail" || path.starts_with("/api/webmail/")
 }
 
 /// Adds the headers every response carries and writes the body of a refusal.
@@ -268,11 +276,18 @@ fn finish(mut response: Response, id: &RequestId, api: bool) -> Response {
     for (name, value) in [
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_FRAME_OPTIONS, "DENY"),
         (header::STRICT_TRANSPORT_SECURITY, STRICT_TRANSPORT_SECURITY),
-        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
+    }
+    // A route may set its own, stricter framing and policy (the webmail's HTML bodies).
+    for (name, value) in [
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+    ] {
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
     }
     if api {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -304,5 +319,7 @@ mod tests {
     fn only_the_api_prefix_counts_as_api() {
         assert!(is_api("/api") && is_api("/api/health") && is_api("/api/"));
         assert!(!is_api("/apis") && !is_api("/") && !is_api("/mailboxes/api"));
+        assert!(is_webmail_api("/api/webmail") && is_webmail_api("/api/webmail/login"));
+        assert!(!is_webmail_api("/api/webmailx") && !is_webmail_api("/webmail"));
     }
 }

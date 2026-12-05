@@ -220,6 +220,44 @@ fn sessions_are_kept_touched_and_ended() {
 }
 
 #[test]
+fn a_new_password_ends_the_accounts_sessions_and_the_address_is_known() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let session = WebmailSession {
+        account,
+        last_activity: NOW,
+        absolute_expiry: NOW + 3600,
+    };
+    fixture
+        .store
+        .create_webmail_session("hash", &session, NOW)
+        .expect("create");
+    assert_eq!(
+        fixture
+            .store
+            .account_address(account)
+            .expect("read")
+            .as_deref(),
+        Some("mail@rsalehin24.me")
+    );
+    assert_eq!(
+        fixture.store.account_address(AccountId(-1)).expect("read"),
+        None
+    );
+    fixture
+        .store
+        .set_password_hash(&address("mail@rsalehin24.me"), "new-hash", NOW + 1)
+        .expect("password");
+    assert_eq!(fixture.store.webmail_session("hash").expect("read"), None);
+    assert!(matches!(
+        fixture
+            .store
+            .set_password_hash(&address("nobody@rsalehin24.me"), "hash", NOW),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
 fn a_label_is_a_keyword_and_moves_with_its_message() {
     let mut fixture = fixture();
     let account = account(&fixture);

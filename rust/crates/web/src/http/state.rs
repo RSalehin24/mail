@@ -24,6 +24,7 @@ use crate::recovery::RecoveryDesk;
 use crate::relay_desk::RelayDesk;
 use crate::sign_in::{AuthError, Authenticator, Need, SESSION_SECONDS};
 use crate::site_setup::SiteSetup;
+use crate::webmail::Webmail;
 
 /// The session cookie (01-FRONTEND section 2.1): host-only, HTTPS-only, never readable by JS.
 pub(crate) const COOKIE: &str = "__Host-mail_admin";
@@ -56,6 +57,8 @@ pub struct Dashboard {
     pub backups: BackupsDesk,
     /// The server's name, which mail clients connect to.
     pub hostname: String,
+    /// The webmail (R9 10.4); `None` where the server has none (tests of other routes).
+    pub webmail: Option<Webmail>,
 }
 
 impl FromRef<Dashboard> for Arc<Assets> {

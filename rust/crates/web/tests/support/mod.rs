@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
 use mailadmin_core::Secret;
-use mailadmin_net::TlsSource;
 use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
+use mailadmin_net::{SignIn, TlsSource};
 use mailadmin_store::{RelayChange, Store};
 use mailadmin_web::backups::BackupsDesk;
 use mailadmin_web::dns_setup::{DnsSetup, SetupParts};
@@ -28,6 +28,7 @@ use mailadmin_web::recovery::RecoveryDesk;
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
+use mailadmin_web::webmail::Webmail;
 use mailadmin_web::{SecretKeys, issue_setup_token};
 use rustls::ClientConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -105,6 +106,13 @@ pub fn dashboard(directory: &Path, assets: Arc<Assets>) -> Dashboard {
     let store = Store::open(directory).expect("store");
     let keys = SecretKeys::load_or_create(directory).expect("keys");
     over((store, directory), keys, (assets, real_roots(), OWNER)).dashboard
+}
+
+/// The same, with the store and keys behind it.
+pub fn parts(directory: &Path, assets: Arc<Assets>) -> Parts {
+    let store = Store::open(directory).expect("store");
+    let keys = SecretKeys::load_or_create(directory).expect("keys");
+    over((store, directory), keys, (assets, real_roots(), OWNER))
 }
 
 fn real_roots() -> Arc<ClientConfig> {
@@ -218,7 +226,7 @@ fn over(
     let dashboard = Dashboard {
         assets,
         auth,
-        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
+        mailboxes: Mailboxes::new(Arc::clone(&store), Arc::clone(&hasher)),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: DomainsDesk::new(
@@ -232,6 +240,11 @@ fn over(
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
+        webmail: Some(Webmail::new(
+            Arc::clone(&store),
+            Arc::clone(&keys),
+            SignIn::new(Arc::clone(&store), hasher),
+        )),
     };
     Parts {
         dashboard,

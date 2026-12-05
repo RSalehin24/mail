@@ -16,6 +16,7 @@ mod server;
 mod setup_routes;
 mod site_setup_routes;
 mod state;
+mod webmail_routes;
 
 pub use assets::Assets;
 pub use boundary::{BODY_LIMIT, Boundary, BoundaryLimits};

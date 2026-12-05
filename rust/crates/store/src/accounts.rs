@@ -40,22 +40,43 @@ impl Store {
         find(&self.connection, address)
     }
 
-    /// Records the password hash of an account (the store never sees the password).
+    /// The address of an account, if it exists.
+    pub fn account_address(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT address FROM accounts WHERE id = ?1",
+                [account.0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records the password hash of an account (the store never sees the password). A new
+    /// password ends the account's webmail sessions, so whoever knew the old one is let out.
     pub fn set_password_hash(
         &mut self,
         address: &Address,
         hash: &str,
         now: i64,
     ) -> Result<(), StoreError> {
-        let changed = self.connection.execute(
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
             "UPDATE accounts SET password_hash = ?1, updated = ?2 WHERE address = ?3",
             params![hash, now, address.as_str()],
         )?;
         if changed == 0 {
-            Err(StoreError::NotFound)
-        } else {
-            Ok(())
+            return Err(StoreError::NotFound);
         }
+        transaction.execute(
+            "DELETE FROM webmail_sessions WHERE account_id =
+             (SELECT id FROM accounts WHERE address = ?1)",
+            [address.as_str()],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// The password hash to check a sign-in against. `None` when there is no such account or it
