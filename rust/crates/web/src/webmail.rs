@@ -337,15 +337,13 @@ impl Webmail {
 
     /// One message: headers, text, attachments, flags and labels.
     pub fn message(&self, account: AccountId, id: i64) -> Result<Value, WebmailError> {
-        let (bytes, flags, labels) = {
+        let (bytes, stored, labels) = {
             let store = self.lock()?;
             let (folder, uid) = owned_message(&store, account, id)?;
-            let flags = store
-                .message(folder, uid)?
-                .ok_or(WebmailError::NotFound)?
-                .flags;
-            (store.read(folder, uid)?, flags, store.message_labels(id)?)
+            let stored = store.message(folder, uid)?.ok_or(WebmailError::NotFound)?;
+            (store.read(folder, uid)?, stored, store.message_labels(id)?)
         };
+        let flags = stored.flags;
         let message = MessageParser::new()
             .parse(&bytes)
             .ok_or(WebmailError::Invalid("message"))?;
@@ -366,6 +364,8 @@ impl Webmail {
                     "name": part.attachment_name().unwrap_or("attachment"),
                     "type": content_type(&part),
                     "size": part.decoded_len(),
+                    // Shown in the HTML itself (named by `cid:`), not offered again as a file.
+                    "inline": part.content_id().is_some() && content_type(&part).starts_with("image/"),
                 })
             })
             .collect();
@@ -378,6 +378,7 @@ impl Webmail {
             "reply_to": addresses(message.reply_to()),
             "subject": message.subject().unwrap_or_default(),
             "date": message.date().map(|date| date.to_timestamp()),
+            "received": stored.internal_date,
             "message_id": message.message_id(),
             "text": message.text_bodies().collect::<Vec<_>>().join("\n"),
             "has_html": has_html(&message),
@@ -398,7 +399,24 @@ impl Webmail {
             return Ok(None);
         }
         let body = message.html_bodies().collect::<Vec<_>>().join("\n");
-        Ok(Some(html::framed(&body)))
+        let images: Vec<html::Inline> = message
+            .parts()
+            .filter_map(|part| {
+                let id = part
+                    .content_id()?
+                    .trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>');
+                Some(html::Inline {
+                    id: id.to_owned(),
+                    content_type: content_type(&part),
+                    bytes: part.decoded().into_owned(),
+                })
+            })
+            .collect();
+        Ok(Some(html::framed(&html::with_inline_images(
+            &body, &images,
+        ))))
     }
 
     /// Attachment `index` of the message: its name, type and bytes.

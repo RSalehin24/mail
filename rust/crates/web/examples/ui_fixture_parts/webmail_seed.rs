@@ -41,6 +41,32 @@ fn newsletter() -> String {
     )
 }
 
+/// A well-made HTML message: table layout and CSS, an embedded (`cid:`) logo, an inline `data:`
+/// image, and a remote banner that stays off until the reader shows images.
+pub const PRODUCT_SUBJECT: &str = "Product update: December";
+const LOGO_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAHgAAAAoCAIAAAC6iKlyAAAAUklEQVR42u3QQQ0AAAgEoCthHLsZ3RbOBxsJSE1zIApEi0a0aNEWRItGtGjRFkSLRrRo0YgWjWjRohEtGtGiRSNaNKJFi0a0aESLFo1o0Yj+ZwGEiGJiuxsN0wAAAABJRU5ErkJggg==";
+const BADGE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAIAAAC1nk4lAAAASUlEQVR42u3OAQkAAAgDsAewlNVNZgtBGCzAMl3vRFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlr6wgI6buPDrPB2NgAAAABJRU5ErkJggg==";
+
+fn product_update() -> String {
+    format!(
+        "From: Acme Cloud <updates@acme.example>\r\nTo: mail@rsalehin24.me\r\nCc: team@rsalehin24.me\r\n\
+         Reply-To: support@acme.example\r\nSubject: {PRODUCT_SUBJECT}\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/related; boundary=r\r\n\r\n\
+         --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <table width=\"100%\" style=\"font-family:Arial,sans-serif;background:#f4f6f8;padding:16px\"><tr><td>\
+         <table width=\"560\" align=\"center\" style=\"background:#ffffff;border-radius:8px;padding:24px\">\
+         <tr><td><img src=\"cid:logo@acme.example\" alt=\"Acme\" width=\"120\" height=\"40\"></td></tr>\
+         <tr><td><h2 style=\"color:#15803d;margin:16px 0 8px\">What is new in December</h2>\
+         <p style=\"color:#333;line-height:1.5\">Faster backups, a new dashboard and <b>two</b> fixes.</p>\
+         <p><img src=\"data:image/png;base64,{BADGE_PNG}\" alt=\"Badge\" width=\"60\" height=\"60\"></p>\
+         <p><img src=\"https://images.acme.example/banner.png\" alt=\"Remote banner\" width=\"200\" height=\"50\"></p>\
+         <p><a href=\"https://acme.example/changelog\" style=\"background:#15803d;color:#fff;padding:8px 16px;border-radius:6px;text-decoration:none\">Read the changelog</a></p>\
+         </td></tr></table></td></tr></table>\r\n\
+         --r\r\nContent-Type: image/png\r\nContent-ID: <logo@acme.example>\r\nContent-Disposition: inline; filename=logo.png\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{LOGO_PNG}\r\n--r--\r\n"
+    )
+}
+
 fn with_files() -> String {
     "From: Accounts <billing@example.com>\r\nTo: mail@rsalehin24.me\r\nSubject: Invoice 2026-11\r\n\
      MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
@@ -126,6 +152,7 @@ pub fn seed(store: &Arc<Mutex<Store>>, now: i64) {
             ),
         );
         deliver(inbox, (newsletter(), HOUR, Flags::default()));
+        deliver(inbox, (product_update(), 30 * 60, Flags::default()));
         deliver(drafts, (draft(), 3 * HOUR, Flags::SEEN.with(Flags::DRAFT)));
         let label = store.create_label(account, "Clients").expect("label");
         for message in [invoice, lunch] {

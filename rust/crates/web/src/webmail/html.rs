@@ -8,6 +8,46 @@
 //! moves the frame.
 
 const OPENING: &str = "<base target=\"_blank\">";
+/// Embedded images shown in all (a message is at most 25 MiB anyway).
+const MOST_INLINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// An image carried in the message itself, which the HTML names as `cid:<id>`.
+pub(crate) struct Inline {
+    pub(crate) id: String,
+    pub(crate) content_type: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// The HTML with each `cid:` image it names turned into a `data:` image, which the frame's
+/// policy allows (it loads nothing from anywhere). Only image types are taken.
+pub(crate) fn with_inline_images(html: &str, images: &[Inline]) -> String {
+    let mut out = html.to_owned();
+    let mut budget = MOST_INLINE_BYTES;
+    for image in images {
+        let usable = image.content_type.starts_with("image/")
+            && !image.id.is_empty()
+            && image.bytes.len() <= budget
+            && image
+                .content_type
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/.+-".contains(&byte));
+        if !usable {
+            continue;
+        }
+        let reference = format!("cid:{}", image.id);
+        if !out.contains(&reference) && !out.contains(&format!("CID:{}", image.id)) {
+            continue;
+        }
+        budget -= image.bytes.len();
+        let encoded =
+            String::from_utf8(mailadmin_core::encode_base64(&image.bytes)).unwrap_or_default();
+        let data = format!("data:{};base64,{encoded}", image.content_type);
+        out = out
+            .replace(&reference, &data)
+            .replace(&format!("CID:{}", image.id), &data);
+    }
+    out
+}
 /// Tags taken out of a message's HTML, wherever they appear.
 const REMOVED: [&str; 3] = ["meta", "link", "base"];
 
@@ -99,6 +139,24 @@ mod tests {
                 "{framed}"
             );
         }
+    }
+
+    #[test]
+    fn embedded_images_become_data_and_nothing_else_does() {
+        let image = |id: &str, kind: &str| Inline {
+            id: id.to_owned(),
+            content_type: kind.to_owned(),
+            bytes: b"GIF".to_vec(),
+        };
+        let html = "<img src=\"cid:logo@x\"><img src=cid:script@x><img src=\"cid:missing@x\">";
+        let out = with_inline_images(
+            html,
+            &[image("logo@x", "image/gif"), image("script@x", "text/html")],
+        );
+        assert_eq!(
+            out,
+            "<img src=\"data:image/gif;base64,R0lG\"><img src=cid:script@x><img src=\"cid:missing@x\">"
+        );
     }
 
     #[test]

@@ -38,10 +38,10 @@ async function signIn(connection, webmail) {
 async function layout(connection) {
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-list')[0].querySelectorAll('.grow')].map(name => name.textContent)`),
     ['Inbox', 'Unread', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash']);
-  assert.equal(await connection.read(`document.querySelector('.wm-sidebar .wm-count')?.textContent`), '3', 'Three unread in the Inbox');
-  assert.deepEqual(await connection.read(`${subjects}.slice(0, 3)`), ['December news', 'Lunch on Friday?', 'Invoice 2026-11']);
+  assert.equal(await connection.read(`document.querySelector('.wm-sidebar .wm-count')?.textContent`), '4', 'Four unread in the Inbox');
+  assert.deepEqual(await connection.read(`${subjects}.slice(0, 3)`), ['Product update: December', 'December news', 'Lunch on Friday?']);
   assert.equal(await connection.read(`document.querySelector('.wm-row').classList.contains('unread')`), true);
-  assert.equal(await connection.read(`document.querySelector('.wm-paging .small')?.textContent`), '1–50 of 68');
+  assert.equal(await connection.read(`document.querySelector('.wm-paging .small')?.textContent`), '1–50 of 69');
   await connection.screenshot('webmail-inbox');
 }
 
@@ -66,6 +66,55 @@ async function htmlMail(connection, newsletter) {
   await connection.until(`${frame}.src.endsWith('?images=true')`);
 }
 
+/** What the message's HTML shows: the frame's own response opened as the page (the same
+ * policy applies), its images read once they have loaded, then back to the message. */
+async function frameImages(connection) {
+  const source = await connection.read(`document.querySelector('iframe.wm-frame').src`);
+  const back = await connection.read('location.href');
+  await connection.call('Page.navigate', { url: source });
+  await connection.until(`document.readyState === 'complete' && document.images.length > 0`);
+  const images = await connection.read(`[...document.images].map(image => ({ alt: image.alt, width: image.naturalWidth }))`);
+  await connection.call('Page.navigate', { url: back });
+  await connection.until(`document.querySelector('iframe.wm-frame') !== null`);
+  return images;
+}
+
+/** The text a reader sees in `element` (without the hidden tooltip descriptions). */
+const SHOWN = `(element => { const copy = element.cloneNode(true); copy.querySelectorAll('.tooltip-anchor > .visually-hidden').forEach(hidden => hidden.remove()); return copy.textContent; })`;
+
+// Owner request 2026-12-05: HTML and its images render; name and address of each person; empty
+// Cc and Bcc hidden until Details, which shows every field; any address writes or copies.
+async function htmlImagesAndHeaders(connection, webmail) {
+  await open(connection, webmail.product);
+  await connection.until(`document.querySelector('iframe.wm-frame') !== null`);
+  const body = await connection.read(`fetch(document.querySelector('iframe.wm-frame').src).then(response => response.text())`);
+  assert.ok(body.includes('src="data:image/png;base64,') && !body.includes('cid:'), 'The embedded logo is carried in the page');
+  const images = await frameImages(connection);
+  assert.deepEqual(images.map(image => [image.alt, image.width]), [['Acme', 120], ['Badge', 60], ['Remote banner', 0]],
+    'Embedded and data images show; the remote one waits for Show Images');
+  await connection.screenshot('webmail-html-images');
+  assert.equal(await connection.read(`document.querySelectorAll('.wm-files li').length`), 0, 'The embedded logo is not offered again as a file');
+  assert.equal(await connection.read(`${SHOWN}(document.querySelector('.wm-sender'))`), 'Acme Cloud <updates@acme.example>');
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-header-line')].map(${SHOWN})`), ['Tome', 'Ccteam@rsalehin24.me']);
+  await connection.click({ tag: 'button', name: 'Details' });
+  await connection.until(`document.querySelector('.wm-details') !== null`);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-details dt')].map(term => term.textContent + '=' + ${SHOWN}(term.nextElementSibling))`),
+    ['From=Acme Cloud <updates@acme.example>', 'Reply-To=support@acme.example', 'To=me', 'Cc=team@rsalehin24.me', 'Bcc=',
+      `Date=${await connection.read(`document.querySelector('.wm-when').textContent`)}`, `Subject=${webmail.product}`]);
+  await connection.screenshot('webmail-details');
+  await connection.click({ tag: 'button', name: 'Hide Details' });
+  // Left click writes to the address; right click copies it.
+  await connection.read(`[...document.querySelectorAll('.wm-header-line .wm-email')].find(email => ${SHOWN}(email) === 'team@rsalehin24.me').click()`);
+  await connection.until(`[...document.querySelectorAll('[role=dialog] input')].find(input => input.labels[0]?.textContent === 'To')?.value === 'team@rsalehin24.me'`);
+  await connection.click({ tag: 'button', name: 'Discard' });
+  await connection.call('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'], origin: webmail.url });
+  const target = await connection.read(`(() => { const email = document.querySelector('.wm-sender .wm-email'); email.scrollIntoView({ block: 'center' }); const box = email.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  await connection.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'right', clickCount: 1 });
+  await connection.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'right', clickCount: 1 });
+  await connection.until(toast('Copied updates@acme.example'));
+  assert.equal(await connection.read(`navigator.clipboard.readText()`), 'updates@acme.example');
+}
+
 async function replyAndConversation(connection) {
   await open(connection, 'Lunch on Friday?');
   await connection.click({ tag: 'button', name: 'Reply' });
@@ -87,7 +136,7 @@ async function filesLabelsSearchAndPaging(connection) {
   await open(connection, 'Invoice 2026-11');
   await connection.until(`document.querySelectorAll('.wm-files a[download]').length === 2`);
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-files a')].map(link => link.getAttribute('download'))`), ['invoice-2026-11.pdf', 'usage.csv']);
-  assert.equal(await connection.read(`document.querySelector('.wm-message .chip')?.textContent`), 'Clients');
+  assert.ok((await connection.read(`document.querySelector('.wm-message .wm-label-chip')?.textContent`)).endsWith('Clients'));
   await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.querySelector('.grow')?.textContent === 'Clients').click()`);
   await connection.until(`location.pathname.startsWith('/label/') && ${ROWS}.length === 2`);
   await connection.fill('Search Mail', 'invoice');
@@ -219,6 +268,7 @@ export async function webmailFlows(connection, fixture, violations) {
   await signIn(connection, webmail);
   await layout(connection);
   await htmlMail(connection, webmail.newsletter);
+  await htmlImagesAndHeaders(connection, webmail);
   await replyAndConversation(connection);
   await filesLabelsSearchAndPaging(connection);
   await draftsUploadsAndLiveUpdates(connection, webmail);
@@ -228,7 +278,8 @@ export async function webmailFlows(connection, fixture, violations) {
   await sizes(connection);
   await connection.click({ tag: 'button', name: 'Sign Out' });
   await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);
-  // Only the mail's own remote pixel may be refused (that is the frame's policy at work).
-  const unexpected = violations.filter(text => !text.includes('tracker.example'));
+  // Only the mails' remote images may be refused, by the mail frame's own policy (that is the
+  // policy at work); anything else is a fault.
+  const unexpected = violations.filter(text => !(text.startsWith("Loading the image 'https://") && text.includes('"img-src data:"')));
   assert.deepEqual(unexpected, [], 'No Content-Security-Policy violations outside the mail frame');
 }

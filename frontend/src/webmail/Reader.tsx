@@ -1,19 +1,21 @@
-import { useEffect, useState } from 'react';
-import { change, get, type Listed, type Mailbox, type Message } from './api';
+import { Fragment, useEffect, useState } from 'react';
+import { change, get, type Listed, type Mailbox, type Message, type Person } from './api';
+import { LinkedText, PeopleList, type AddressActions } from './EmailAddress';
+import { LabelTag } from './Sidebar';
 import type { Draft } from './Compose';
-import { addressList, fileSize, folderName, personName, quoted } from './people';
+import { addressList, fileSize, folderName, labelColor, labelTags, personName, quoted } from './people';
 import { formatDate, formatTime } from '../format';
 import { Icon } from '../icons';
-import { Alert, Button, Chip, IconButton, Skeleton } from '../kit';
+import { Alert, Button, IconButton, Skeleton } from '../kit';
 import { MenuButton, Tooltip, type MenuEntry } from '../overlays';
 
 interface ReaderProps {
-  id: number; mailbox: Mailbox; inDrafts: boolean; version: number;
+  id: number; mailbox: Mailbox; inDrafts: boolean; version: number; self: string;
   onClose: () => void; onWrite: (draft: Draft) => void; onChanged: () => void;
   notify: (text: string, tone?: 'success' | 'error') => void;
 }
 
-export function Reader({ id, mailbox, inDrafts, version, onClose, onWrite, onChanged, notify }: ReaderProps) {
+export function Reader({ id, mailbox, inDrafts, version, self, onClose, onWrite, onChanged, notify }: ReaderProps) {
   const [message, setMessage] = useState<Message | null>(null);
   const [thread, setThread] = useState<Listed[]>([]);
   const [error, setError] = useState('');
@@ -36,6 +38,9 @@ export function Reader({ id, mailbox, inDrafts, version, onClose, onWrite, onCha
   const leave = async (path: string, body: unknown, method: string, done: string) => { await act(path, body, method, done); onClose(); };
   const path = `/messages/${id}`;
   const labels = mailbox.labels;
+  const tags = labelTags(labels);
+  // Images shown inside the message are not listed again as files to download.
+  const files = message.attachments.filter(file => !file.inline);
   const star: MenuEntry = { label: message.starred ? 'Remove Star' : 'Star', icon: message.starred ? 'StarRounded' : 'StarBorderRounded',
     onSelect: () => { void act(path, { starred: !message.starred }, 'PATCH'); } };
   const unread: MenuEntry = { label: 'Mark Unread', icon: 'MarkEmailUnreadOutlined', onSelect: () => { void leave(path, { seen: false }, 'PATCH', 'Marked Unread'); } };
@@ -68,12 +73,14 @@ export function Reader({ id, mailbox, inDrafts, version, onClose, onWrite, onCha
         ...moveItems.map(item => ({ ...item, label: `Move to ${item.label}` }))]}/></span>
       <IconButton danger label="Delete" icon="DeleteOutlined" onClick={() => { void leave(path, {}, 'DELETE', 'Deleted'); }}/>
     </div>
-    <h2 className="wm-message-subject keep-case">{message.subject || '(No Subject)'}</h2>
-    {message.labels.length > 0 && <div className="row">{message.labels.map(labelId => {
-      const label = labels.find(entry => entry.id === labelId);
-      return label && <Chip key={labelId} icon="LabelOutlined" label={label.name} className="keep-case"/>;
-    })}</div>}
-    <Headers message={message}/>
+    <div className="wm-subject-row">
+      <h2 className="wm-message-subject keep-case">{message.subject || '(No Subject)'}</h2>
+      {message.labels.map(labelId => {
+        const label = labels.find(entry => entry.id === labelId);
+        return label && <span key={labelId} className="wm-label-chip keep-case"><LabelTag tag={tags.get(labelId) ?? ''} color={labelColor(labelId)}/>{label.name}</span>;
+      })}
+    </div>
+    <Headers message={message} self={self} actions={{ onWrite, notify }}/>
     {thread.length > 1 && <Conversation thread={thread} current={id}/>}
     {message.has_html
       ? <div className="wm-html stack">
@@ -81,11 +88,13 @@ export function Reader({ id, mailbox, inDrafts, version, onClose, onWrite, onCha
         <iframe className="wm-frame" title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer"
           src={`/api/webmail${path}/html${images ? '?images=true' : ''}`}/>
       </div>
-      : <pre className="wm-text keep-case">{message.text}</pre>}
-    {message.attachments.length > 0 && <ul className="wm-files">
-      {message.attachments.map(file => <li key={file.index}>
-        <a className="btn small keep-case" href={`/api/webmail${path}/attachments/${file.index}`} download={file.name}>
-          <Icon name="FileDownloadOutlined" size={18}/>{file.name}<span className="muted number">{fileSize(file.size)}</span>
+      : <div className="wm-text keep-case"><LinkedText text={message.text} actions={{ onWrite, notify }}/></div>}
+    {files.length > 0 && <ul className="wm-files" aria-label="Attachments">
+      {files.map(file => <li key={file.index}>
+        <a className="wm-file-card keep-case" href={`/api/webmail${path}/attachments/${file.index}`} download={file.name}>
+          <span className="wm-file-icon"><Icon name={file.type.startsWith('image/') ? 'ImageOutlined' : 'AttachFileRounded'}/></span>
+          <span className="wm-file-text"><span className="wm-file-name">{file.name}</span><span className="small muted number">{fileSize(file.size)}</span></span>
+          <Icon name="FileDownloadOutlined" size={20}/>
         </a>
       </li>)}
     </ul>}
@@ -96,16 +105,45 @@ function Back({ onClose }: { onClose: () => void }) {
   return <IconButton className="wm-back" label="Back" icon="ArrowBackRounded" onClick={onClose}/>;
 }
 
-function Headers({ message }: { message: Message }) {
+/** Gmail-like: who wrote it (name and address), when, and to whom; empty Cc and Bcc stay
+ * hidden until Details, which shows every field, empty or not. */
+function Headers({ message, self, actions }: { message: Message; self: string; actions: AddressActions }) {
+  const [details, setDetails] = useState(false);
   const sender = message.from[0];
+  const when = message.date ?? message.received;
+  const rows: [string, Person[]][] = [['To', message.to], ['Cc', message.cc], ['Bcc', message.bcc]];
   return <div className="wm-headers">
-    <div className="row spread">
-      <Tooltip title={sender?.address ?? ''}><strong className="keep-case">{sender ? personName(sender) : 'Unknown'}</strong></Tooltip>
-      {message.date !== null && <span className="small muted number">{formatDate(message.date)}, {formatTime(message.date)}</span>}
+    <Avatar person={sender}/>
+    <div className="wm-header-main">
+      <div className="wm-header-top">
+        <span className="wm-sender">
+          {sender ? <PeopleList people={[sender]} self="" actions={actions}/> : <span className="muted">Unknown</span>}
+        </span>
+        <Tooltip title={`${formatDate(when)}, ${formatTime(when)}`}><span className="small muted number wm-when">{formatDate(when)}, {formatTime(when)}</span></Tooltip>
+      </div>
+      {!details && rows.filter(([, people]) => people.length > 0).map(([label, people]) =>
+        <div key={label} className="wm-header-line small"><span className="wm-header-name">{label}</span><span><PeopleList people={people} self={self} actions={actions}/></span></div>)}
+      <button type="button" className="wm-details-toggle small" aria-expanded={details} onClick={() => setDetails(!details)}>
+        {details ? 'Hide Details' : 'Details'}<Icon name={details ? 'ExpandLessRounded' : 'ExpandMoreRounded'} size={18}/>
+      </button>
+      {details && <dl className="wm-details small">
+        {([['From', message.from], ['Reply-To', message.reply_to], ...rows] as [string, Person[]][]).map(([label, people]) => <Fragment key={label}>
+          <dt>{label}</dt><dd><PeopleList people={people} self={self} actions={actions}/></dd>
+        </Fragment>)}
+        <dt>Date</dt><dd className="number">{formatDate(when)}, {formatTime(when)}</dd>
+        <dt>Subject</dt><dd className="keep-case">{message.subject}</dd>
+      </dl>}
     </div>
-    {[['To', message.to], ['Cc', message.cc], ['Bcc', message.bcc]].map(([label, people]) => (people as Message['to']).length > 0 &&
-      <div key={label as string} className="small muted keep-case"><span className="wm-header-name">{label as string}</span>{addressList(people as Message['to'])}</div>)}
   </div>;
+}
+
+const AVATAR_COLORS = ['#15803d', '#2563eb', '#c026d3', '#c2410c', '#0e7490', '#7c3aed', '#be185d', '#a16207'];
+
+function Avatar({ person }: { person: Person | undefined }) {
+  const key = (person?.address ?? '').toLowerCase();
+  const hash = [...key].reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) >>> 0, 7);
+  const initial = (person?.name?.trim() || person?.address || '?').charAt(0).toUpperCase();
+  return <span className="wm-avatar" aria-hidden style={{ background: AVATAR_COLORS[hash % AVATAR_COLORS.length] }}>{initial}</span>;
 }
 
 function Conversation({ thread, current }: { thread: Listed[]; current: number }) {

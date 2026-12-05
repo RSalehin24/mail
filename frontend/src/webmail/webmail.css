@@ -92,19 +92,46 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-message { display: flex; flex-direction: column; gap: 12px; min-height: 100%; padding: 8px 24px 24px; }
 @media (max-width: 599px) { .wm-message { padding: 8px 12px 16px; } }
 .wm-toolbar { position: sticky; top: 0; z-index: 1; gap: 2px; margin: 0 -8px; padding: 4px 0; background: var(--canvas); }
-.wm-message-subject { font-size: 1.25rem; line-height: 1.35; overflow-wrap: anywhere; }
-.wm-headers { display: flex; flex-direction: column; gap: 2px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.wm-header-name { display: inline-block; min-width: 36px; color: var(--text-3); }
+.wm-subject-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wm-message-subject { font-size: 1.375rem; line-height: 1.35; overflow-wrap: anywhere; margin-right: 4px; }
+.wm-label-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 3px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; font-weight: 500; }
+.wm-label-chip .wm-tag { height: 18px; min-width: 20px; font-size: 10px; }
+
+/* Who wrote it, when and to whom: avatar, then name and address, then the recipient lines. */
+.wm-headers { display: flex; gap: 12px; padding: 4px 0 14px; border-bottom: 1px solid var(--line); }
+.wm-avatar { display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: 50%; color: #ffffff; font: 600 17px/1 var(--font); }
+.wm-header-main { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.wm-header-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.wm-sender { font-size: 15px; overflow-wrap: anywhere; }
+.wm-sender .wm-person-name { font-weight: 600; color: var(--text); }
+.wm-when { white-space: nowrap; }
+.wm-header-line { display: flex; gap: 8px; color: var(--text-2); overflow-wrap: anywhere; }
+.wm-header-name { flex-shrink: 0; min-width: 32px; color: var(--text-3); }
+.wm-details-toggle { display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; margin-top: 2px; padding: 2px 6px 2px 0; border: 0; background: none; color: var(--text-3); font: 500 12px var(--font); cursor: pointer; }
+.wm-details-toggle:hover { color: var(--text); }
+.wm-details { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 4px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.wm-details dt { color: var(--text-3); text-align: right; }
+.wm-details dd { margin: 0; min-height: 1.5em; overflow-wrap: anywhere; color: var(--text); }
+
+/* An address: looks like text, acts like a link (click writes, right click copies). */
+.wm-email { display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+.wm-email:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.wm-email:hover .muted { color: var(--primary); }
+.wm-text a, .wm-text .wm-email { color: var(--primary); }
 .wm-thread { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .wm-thread a { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 15px; color: var(--text-2); font-weight: 400; font-size: 13px; }
 .wm-thread a:hover { border-color: var(--line-hover); }
 .wm-thread .current a { border-color: var(--primary); color: var(--primary); }
-.wm-text { margin: 0; font: 14px/1.6 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wm-text { margin: 0; font: 15px/1.65 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; }
 /* HTML mail is written for a white page: the frame stays white in dark mode too. */
 .wm-html { flex: 1; }
 .wm-frame { flex: 1; width: 100%; min-height: 480px; border: 1px solid var(--line); border-radius: var(--radius); background: #ffffff; }
-.wm-files { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.wm-files .btn { font-weight: 400; }
+.wm-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.wm-file-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text-2); font-weight: 400; }
+.wm-file-card:hover { border-color: var(--line-hover); color: var(--primary); }
+.wm-file-icon { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 6px; background: var(--primary-soft); color: var(--primary); }
+.wm-file-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.wm-file-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Compose. */
 .wm-compose textarea { min-height: 220px; font: 14px/1.6 var(--font); }

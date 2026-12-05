@@ -68,9 +68,9 @@ export interface Listed {
   snippet: string; attachments: boolean; seen: boolean; starred: boolean; size: number;
 }
 export interface Page { total: number; items: Listed[] }
-export interface Attachment { index: number; name: string; type: string; size: number }
+export interface Attachment { index: number; name: string; type: string; size: number; inline?: boolean }
 export interface Message {
-  id: number; from: Person[]; to: Person[]; cc: Person[]; bcc: Person[]; reply_to: Person[]; subject: string; date: number | null;
+  id: number; from: Person[]; to: Person[]; cc: Person[]; bcc: Person[]; reply_to: Person[]; subject: string; date: number | null; received: number;
   message_id: string | null; text: string; has_html: boolean; attachments: Attachment[];
   seen: boolean; starred: boolean; labels: number[];
 }

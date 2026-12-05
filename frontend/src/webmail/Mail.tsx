@@ -89,7 +89,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
         </section>
         <section className="wm-reader" aria-label="Message">
           {place.message !== null && mailbox
-            ? <Reader key={place.message} id={place.message} mailbox={mailbox} inDrafts={inDrafts} version={version}
+            ? <Reader key={place.message} id={place.message} mailbox={mailbox} inDrafts={inDrafts} version={version} self={address}
               onClose={() => go({ source: place.source, message: null })} onWrite={setCompose} onChanged={refresh} notify={notify}/>
             : <div className="wm-empty" aria-hidden><Icon name="MailOutlineRounded" size={48}/></div>}
         </section>

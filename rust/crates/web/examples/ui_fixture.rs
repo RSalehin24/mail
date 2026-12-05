@@ -561,6 +561,7 @@ async fn main() {
             "address": WEBMAIL_ADDRESS,
             "password": MAILBOX_PASSWORD,
             "newsletter": webmail_seed::NEWSLETTER_SUBJECT,
+            "product": webmail_seed::PRODUCT_SUBJECT,
         },
     });
     write_report(&build.join("ui-fixture.json"), &report);
