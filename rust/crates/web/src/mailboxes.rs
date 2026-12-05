@@ -209,6 +209,18 @@ impl Mailboxes {
         Ok(store.disable_two_step(account)?)
     }
 
+    /// Whether the owner requires two-step sign-in for the mailbox (D-264).
+    pub fn two_step_required(&self, address: &Address) -> Result<bool, MailboxError> {
+        let store = self.lock()?;
+        let account = store.find_account(address)?.ok_or(MailboxError::NotFound)?;
+        Ok(store.two_step_required(account)?)
+    }
+
+    /// The owner requires (or stops requiring) two-step sign-in for the mailbox.
+    pub fn require_two_step(&self, address: &Address, required: bool) -> Result<(), MailboxError> {
+        Ok(self.lock()?.set_two_step_required(address, required)?)
+    }
+
     /// A mailbox user's own new password (the webmail's settings, R9 10.5): checked and hashed
     /// as the owner's reset is; the account's webmail sessions end.
     pub fn change_password(

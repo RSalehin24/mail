@@ -20,7 +20,7 @@ export function WebmailApp() {
   }, []);
   useEffect(() => { void check(); }, [check]);
   useEffect(() => {
-    const signedOut = () => { forgetSession(); setState({ kind: 'signed-out' }); };
+    const signedOut = () => { forgetSession(); leave(); setState({ kind: 'signed-out' }); };
     window.addEventListener('webmail-signed-out', signedOut);
     return () => window.removeEventListener('webmail-signed-out', signedOut);
   }, []);
@@ -32,5 +32,11 @@ export function WebmailApp() {
     </div></div>;
   }
   if (state.kind === 'signed-out') return <SignIn onSignedIn={() => { void check(); }}/>;
-  return <Mail address={state.address} onSignedOut={() => { forgetSession(); setState({ kind: 'signed-out' }); }}/>;
+  return <Mail address={state.address} onSignedOut={() => { forgetSession(); leave(); setState({ kind: 'signed-out' }); }}/>;
+}
+
+/** Signing out forgets where the user was: the next user starts at the Inbox, not at a message
+ * of someone else's that the address bar still names. */
+function leave() {
+  window.history.replaceState(null, '', '/');
 }

@@ -44,6 +44,8 @@ const LISTEN: &str = "127.0.0.1:8765";
 /// The webmail (R9 10.5) by its own name: the same server state, a second port.
 const WEBMAIL_HOST: &str = "localhost:8766";
 const WEBMAIL_LISTEN: &str = "127.0.0.1:8766";
+/// The mailbox that must set up two-step sign-in at its next sign-in (D-264).
+const REQUIRED_MAILBOX: &str = "salehin";
 /// The mailbox the webmail checks sign in to.
 const WEBMAIL_ADDRESS: &str = "mail@rsalehin24.me";
 /// The address the UI signs in with (`adminEmail` in `frontend/src/api.ts`).
@@ -400,6 +402,7 @@ fn print_sign_in(report: &Value) {
          Second step: {PREVIEW_CODE} (preview only; it never expires),\n\
          or use a recovery code (each works once): {codes}\n\
          Webmail: https://{WEBMAIL_HOST}  as {WEBMAIL_ADDRESS}, password: {MAILBOX_PASSWORD}\n\
+         (also {REQUIRED_MAILBOX}@{PRIMARY}, same password: two-step sign-in required, set up at sign-in)\n\
          Fake data only; no mail is sent. Stop with Ctrl+C."
     );
 }
@@ -544,6 +547,13 @@ async fn main() {
     };
     seed(&parts);
     webmail_seed::seed(&parts.store, now());
+    // A mailbox whose two-step sign-in the owner requires and the user has not set up (D-264).
+    let required = Address::parse(&format!("{REQUIRED_MAILBOX}@{PRIMARY}")).expect("address");
+    parts
+        .dashboard
+        .mailboxes
+        .require_two_step(&required, true)
+        .expect("require");
     // The webmail names this server as the site does (mail apps connect to it; Message-IDs).
     parts.dashboard.webmail = Some(support::webmail(
         (data.path(), MAIL_HOST),
@@ -571,6 +581,7 @@ async fn main() {
             "password": MAILBOX_PASSWORD,
             "newsletter": webmail_seed::NEWSLETTER_SUBJECT,
             "product": webmail_seed::PRODUCT_SUBJECT,
+            "required": format!("{REQUIRED_MAILBOX}@{PRIMARY}"),
         },
     });
     write_report(&build.join("ui-fixture.json"), &report);

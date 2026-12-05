@@ -42,6 +42,16 @@ struct Waiting {
     account: AccountId,
     expires: i64,
     attempts: u32,
+    purpose: Purpose,
+}
+
+/// What a waiting sign-in still needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The authenticator's code.
+    Code,
+    /// Setting two-step sign-in up, because the owner requires it (D-264).
+    Setup,
 }
 
 impl Challenges {
@@ -58,6 +68,8 @@ pub enum Login {
     Session(Secret<String>, String),
     /// Two-step sign-in is on: this challenge goes back with the code.
     Code(Secret<String>),
+    /// The owner requires two-step sign-in and it is not set up: this challenge sets it up.
+    Setup(Secret<String>),
 }
 
 impl Webmail {
@@ -70,14 +82,31 @@ impl Webmail {
     ) -> Result<Login, WebmailError> {
         let address = Address::parse(address.trim()).ok();
         let account = self.check_password((address, password), peer).await?;
-        let enabled = self
-            .lock()?
-            .two_step(account)?
-            .is_some_and(|state| state.enabled);
-        if !enabled {
-            let (token, csrf) = self.open_session(account, now)?;
-            return Ok(Login::Session(token, csrf));
+        let (enabled, required) = {
+            let store = self.lock()?;
+            let enabled = store.two_step(account)?.is_some_and(|state| state.enabled);
+            (enabled, store.two_step_required(account)?)
+        };
+        match (enabled, required) {
+            (true, _) => Ok(Login::Code(self.challenge(account, Purpose::Code, now)?)),
+            (false, true) => Ok(Login::Setup(self.challenge(
+                account,
+                Purpose::Setup,
+                now,
+            )?)),
+            (false, false) => {
+                let (token, csrf) = self.open_session(account, now)?;
+                Ok(Login::Session(token, csrf))
+            }
         }
+    }
+
+    fn challenge(
+        &self,
+        account: AccountId,
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<Secret<String>, WebmailError> {
         let challenge = random_token().map_err(|_| WebmailError::Internal)?;
         let mut waiting = self.challenges.lock();
         waiting.retain(|_, entry| entry.expires > now);
@@ -85,12 +114,66 @@ impl Webmail {
             account,
             expires: now + CHALLENGE_SECONDS,
             attempts: 0,
+            purpose,
         };
         waiting.insert(
             self.keys.digest(challenge.expose(), CHALLENGE_PURPOSE),
             entry,
         );
-        Ok(Login::Code(challenge))
+        Ok(challenge)
+    }
+
+    /// The account of a waiting sign-in for `purpose`, counting one more try; a sign-in past
+    /// its time or its tries is gone.
+    fn attempt(
+        &self,
+        challenge: &Secret<String>,
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<(String, AccountId), WebmailError> {
+        let key = self.keys.digest(challenge.expose(), CHALLENGE_PURPOSE);
+        let mut waiting = self.challenges.lock();
+        let entry = waiting
+            .get_mut(&key)
+            .filter(|entry| entry.expires > now && entry.purpose == purpose)
+            .ok_or(WebmailError::NoSession)?;
+        entry.attempts += 1;
+        let account = entry.account;
+        if entry.attempts > CHALLENGE_ATTEMPTS {
+            waiting.remove(&key);
+            return Err(WebmailError::NoSession);
+        }
+        Ok((key, account))
+    }
+
+    /// A required setup at sign-in (D-264), step one: a new secret to add to an authenticator.
+    pub fn setup_offer(
+        &self,
+        challenge: &Secret<String>,
+        now: i64,
+    ) -> Result<TotpOffer, WebmailError> {
+        let (_, account) = self.attempt(challenge, Purpose::Setup, now)?;
+        let address = self.address(account)?;
+        let secret = TotpSecret::generate().ok_or(WebmailError::Internal)?;
+        let sealed = self
+            .keys
+            .seal(secret.bytes(), SECRET_PURPOSE)
+            .map_err(|_| WebmailError::Internal)?;
+        self.lock()?.offer_two_step(account, &sealed, now)?;
+        TotpOffer::for_issuer(&secret, &address, &self.hostname).ok_or(WebmailError::Internal)
+    }
+
+    /// Step two: the first code turns it on; returns the recovery codes and a session.
+    pub fn setup_enable(
+        &self,
+        (challenge, code): (&Secret<String>, &str),
+        now: i64,
+    ) -> Result<(Vec<String>, Secret<String>, String), WebmailError> {
+        let (key, account) = self.attempt(challenge, Purpose::Setup, now)?;
+        let codes = self.enable_two_step(account, code, now)?;
+        self.challenges.lock().remove(&key);
+        let (token, csrf) = self.open_session(account, now)?;
+        Ok((codes, token, csrf))
     }
 
     /// The second step: an authenticator code (each works once) or a recovery code.
@@ -99,21 +182,7 @@ impl Webmail {
         (challenge, code): (&Secret<String>, &str),
         now: i64,
     ) -> Result<(Secret<String>, String), WebmailError> {
-        let key = self.keys.digest(challenge.expose(), CHALLENGE_PURPOSE);
-        let account = {
-            let mut waiting = self.challenges.lock();
-            let entry = waiting
-                .get_mut(&key)
-                .filter(|entry| entry.expires > now)
-                .ok_or(WebmailError::NoSession)?;
-            entry.attempts += 1;
-            let account = entry.account;
-            if entry.attempts > CHALLENGE_ATTEMPTS {
-                waiting.remove(&key);
-                return Err(WebmailError::NoSession);
-            }
-            account
-        };
+        let (key, account) = self.attempt(challenge, Purpose::Code, now)?;
         if !self.code_is_right(account, code.trim(), now)? {
             return Err(WebmailError::Wrong);
         }
@@ -152,6 +221,7 @@ impl Webmail {
             .collect();
         Ok(json!({
             "two_step": enabled,
+            "required": store.two_step_required(account)?,
             "recovery_codes_left": store.recovery_codes_left(account)?,
             "app_passwords": apps,
         }))
@@ -215,7 +285,11 @@ impl Webmail {
         peer: IpAddr,
     ) -> Result<(), WebmailError> {
         self.confirm_password(account, password, peer).await?;
-        self.lock()?.disable_two_step(account)?;
+        let mut store = self.lock()?;
+        if store.two_step_required(account)? {
+            return Err(WebmailError::Invalid("two_step_required"));
+        }
+        store.disable_two_step(account)?;
         Ok(())
     }
 

@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     SIGNATURE_SCHEMA,
     LABEL_SENDERS_SCHEMA,
     TWO_STEP_SCHEMA,
+    TWO_STEP_REQUIRED_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -442,6 +443,11 @@ CREATE TABLE app_passwords (
 );
 ";
 
+/// The owner can require two-step sign-in for a mailbox (D-264).
+const TWO_STEP_REQUIRED_SCHEMA: &str = "
+ALTER TABLE accounts ADD COLUMN two_step_required INTEGER NOT NULL DEFAULT 0 CHECK (two_step_required IN (0, 1));
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -487,7 +493,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 19);
+        assert_eq!(read("PRAGMA user_version"), 20);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

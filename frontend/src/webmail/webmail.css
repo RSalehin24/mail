@@ -172,6 +172,8 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-picker-empty { padding: 10px 6px; }
 .wm-picker-create { width: 100%; margin-top: 4px; border-top: 1px solid var(--line); }
 
+.wm-setup-card { max-width: 520px; }
+
 /* Settings: a page of its own over the mail, sections in a sidebar; on phones a list, then
    one section with Back. */
 .wm-settings-layer { padding: 24px; }

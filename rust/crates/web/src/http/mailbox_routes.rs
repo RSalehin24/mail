@@ -34,6 +34,10 @@ pub(crate) fn routes(dashboard: &Dashboard) -> Router<Dashboard> {
         .route("/api/accounts/{email}/metadata", patch(set_details))
         .route("/api/accounts/{email}/config", get(client_settings))
         .route("/api/accounts/{email}/two-step/reset", post(reset_two_step))
+        .route(
+            "/api/accounts/{email}/two-step/required",
+            post(require_two_step),
+        )
         .route_layer(from_fn_with_state(dashboard.clone(), require_session))
 }
 
@@ -133,8 +137,10 @@ async fn details(
             .map(|page| page.items)
             .unwrap_or_default();
         let two_step = mailboxes.two_step(&address)?;
+        let required = mailboxes.two_step_required(&address)?;
         if let Some(fields) = body.as_object_mut() {
             fields.insert("two_step".into(), json!(two_step));
+            fields.insert("two_step_required".into(), json!(required));
             fields.insert("current_relay_revision".into(), json!(revision));
             let history: Vec<Value> = history.iter().map(test_json).collect();
             fields.insert("sender_history".into(), json!(history));
@@ -257,6 +263,27 @@ async fn reset_two_step(
     let mailboxes = dashboard.mailboxes.clone();
     let was_on = blocking(move || mailboxes.reset_two_step(&address)).await?;
     Ok(axum::Json(json!({ "two_step": false, "was_on": was_on })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequiredRequest {
+    required: bool,
+}
+
+/// The owner requires two-step sign-in for a mailbox, or stops requiring it (D-264).
+async fn require_two_step(
+    State(dashboard): State<Dashboard>,
+    headers: HeaderMap,
+    EmailPath(email): EmailPath,
+    body: Body<RequiredRequest>,
+) -> Reply {
+    authorized(&dashboard, &headers, (Need::Confirmed, true)).await?;
+    let required = body.0.required;
+    let address = mailbox_address(&email).map_err(refusal)?;
+    let mailboxes = dashboard.mailboxes.clone();
+    blocking(move || mailboxes.require_two_step(&address, required)).await?;
+    Ok(axum::Json(json!({ "two_step_required": required })).into_response())
 }
 
 #[derive(Deserialize)]

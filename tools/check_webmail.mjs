@@ -392,6 +392,35 @@ async function twoStep(connection, webmail) {
   await connection.until(`${ROWS}.length > 0`);
 }
 
+// D-264: the owner requires two-step sign-in; the user sets it up at sign-in, before any mail,
+// and cannot turn it off.
+async function requiredTwoStep(connection, webmail) {
+  await connection.click({ tag: 'button', name: 'Sign Out' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);
+  await connection.fill('Email Address', webmail.required);
+  await connection.fill('Password', webmail.password);
+  await connection.click({ tag: 'button', name: 'Sign In' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Set Up Two-Step Sign-In' && document.querySelector('.wm-offer img')?.naturalWidth > 0`);
+  assert.equal(await connection.read(`document.querySelector('.wm-shell')`), null, 'No mail before the setup');
+  await connection.screenshot('webmail-required-setup');
+  const secret = await connection.read(`document.querySelector('.wm-secret').textContent`);
+  await connection.fill('Code From the App', totp(secret));
+  await connection.click({ tag: 'button', name: 'Turn On' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Recovery Codes' && document.querySelectorAll('.wm-codes li').length === 8`);
+  await connection.click({ tag: 'button', name: 'Done' });
+  await connection.until(`document.querySelector('.wm-shell') !== null`);
+  assert.equal(await connection.read('location.pathname + location.search'), '/', 'A new user starts at the Inbox');
+  assert.equal(await connection.read(`document.querySelector('.wm-reader .alert')`), null);
+  await connection.click({ tag: 'button', name: 'Settings' });
+  await section(connection, 'Security');
+  await connection.until(`[...document.querySelectorAll('.wm-block .chip')].map(chip => chip.textContent).join() === 'Required,On'`);
+  assert.equal(await connection.read(`[...document.querySelectorAll('[role=dialog] button')].some(button => button.textContent === 'Turn Off')`), false);
+  await connection.screenshot('webmail-required-settings');
+  await connection.click({ tag: 'button', name: 'Close Settings' });
+  await connection.click({ tag: 'button', name: 'Sign Out' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);
+}
+
 async function sizes(connection) {
   for (const theme of ['light', 'dark']) {
     await connection.read(`localStorage.setItem('theme', '${theme}')`);
@@ -442,8 +471,7 @@ export async function webmailFlows(connection, fixture, violations) {
   await settings(connection);
   await twoStep(connection, webmail);
   await sizes(connection);
-  await connection.click({ tag: 'button', name: 'Sign Out' });
-  await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);
+  await requiredTwoStep(connection, webmail);
   // Only the mails' remote images may be refused, by the mail frame's own policy (that is the
   // policy at work); anything else is a fault.
   const unexpected = violations.filter(text => !(text.startsWith("Loading the image 'https://") && text.includes('"img-src data:"')));

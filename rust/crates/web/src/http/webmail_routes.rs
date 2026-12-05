@@ -52,6 +52,8 @@ pub(crate) fn routes() -> Router<Dashboard> {
     Router::new()
         .route("/api/webmail/login", post(login))
         .route("/api/webmail/login/code", post(login_code))
+        .route("/api/webmail/login/setup", post(login_setup_offer))
+        .route("/api/webmail/login/setup/enable", post(login_setup_enable))
         .route("/api/webmail/security", get(security))
         .route("/api/webmail/connection", get(connection))
         .route("/api/webmail/two-step/begin", post(begin_two_step))
@@ -117,6 +119,7 @@ fn refusal(error: WebmailError) -> ApiError {
         WebmailError::Invalid("page") => (StatusCode::BAD_REQUEST, "invalid_page"),
         WebmailError::Invalid("label") => (StatusCode::BAD_REQUEST, "invalid_label"),
         WebmailError::Invalid("two_step_on") => (StatusCode::CONFLICT, "two_step_on"),
+        WebmailError::Invalid("two_step_required") => (StatusCode::CONFLICT, "two_step_required"),
         WebmailError::Invalid("two_step_off") => (StatusCode::CONFLICT, "two_step_off"),
         WebmailError::Invalid("two_step_not_offered") => {
             (StatusCode::CONFLICT, "two_step_not_offered")
@@ -270,6 +273,9 @@ async fn login(
         Login::Code(challenge) => {
             reply(json!({ "two_step": true, "challenge": challenge.expose() }))
         }
+        Login::Setup(challenge) => {
+            reply(json!({ "two_step_setup": true, "challenge": challenge.expose() }))
+        }
     }
 }
 
@@ -295,6 +301,36 @@ async fn login_code(State(dashboard): State<Dashboard>, body: Body<CodeRequest>)
     let (token, csrf) =
         blocking(move || webmail.verify_code((&challenge, &request.code), now())).await?;
     Ok(signed_in(&token, &csrf))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChallengeOnly {
+    challenge: String,
+}
+
+/// A required setup at sign-in (D-264): the secret to add to an authenticator.
+async fn login_setup_offer(State(dashboard): State<Dashboard>, body: Body<ChallengeOnly>) -> Reply {
+    let Body(request) = body;
+    within(&request.challenge, 128)?;
+    let webmail = webmail(&dashboard)?;
+    let challenge = Secret::new(request.challenge);
+    let offer = blocking(move || webmail.setup_offer(&challenge, now())).await?;
+    reply(json!({ "secret": offer.secret, "uri": offer.uri, "qr": offer.qr }))
+}
+
+/// The first code turns it on: the recovery codes, and the user is signed in.
+async fn login_setup_enable(State(dashboard): State<Dashboard>, body: Body<CodeRequest>) -> Reply {
+    let Body(request) = body;
+    within(&request.challenge, 128)?;
+    within(&request.code, 16)?;
+    let webmail = webmail(&dashboard)?;
+    let challenge = Secret::new(request.challenge);
+    let (codes, token, csrf) =
+        blocking(move || webmail.setup_enable((&challenge, &request.code), now())).await?;
+    let body = axum::Json(json!({ "authenticated": true, "csrf": csrf, "recovery_codes": codes }))
+        .into_response();
+    Ok(with_cookie(body, token.expose(), COOKIE_SECONDS))
 }
 
 async fn security(user: User) -> Reply {

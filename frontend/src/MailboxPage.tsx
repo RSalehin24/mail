@@ -1,7 +1,7 @@
 import { Forwarding } from './Forwarding';
 import { useCallback, useEffect, useState } from 'react';
 import { LoadingState } from './PageState';
-import { Alert, Button, Tabs } from './kit';
+import { Alert, Button, Switch, Tabs } from './kit';
 import { ApiError, api, cached, type Authorize, type Mailbox, type Notify } from './api';
 import { MailboxDetails } from './MailboxDetails';
 import { ClientConfig, PasswordDialog } from './MailboxDialogs';
@@ -55,6 +55,11 @@ export function MailboxPage({ encodedEmail, tab, authorize, notify }: {
         <Section title="Password" action={<Button onClick={() => setDialog('password')}>Change password</Button>}/>
         <Section title="Two-Step Sign-In" action={<div className="row">
           <StatusDot tone={mailbox.two_step ? 'success' : 'neutral'} label={mailbox.two_step ? 'On' : 'Off'}/>
+          <Switch label="Require" checked={!!mailbox.two_step_required}
+            onChange={required => authorize(async () => {
+              await api(`/accounts/${encodeURIComponent(mailbox.email)}/two-step/required`, { required });
+              notify(required ? 'Two-step sign-in required.' : 'Two-step sign-in no longer required.'); void load();
+            })}/>
           {mailbox.two_step && <Button kind="danger" onClick={() => setDialog('two-step')}>Reset Two-Step</Button>}
         </div>}/>
         <section className="panel"><Forwarding mailbox={mailbox.email} authorize={authorize} notify={notify}/></section>

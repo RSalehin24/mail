@@ -18,7 +18,7 @@ const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'appearance', label: 'Appearance', icon: 'SettingsOutlined' },
 ];
 
-interface Security { two_step: boolean; recovery_codes_left: number; app_passwords: { id: number; name: string; created: number; last_used: number | null }[] }
+interface Security { two_step: boolean; required: boolean; recovery_codes_left: number; app_passwords: { id: number; name: string; created: number; last_used: number | null }[] }
 interface Endpoint { protocol: string; host: string; port: number; security: string; username: string }
 interface Connection { incoming: Endpoint; outgoing: Endpoint; app_passwords: boolean }
 
@@ -140,8 +140,11 @@ function TwoStepBlock({ security, reload, notify }: { security: Security; reload
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[]>([]);
   const action = useAction(notify);
-  const status = <span className={security.two_step ? 'chip tone-success' : 'chip tone-neutral'}>
-    <Icon name={security.two_step ? 'CheckCircleOutlineRounded' : 'ShieldOutlined'} size={16}/>{security.two_step ? 'On' : 'Off'}
+  const status = <span className="row">
+    {security.required && <Tooltip title="Your administrator requires it"><span className="chip tone-warning"><Icon name="LockOutlined" size={16}/>Required</span></Tooltip>}
+    <span className={security.two_step ? 'chip tone-success' : 'chip tone-neutral'}>
+      <Icon name={security.two_step ? 'CheckCircleOutlineRounded' : 'ShieldOutlined'} size={16}/>{security.two_step ? 'On' : 'Off'}
+    </span>
   </span>;
   if (codes.length) {
     return <Block title="Two-Step Sign-In" status={status}>
@@ -185,13 +188,13 @@ function TwoStepBlock({ security, reload, notify }: { security: Security; reload
       : <div className="row">
         {security.two_step
           ? <><Button icon="KeyOutlined" onClick={() => setAsking('codes')}>New Recovery Codes</Button>
-            <Button kind="danger" onClick={() => setAsking('off')}>Turn Off</Button></>
+            {!security.required && <Button kind="danger" onClick={() => setAsking('off')}>Turn Off</Button>}</>
           : <Button kind="primary" icon="ShieldOutlined" onClick={() => setAsking('on')}>Turn On</Button>}
       </div>}
   </Block>;
 }
 
-function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
   const text = codes.join('\n');
   return <div className="stack">
     <Alert tone="warning">Shown once. Each code signs in once without the app.</Alert>

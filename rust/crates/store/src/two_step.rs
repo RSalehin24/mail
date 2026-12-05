@@ -173,6 +173,36 @@ impl Store {
         )? == 1)
     }
 
+    /// Whether the owner requires two-step sign-in for the account (D-264).
+    pub fn two_step_required(&self, account: AccountId) -> Result<bool, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT two_step_required FROM accounts WHERE id = ?1",
+                [account.0],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?
+            == 1)
+    }
+
+    /// The owner requires (or stops requiring) two-step sign-in for the mailbox at `address`.
+    pub fn set_two_step_required(
+        &mut self,
+        address: &Address,
+        required: bool,
+    ) -> Result<(), StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE accounts SET two_step_required = ?2 WHERE address = ?1",
+            params![address.as_str(), i64::from(required)],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     /// Keeps an app password (its hash) for the account; returns its id.
     pub fn create_app_password(
         &mut self,

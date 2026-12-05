@@ -726,3 +726,27 @@ fn label_counts_count_the_accounts_labelled_mail() {
     counts.sort_unstable();
     assert_eq!(counts, [(busy, 2), (quiet, 0)]);
 }
+
+#[test]
+fn the_owner_requires_two_step_for_a_mailbox() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let me = address("mail@rsalehin24.me");
+    assert!(!fixture.store.two_step_required(account).expect("read"));
+    fixture
+        .store
+        .set_two_step_required(&me, true)
+        .expect("require");
+    assert!(fixture.store.two_step_required(account).expect("read"));
+    fixture
+        .store
+        .set_two_step_required(&me, false)
+        .expect("release");
+    assert!(!fixture.store.two_step_required(account).expect("read"));
+    assert!(matches!(
+        fixture
+            .store
+            .set_two_step_required(&address("nobody@rsalehin24.me"), true),
+        Err(StoreError::NotFound)
+    ));
+}

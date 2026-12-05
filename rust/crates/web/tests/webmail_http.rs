@@ -1745,3 +1745,106 @@ async fn two_step_sign_in_codes_app_passwords_and_the_owners_reset() {
         plain.body
     );
 }
+
+/// D-264: the owner requires two-step sign-in; the next sign-in sets it up before any mail, it
+/// cannot be turned off, and after the owner's reset the setup comes again.
+#[tokio::test]
+async fn a_required_two_step_is_set_up_at_sign_in_and_cannot_be_turned_off() {
+    let site = Site::new("webmail-two-step-required");
+    site.mailbox("mail@rsalehin24.me");
+    let address = Address::parse("mail@rsalehin24.me").expect("address");
+    site.mailboxes
+        .require_two_step(&address, true)
+        .expect("require");
+    let first = login_reply(&site, PASSWORD).await;
+    assert!(
+        first.header("set-cookie").is_none(),
+        "no session before the setup"
+    );
+    let challenge = first
+        .json()
+        .pointer("/challenge")
+        .and_then(Value::as_str)
+        .expect("challenge")
+        .to_owned();
+    assert_eq!(first.json().pointer("/two_step_setup"), Some(&json!(true)));
+    let offer = site
+        .send(&Request::new(
+            "POST",
+            "/api/webmail/login/setup",
+            Some(json!({ "challenge": challenge })),
+        ))
+        .await
+        .json();
+    let secret = offer
+        .pointer("/secret")
+        .and_then(Value::as_str)
+        .expect("secret")
+        .to_owned();
+    let enable = |code: String| {
+        Request::new(
+            "POST",
+            "/api/webmail/login/setup/enable",
+            Some(json!({ "challenge": challenge, "code": code })),
+        )
+    };
+    site.send(&enable("000000".to_owned()))
+        .await
+        .assert_error(401, "authentication_failed");
+    let done = site.send(&enable(totp(&secret, 0))).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(
+        done.json()
+            .pointer("/recovery_codes")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(8)
+    );
+    let cookie = done.header("set-cookie").expect("cookie").to_owned();
+    let signed = Signed {
+        token: cookie
+            .split(';')
+            .next()
+            .and_then(|pair| pair.strip_prefix("__Host-webmail="))
+            .expect("token")
+            .to_owned(),
+        csrf: done
+            .json()
+            .pointer("/csrf")
+            .and_then(Value::as_str)
+            .expect("csrf")
+            .to_owned(),
+    };
+    let security = site
+        .call(&signed, "GET", "/api/webmail/security", None)
+        .await
+        .json();
+    assert_eq!(
+        (security.pointer("/two_step"), security.pointer("/required")),
+        (Some(&json!(true)), Some(&json!(true)))
+    );
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/two-step/disable",
+        Some(json!({ "password": PASSWORD })),
+    )
+    .await
+    .assert_error(409, "two_step_required");
+    // A setup challenge is not a code challenge, nor the other way round.
+    site.send(&Request::new(
+        "POST",
+        "/api/webmail/login/code",
+        Some(json!({ "challenge": challenge, "code": "123456" })),
+    ))
+    .await
+    .assert_error(401, "authentication_required");
+
+    assert!(site.mailboxes.reset_two_step(&address).expect("reset"));
+    let again = login_reply(&site, PASSWORD).await.json();
+    assert_eq!(
+        again.pointer("/two_step_setup"),
+        Some(&json!(true)),
+        "the reset leads to the setup again"
+    );
+}

@@ -345,3 +345,28 @@ async fn the_owner_resets_a_mailboxs_two_step_sign_in_after_confirming() {
         .await
         .assert_error(404, "account_not_found");
 }
+
+/// D-264: the owner requires two-step sign-in for a mailbox (confirmed with the master password).
+#[tokio::test]
+async fn the_owner_requires_two_step_after_confirming() {
+    let (client, session, codes) = signed_in().await;
+    let email = "required@rsalehin24.me";
+    let created = client
+        .post_in(&session, "/api/accounts/create", create_body(ID_1, email))
+        .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let path = format!("/api/accounts/{email}/two-step/required");
+    client
+        .post_in(&session, &path, json!({ "required": true }))
+        .await
+        .assert_error(403, "password_confirmation_required");
+    reauth(&client, &session, codes.get(1).expect("code")).await;
+    let required = client
+        .post_in(&session, &path, json!({ "required": true }))
+        .await;
+    assert_eq!(required.status, 200, "{}", required.body);
+    let details = client
+        .get_in(&session, &format!("/api/accounts/{email}"))
+        .await;
+    assert_eq!(details.json().get("two_step_required"), Some(&json!(true)));
+}
