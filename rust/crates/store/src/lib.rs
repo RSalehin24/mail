@@ -31,6 +31,7 @@ mod site;
 mod snapshot;
 mod store;
 mod webmail;
+mod webmail_uploads;
 
 pub use accounts::AccountId;
 pub use admin::{Admin, Expiring, Initialization};
@@ -56,6 +57,7 @@ pub use site::{BackupSettings, SiteSettings};
 pub use snapshot::{DATABASE_FILE, referenced_files, snapshot_database};
 pub use store::{RepairReport, Store};
 pub use webmail::{FolderCounts, IndexEntry, Listed, Page, SearchText, WebmailSession};
+pub use webmail_uploads::Upload;
 
 #[cfg(test)]
 mod backup_catalog_tests;

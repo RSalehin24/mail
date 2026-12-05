@@ -87,6 +87,11 @@ The page talks to the store through a small JSON API, not IMAP.
    Trash, then for good); labels (create, rename, delete, add, remove); compose, reply,
    forward, drafts, attachments (size cap = submission's), sending through the same queue and
    From check as SMTP submission, with a copy in Sent; live updates by server-sent events.
+   Built as `/api/webmail/...` (D-251): `login`, `logout`, `session`, `mailbox`, `events`,
+   `messages` (`?folder=`, `?label=` or `?q=`), `messages/{id}` (GET, PATCH flags, DELETE),
+   `messages/{id}/html`, `messages/{id}/move`, `messages/{id}/attachments/{n}`,
+   `messages/{id}/labels/{label}` (PUT, DELETE), `labels`, `labels/{id}`, `send`, `drafts`,
+   `uploads` (raw bytes, D-252; `send` and `drafts` take upload ids as `attachments`).
 5. **UI:** the same design system, a three-pane layout on desktop (folders, list, message),
    one pane at a time on phones.
 

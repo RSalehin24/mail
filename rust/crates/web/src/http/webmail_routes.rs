@@ -14,10 +14,12 @@ use mailadmin_store::AccountId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::boundary::{UPLOAD_LIMIT, UPLOAD_PATH};
 use super::error::ApiError;
 use super::server::ClientAddress;
 use super::state::{Body, Dashboard, now, within};
-use crate::webmail::{Source, Webmail, WebmailError};
+use super::webmail_events::Events;
+use crate::webmail::{Composed, Source, Webmail, WebmailError};
 
 /// The webmail's session cookie: host-only on `mail.<domain>`, never readable by scripts.
 const COOKIE: &str = "__Host-webmail";
@@ -28,6 +30,8 @@ const COOKIE_SECONDS: i64 = 12 * 60 * 60;
 const RETRY_SECONDS: u64 = 60;
 const DEFAULT_PAGE: i64 = 50;
 const MAX_SEARCH_CHARACTERS: usize = 256;
+const MAX_SUBJECT_CHARACTERS: usize = 998;
+const MAX_ADDRESS_CHARACTERS: usize = 256;
 /// An HTML body may only style itself and show embedded images; it runs nothing, loads
 /// nothing and can only be framed by the webmail.
 const HTML_POLICY: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; \
@@ -43,6 +47,7 @@ pub(crate) fn routes() -> Router<Dashboard> {
         .route("/api/webmail/logout", post(logout))
         .route("/api/webmail/session", get(session))
         .route("/api/webmail/mailbox", get(mailbox))
+        .route("/api/webmail/events", get(events))
         .route("/api/webmail/messages", get(list))
         .route(
             "/api/webmail/messages/{id}",
@@ -58,6 +63,9 @@ pub(crate) fn routes() -> Router<Dashboard> {
             "/api/webmail/messages/{id}/labels/{label}",
             put(label_on).delete(label_off),
         )
+        .route("/api/webmail/send", post(send))
+        .route("/api/webmail/drafts", post(save_draft))
+        .route(UPLOAD_PATH, post(upload))
         .route("/api/webmail/labels", post(create_label))
         .route(
             "/api/webmail/labels/{label}",
@@ -82,8 +90,17 @@ fn refusal(error: WebmailError) -> ApiError {
         WebmailError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         WebmailError::Invalid("page") => (StatusCode::BAD_REQUEST, "invalid_page"),
         WebmailError::Invalid("label") => (StatusCode::BAD_REQUEST, "invalid_label"),
+        WebmailError::Invalid("recipient") => (StatusCode::BAD_REQUEST, "invalid_recipient"),
+        WebmailError::Invalid("upload_type") => (StatusCode::BAD_REQUEST, "invalid_upload_type"),
+        WebmailError::Invalid("uploads_too_large") => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "uploads_too_large")
+        }
         WebmailError::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unreadable_message"),
         WebmailError::LabelExists => (StatusCode::CONFLICT, "label_exists"),
+        WebmailError::NotSent(code @ ("sending_limit" | "try_later")) => {
+            return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code).retry_after(RETRY_SECONDS);
+        }
+        WebmailError::NotSent(code) => (StatusCode::UNPROCESSABLE_ENTITY, code),
         WebmailError::Internal => return ApiError::INTERNAL_ERROR,
     };
     ApiError::new(status, code)
@@ -233,6 +250,16 @@ async fn session(user: User) -> Reply {
     } = user;
     let address = blocking(move || webmail.address(account)).await?;
     reply(json!({ "authenticated": true, "address": address, "csrf": csrf }))
+}
+
+/// Server-sent events: `changed` whenever mail changed (see `webmail_events`).
+async fn events(user: User) -> Reply {
+    let body = axum::body::Body::new(Events::new(user.webmail.listen()));
+    let headers = [
+        (header::CONTENT_TYPE, "text/event-stream"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok((headers, body).into_response())
 }
 
 async fn mailbox(user: User) -> Reply {
@@ -394,6 +421,99 @@ async fn delete(user: User, Ids(id): Ids<i64>) -> Reply {
     } = user;
     blocking(move || webmail.delete(account, id)).await?;
     reply(json!({ "deleted": true }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComposeRequest {
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    text: String,
+    in_reply_to: Option<i64>,
+    forward: Option<i64>,
+    draft: Option<i64>,
+    #[serde(default)]
+    draft_attachments: Vec<usize>,
+    #[serde(default)]
+    attachments: Vec<i64>,
+}
+
+impl ComposeRequest {
+    /// The body limit bounds the text; each address and the subject are bounded here.
+    fn composed(self) -> Result<Composed, ApiError> {
+        within(&self.subject, MAX_SUBJECT_CHARACTERS)?;
+        for address in self.to.iter().chain(&self.cc).chain(&self.bcc) {
+            within(address, MAX_ADDRESS_CHARACTERS)?;
+        }
+        Ok(Composed {
+            to: self.to,
+            cc: self.cc,
+            bcc: self.bcc,
+            subject: self.subject,
+            text: self.text,
+            in_reply_to: self.in_reply_to,
+            forward: self.forward,
+            draft: self.draft,
+            draft_attachments: self.draft_attachments,
+            attachments: self.attachments,
+        })
+    }
+}
+
+async fn send(user: User, body: Body<ComposeRequest>) -> Reply {
+    let composed = body.0.composed()?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let sent = blocking(move || webmail.send(account, &composed)).await?;
+    reply(json!({ "sent": true, "copy": sent }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadQuery {
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "type")]
+    content_type: String,
+}
+
+/// A file for a message being written: the raw bytes, its name and type in the query.
+async fn upload(
+    user: User,
+    query: Result<Query<UploadQuery>, QueryRejection>,
+    body: axum::body::Bytes,
+) -> Reply {
+    let Query(query) = query.map_err(|_| ApiError::INVALID_REQUEST)?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let size = body.len();
+    let id = blocking(move || {
+        webmail.upload(
+            account,
+            (&query.name, &query.content_type),
+            (Vec::from(body), UPLOAD_LIMIT),
+        )
+    })
+    .await?;
+    reply(json!({ "id": id, "size": size }))
+}
+
+async fn save_draft(user: User, body: Body<ComposeRequest>) -> Reply {
+    let composed = body.0.composed()?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let id = blocking(move || webmail.save_draft(account, &composed)).await?;
+    reply(json!({ "id": id }))
 }
 
 #[derive(Deserialize)]

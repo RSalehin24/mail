@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mailadmin_auth::PasswordHasher;
-use mailadmin_core::Secret;
+use mailadmin_core::{Address, Secret};
 use mailadmin_net::{Answer, DomainDns, HttpsClient, Lookup};
-use mailadmin_net::{SignIn, TlsSource};
+use mailadmin_net::{
+    Changes, RateLimits, SignIn, Storage, Submission, SubmissionSettings, TlsSource,
+};
 use mailadmin_store::{RelayChange, Store};
 use mailadmin_web::backups::BackupsDesk;
 use mailadmin_web::dns_setup::{DnsSetup, SetupParts};
@@ -28,7 +30,7 @@ use mailadmin_web::recovery::RecoveryDesk;
 use mailadmin_web::relay::SavedRelaySource;
 use mailadmin_web::relay_desk::{DeskParts, QUOTA_LIMITS, RelayDesk};
 use mailadmin_web::sign_in::Authenticator;
-use mailadmin_web::webmail::Webmail;
+use mailadmin_web::webmail::{Webmail, WebmailParts};
 use mailadmin_web::{SecretKeys, issue_setup_token};
 use rustls::ClientConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -240,11 +242,7 @@ fn over(
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
-        webmail: Some(Webmail::new(
-            Arc::clone(&store),
-            Arc::clone(&keys),
-            SignIn::new(Arc::clone(&store), hasher),
-        )),
+        webmail: Some(webmail(directory, (&store, &keys), hasher)),
     };
     Parts {
         dashboard,
@@ -252,6 +250,35 @@ fn over(
         keys,
         dns,
     }
+}
+
+/// The webmail over the test store, sending through a real submission into the store.
+fn webmail(
+    directory: &Path,
+    (store, keys): (&Arc<Mutex<Store>>, &Arc<SecretKeys>),
+    hasher: Arc<PasswordHasher>,
+) -> Webmail {
+    let sign_in = SignIn::new(Arc::clone(store), hasher);
+    let changes = Changes::new();
+    let storage = Storage {
+        store: Arc::clone(store),
+        spool_directory: &directory.join("spool"),
+        changes: changes.clone(),
+    };
+    let settings = SubmissionSettings {
+        hostname: HOST.to_owned(),
+        postmaster: Address::parse(&format!("mail@{DOMAIN}")).expect("postmaster"),
+        rate: RateLimits::default(),
+    };
+    let submission = Submission::new(storage, sign_in.clone(), settings).expect("submission");
+    Webmail::new(WebmailParts {
+        store: Arc::clone(store),
+        keys: Arc::clone(keys),
+        sign_in,
+        submission,
+        changes,
+        hostname: HOST.to_owned(),
+    })
 }
 
 pub const HOST: &str = "mail.example.org";

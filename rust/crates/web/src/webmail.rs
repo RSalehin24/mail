@@ -3,20 +3,24 @@
 //! they read their folders, lists, messages, attachments and labels, and change flags, move,
 //! delete and label. Every message and folder is checked to be the signed-in account's.
 
+mod compose;
+
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mail_parser::MessageParser;
 use mailadmin_core::{Address, Secret};
-use mailadmin_net::{Refusal, SignIn};
+use mailadmin_net::{Changes, Refusal, SignIn, Submission};
 use mailadmin_store::{
-    AccountId, Flags, FolderId, Listed, Page, Store, StoreError, WebmailSession,
+    AccountId, Flags, FolderId, Listed, Page, Store, StoreError, Upload, WebmailSession,
 };
 use serde_json::{Value, json};
 
 use crate::SecretKeys;
 use crate::mail_index::index_pending;
 use crate::sign_in::random_token;
+
+pub use compose::Composed;
 
 const SESSION_PURPOSE: &str = "webmail-session";
 const CSRF_PURPOSE: &str = "webmail-csrf";
@@ -28,6 +32,10 @@ const INDEX_BEFORE_LIST: i64 = 32;
 const MAX_PAGE: i64 = 100;
 const MAX_LABEL_LENGTH: usize = 64;
 const TRASH: &str = "\\Trash";
+/// Uploads not used within a day are cleared.
+const UPLOAD_SECONDS: i64 = 24 * 60 * 60;
+const MAX_UPLOAD_NAME: usize = 255;
+const MAX_TYPE_PART: usize = 63;
 
 /// Why a webmail request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +58,9 @@ pub enum WebmailError {
     /// A label of that name exists.
     #[error("label exists")]
     LabelExists,
+    /// Sending was refused; the code names why (`recipient_refused`, `sending_limit`, ...).
+    #[error("not sent: {0}")]
+    NotSent(&'static str),
     /// The store, keys or the password check failed.
     #[error("internal error")]
     Internal,
@@ -76,22 +87,45 @@ pub enum Source {
     Search(String),
 }
 
+/// What the webmail shares with the rest of the server.
+#[derive(Debug, Clone)]
+pub struct WebmailParts {
+    /// The mail store.
+    pub store: Arc<Mutex<Store>>,
+    /// Keys for session digests and CSRF tokens.
+    pub keys: Arc<SecretKeys>,
+    /// The mail listeners' password check and throttle.
+    pub sign_in: SignIn,
+    /// Port 587's checks, rate and queue, for sending.
+    pub submission: Submission,
+    /// Raised after the webmail changes mail, so IMAP clients waiting in `IDLE` hear of it.
+    pub changes: Changes,
+    /// The server's name, for new `Message-ID`s.
+    pub hostname: String,
+}
+
 /// The webmail's work.
 #[derive(Debug, Clone)]
 pub struct Webmail {
     store: Arc<Mutex<Store>>,
     keys: Arc<SecretKeys>,
     sign_in: SignIn,
+    submission: Submission,
+    changes: Changes,
+    hostname: Arc<str>,
 }
 
 impl Webmail {
-    /// Webmail over the shared store, keys and sign-in.
+    /// Webmail over the parts it shares with the server.
     #[must_use]
-    pub fn new(store: Arc<Mutex<Store>>, keys: Arc<SecretKeys>, sign_in: SignIn) -> Self {
+    pub fn new(parts: WebmailParts) -> Self {
         Self {
-            store,
-            keys,
-            sign_in,
+            store: parts.store,
+            keys: parts.keys,
+            sign_in: parts.sign_in,
+            submission: parts.submission,
+            changes: parts.changes,
+            hostname: parts.hostname.into(),
         }
     }
 
@@ -118,10 +152,19 @@ impl Webmail {
             last_activity: now,
             absolute_expiry: now + ABSOLUTE_SECONDS,
         };
-        self.lock()?
-            .create_webmail_session(&self.digest(&token), &session, now)?;
+        let mut store = self.lock()?;
+        // Sessions nobody came back to are cleared here, so their rows do not pile up.
+        store.end_stale_webmail_sessions(now, now - IDLE_SECONDS)?;
+        store.create_webmail_session(&self.digest(&token), &session, now)?;
+        drop(store);
         let csrf = self.csrf_token(&token);
         Ok((token, csrf))
+    }
+
+    /// Hears every change to mail on the server, for the live updates.
+    #[must_use]
+    pub fn listen(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.listen()
     }
 
     /// The address of the signed-in account.
@@ -204,7 +247,12 @@ impl Webmail {
                 owned_folder(&store, account, *folder)?;
                 store.folder_page(FolderId(*folder), (offset, limit))?
             }
-            Source::Label(label) => store.label_page((account, *label), (offset, limit))?,
+            Source::Label(label) => {
+                if !store.labels(account)?.iter().any(|(id, _)| id == label) {
+                    return Err(WebmailError::NotFound);
+                }
+                store.label_page((account, *label), (offset, limit))?
+            }
             Source::Search(query) => store.search_page(account, query, (offset, limit))?,
         };
         Ok(page_json(&page))
@@ -249,6 +297,7 @@ impl Webmail {
             "from": addresses(message.from()),
             "to": addresses(message.to()),
             "cc": addresses(message.cc()),
+            "bcc": addresses(message.bcc()),
             "subject": message.subject().unwrap_or_default(),
             "date": message.date().map(|date| date.to_timestamp()),
             "message_id": message.message_id(),
@@ -314,7 +363,9 @@ impl Webmail {
                 None => {}
             }
         }
-        Ok(store.set_flags(folder, uid, flags)?)
+        store.set_flags(folder, uid, flags)?;
+        self.announce();
+        Ok(())
     }
 
     /// Moves a message to another of the account's folders.
@@ -325,6 +376,7 @@ impl Webmail {
         if from.0 != folder {
             store.move_messages(from, &[uid], FolderId(folder))?;
         }
+        self.announce();
         Ok(())
     }
 
@@ -343,7 +395,31 @@ impl Webmail {
             }
             _ => store.remove(from, uid)?,
         }
+        self.announce();
         Ok(())
+    }
+
+    /// Keeps a file the user attaches to mail not yet sent; returns its id. Uploads older
+    /// than a day are cleared first; the account's uploads together stay under `limit` bytes.
+    pub fn upload(
+        &self,
+        account: AccountId,
+        (name, content_type): (&str, &str),
+        (bytes, limit): (Vec<u8>, usize),
+    ) -> Result<i64, WebmailError> {
+        let upload = Upload {
+            name: upload_name(name),
+            content_type: upload_type(content_type)?,
+            bytes,
+        };
+        let now = crate::http::now();
+        let mut store = self.lock()?;
+        store.remove_old_uploads(now - UPLOAD_SECONDS)?;
+        let held = usize::try_from(store.uploaded_bytes(account)?).unwrap_or(usize::MAX);
+        if held.saturating_add(upload.bytes.len()) > limit {
+            return Err(WebmailError::Invalid("uploads_too_large"));
+        }
+        Ok(store.save_upload(account, &upload, now)?)
     }
 
     /// A new label for the account.
@@ -360,9 +436,10 @@ impl Webmail {
         name: Option<&str>,
     ) -> Result<(), WebmailError> {
         let name = name.map(label_name).transpose()?;
-        Ok(self
-            .lock()?
-            .change_label((account, label), name.as_deref())?)
+        self.lock()?
+            .change_label((account, label), name.as_deref())?;
+        self.announce();
+        Ok(())
     }
 
     /// Puts a message under one of the account's labels, or takes it off.
@@ -372,13 +449,21 @@ impl Webmail {
         (id, label): (i64, i64),
         on: bool,
     ) -> Result<(), WebmailError> {
-        Ok(self.lock()?.set_label((account, label), id, on)?)
+        self.lock()?.set_label((account, label), id, on)?;
+        self.announce();
+        Ok(())
     }
 
     fn read(&self, account: AccountId, id: i64) -> Result<Vec<u8>, WebmailError> {
         let store = self.lock()?;
         let (folder, uid) = owned_message(&store, account, id)?;
         Ok(store.read(folder, uid)?)
+    }
+
+    /// Tells IMAP clients waiting in `IDLE` (and the webmail's own live updates) that mail
+    /// changed.
+    fn announce(&self) {
+        self.changes.announce();
     }
 
     fn digest(&self, token: &Secret<String>) -> String {
@@ -411,6 +496,46 @@ fn owned_folder(store: &Store, account: AccountId, folder: i64) -> Result<(), We
         Ok(())
     } else {
         Err(WebmailError::NotFound)
+    }
+}
+
+/// A file name on one line, at most 255 characters; none given is `attachment`.
+fn upload_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_UPLOAD_NAME)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "attachment".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// A media type `type/subtype` of token characters; none given is opaque bytes.
+pub(crate) fn upload_type(content_type: &str) -> Result<String, WebmailError> {
+    let content_type = content_type.trim().to_ascii_lowercase();
+    if content_type.is_empty() {
+        return Ok("application/octet-stream".to_owned());
+    }
+    let token = |part: &str| {
+        !part.is_empty()
+            && part.len() <= MAX_TYPE_PART
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&byte))
+    };
+    match content_type.split_once('/') {
+        Some((kind, subtype)) if token(kind) && token(subtype) => Ok(content_type),
+        _ => Err(WebmailError::Invalid("upload_type")),
     }
 }
 
@@ -465,4 +590,35 @@ fn listed_json(listed: &Listed) -> Value {
         "starred": listed.flags.contains(Flags::FLAGGED),
         "size": listed.size,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_names_stay_on_one_line_and_types_are_checked() {
+        assert_eq!(upload_name("  "), "attachment");
+        assert_eq!(upload_name("a\r\nb.txt"), "a  b.txt");
+        assert_eq!(upload_name(&"x".repeat(300)).len(), MAX_UPLOAD_NAME);
+        assert_eq!(upload_type(""), Ok("application/octet-stream".to_owned()));
+        assert_eq!(upload_type("Image/PNG"), Ok("image/png".to_owned()));
+        assert_eq!(
+            upload_type("application/vnd.ms-excel"),
+            Ok("application/vnd.ms-excel".to_owned())
+        );
+        for refused in [
+            "text",
+            "text/",
+            "/plain",
+            "text/plain; x=1",
+            "text/pl ain\r\n",
+        ] {
+            assert_eq!(
+                upload_type(refused),
+                Err(WebmailError::Invalid("upload_type")),
+                "{refused}"
+            );
+        }
+    }
 }

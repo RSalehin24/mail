@@ -220,6 +220,35 @@ fn sessions_are_kept_touched_and_ended() {
 }
 
 #[test]
+fn stale_sessions_are_cleared_and_live_ones_kept() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    for (hash, last_activity, absolute_expiry) in [
+        ("idle", NOW - 100, NOW + 100),
+        ("old", NOW, NOW),
+        ("live", NOW, NOW + 100),
+    ] {
+        let session = WebmailSession {
+            account,
+            last_activity,
+            absolute_expiry,
+        };
+        fixture
+            .store
+            .create_webmail_session(hash, &session, NOW)
+            .expect("create");
+    }
+    fixture
+        .store
+        .end_stale_webmail_sessions(NOW, NOW - 50)
+        .expect("clear");
+    for (hash, kept) in [("idle", false), ("old", false), ("live", true)] {
+        let found = fixture.store.webmail_session(hash).expect("read");
+        assert_eq!(found.is_some(), kept, "{hash}");
+    }
+}
+
+#[test]
 fn a_new_password_ends_the_accounts_sessions_and_the_address_is_known() {
     let mut fixture = fixture();
     let account = account(&fixture);
@@ -300,4 +329,50 @@ fn a_label_is_a_keyword_and_moves_with_its_message() {
             .total,
         1
     );
+}
+
+#[test]
+fn uploads_belong_to_one_account_and_are_cleared() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let other = fixture
+        .store
+        .create_account(&address("other@rsalehin24.me"), NOW)
+        .expect("account");
+    let upload = crate::Upload {
+        name: "notes.txt".to_owned(),
+        content_type: "text/plain".to_owned(),
+        bytes: b"hello".to_vec(),
+    };
+    let first = fixture
+        .store
+        .save_upload(account, &upload, NOW)
+        .expect("save");
+    let second = fixture
+        .store
+        .save_upload(account, &upload, NOW + 10)
+        .expect("save");
+    assert_eq!(fixture.store.upload(account, first).expect("read"), upload);
+    assert!(matches!(
+        fixture.store.upload(other, first),
+        Err(StoreError::NotFound)
+    ));
+    assert_eq!(fixture.store.uploaded_bytes(account).expect("sum"), 10);
+    assert_eq!(fixture.store.uploaded_bytes(other).expect("sum"), 0);
+
+    fixture
+        .store
+        .remove_uploads(other, &[first])
+        .expect("remove");
+    assert!(
+        fixture.store.upload(account, first).is_ok(),
+        "not theirs to remove"
+    );
+    fixture
+        .store
+        .remove_uploads(account, &[first])
+        .expect("remove");
+    assert!(fixture.store.upload(account, first).is_err());
+    fixture.store.remove_old_uploads(NOW + 11).expect("clear");
+    assert!(fixture.store.upload(account, second).is_err());
 }

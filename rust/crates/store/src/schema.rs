@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     SITE_SCHEMA,
     SETUP_FINISHED_SCHEMA,
     WEBMAIL_SCHEMA,
+    WEBMAIL_UPLOADS_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -383,6 +384,20 @@ CREATE TABLE webmail_sessions (
 );
 ";
 
+/// Files a webmail user attached to mail not yet sent (R9 10.4): kept until sent, saved as a
+/// draft, or a day old; they go with their account.
+const WEBMAIL_UPLOADS_SCHEMA: &str = "
+CREATE TABLE webmail_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    bytes BLOB NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX webmail_uploads_account ON webmail_uploads (account_id);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -428,7 +443,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 15);
+        assert_eq!(read("PRAGMA user_version"), 16);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

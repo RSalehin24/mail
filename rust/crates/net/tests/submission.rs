@@ -40,7 +40,24 @@ struct Server {
 async fn start(rate: RateLimits) -> Server {
     let directory = tempfile::tempdir().expect("directory");
     let data = directory.path().join("data");
-    let mut store = open_store(&data);
+    let (submission, store) = submission(&data, rate);
+    let pair = certificate(directory.path(), "mail.example.org");
+    let tls = Arc::new(TlsSource::from_pem(&pair.chain, &pair.key).expect("tls"));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let server = SmtpServer::new(smtp_settings(), submission, Some(tls));
+    tokio::spawn(server.serve(listener, std::future::pending()));
+    Server {
+        directory,
+        address,
+        store,
+        connector: connector(&pair.chain, &rustls::version::TLS13),
+    }
+}
+
+/// Submission over a new store in `data`, where `mail@rsalehin24.me` has the test password.
+fn submission(data: &std::path::Path, rate: RateLimits) -> (Submission, Arc<Mutex<Store>>) {
+    let mut store = open_store(data);
     let hasher = Arc::new(PasswordHasher::new());
     let hash = hasher
         .hash(&Secret::new(PASSWORD.to_owned()))
@@ -48,8 +65,6 @@ async fn start(rate: RateLimits) -> Server {
     let me = Address::parse("mail@rsalehin24.me").expect("address");
     store.set_password_hash(&me, &hash, 1).expect("password");
     let store = Arc::new(Mutex::new(store));
-    let pair = certificate(directory.path(), "mail.example.org");
-    let tls = Arc::new(TlsSource::from_pem(&pair.chain, &pair.key).expect("tls"));
     let storage = Storage {
         store: Arc::clone(&store),
         spool_directory: &data.join("spool"),
@@ -62,16 +77,7 @@ async fn start(rate: RateLimits) -> Server {
     };
     let sign_in = SignIn::new(Arc::clone(&store), hasher);
     let submission = Submission::new(storage, sign_in, settings).expect("submission");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("address");
-    let server = SmtpServer::new(smtp_settings(), submission, Some(tls));
-    tokio::spawn(server.serve(listener, std::future::pending()));
-    Server {
-        directory,
-        address,
-        store,
-        connector: connector(&pair.chain, &rustls::version::TLS13),
-    }
+    (submission, store)
 }
 
 fn smtp_settings() -> SmtpSettings {
@@ -339,4 +345,54 @@ async fn a_rule_and_its_destination_named_together_send_one_copy() {
             .len(),
         1
     );
+}
+
+#[test]
+fn the_webmail_submits_through_the_same_checks_as_port_587() {
+    let directory = tempfile::tempdir().expect("directory");
+    let (submission, store) = submission(&directory.path().join("data"), RateLimits::default());
+    let me = Address::parse("mail@rsalehin24.me").expect("address");
+    let message =
+        b"From: mail@rsalehin24.me\r\nTo: friend@example.com\r\nSubject: hi\r\n\r\nhello\r\n";
+    let recipients = [
+        "friend@example.com".to_owned(),
+        "mail@rsalehin24.me".to_owned(),
+    ];
+
+    submission
+        .submit(&me, &recipients, message)
+        .expect("submitted");
+    let mut store = store.lock().expect("store");
+    let queued = store.due_outbound(i64::MAX - 1, 10).expect("due").rows;
+    assert_eq!(queued.len(), 1);
+    let local = inbox_messages(&store, "mail@rsalehin24.me").concat();
+    let text = String::from_utf8(local).expect("text");
+    assert!(
+        text.contains("Message-ID: <") && text.contains("Date: "),
+        "completed as on port 587: {text}"
+    );
+    drop(store);
+
+    let forged = b"From: other@example.com\r\n\r\nhello\r\n";
+    let refused = submission
+        .submit(&me, &recipients, forged)
+        .expect_err("forged");
+    assert_eq!(refused.code(), 553);
+    let unknown = ["nobody@rsalehin24.me".to_owned()];
+    let refused = submission
+        .submit(&me, &unknown, message)
+        .expect_err("unknown");
+    assert_eq!(refused.code(), 550);
+    for bare in [
+        &b"From: mail@rsalehin24.me\r\n\r\na\r.\r\n"[..],
+        b"From: mail@rsalehin24.me\r\n\r\na\n",
+    ] {
+        let refused = submission.submit(&me, &recipients, bare).expect_err("bare");
+        assert_eq!(refused.code(), 554);
+    }
+    let refused = submission.submit(&me, &[], message).expect_err("none");
+    assert_eq!(refused.code(), 452);
+    let many: Vec<String> = (0..51).map(|n| format!("r{n}@example.com")).collect();
+    let refused = submission.submit(&me, &many, message).expect_err("many");
+    assert_eq!(refused.code(), 452);
 }

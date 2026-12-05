@@ -308,6 +308,10 @@ impl Store {
             )
             .optional()?
             .ok_or(StoreError::NotFound)?;
+        // Renaming to the same name changes nothing (and must not clear the keyword below).
+        if name == Some(old.as_str()) {
+            return Ok(());
+        }
         let of_account =
             "message_id IN (SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
                                          WHERE f.account_id = ?1)";
@@ -427,6 +431,19 @@ impl Store {
         Ok(())
     }
 
+    /// Ends every session idle since before `idle_since` or past its absolute expiry at `now`.
+    pub fn end_stale_webmail_sessions(
+        &mut self,
+        now: i64,
+        idle_since: i64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "DELETE FROM webmail_sessions WHERE absolute_expiry <= ?1 OR last_activity < ?2",
+            params![now, idle_since],
+        )?;
+        Ok(())
+    }
+
     /// Ends one session.
     pub fn end_webmail_session(&mut self, token_hash: &str) -> Result<(), StoreError> {
         self.connection.execute(
@@ -466,8 +483,10 @@ fn listed_from(row: &Row<'_>) -> rusqlite::Result<Listed> {
 /// Every word of `query` as a quoted FTS5 phrase (so no word is read as syntax); `None` when
 /// there is no word.
 fn fts_query(query: &str) -> Option<String> {
+    // Control characters split words too: FTS5 ends a quoted phrase at a NUL.
     let words: Vec<String> = query
-        .split_whitespace()
+        .split(|character: char| character.is_whitespace() || character.is_control())
+        .filter(|word| !word.is_empty())
         .take(MAX_SEARCH_WORDS)
         .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
         .collect();

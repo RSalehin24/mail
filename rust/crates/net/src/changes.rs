@@ -27,7 +27,7 @@ impl Changes {
     }
 
     /// Waits for announcements made from now on.
-    pub(crate) fn listen(&self) -> watch::Receiver<()> {
+    pub fn listen(&self) -> watch::Receiver<()> {
         self.0.subscribe()
     }
 }

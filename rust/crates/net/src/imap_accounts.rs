@@ -83,9 +83,29 @@ impl SignIn {
 
     pub(crate) async fn check(
         &self,
-        (address, password): (Option<Address>, Secret<String>),
+        credentials: (Option<Address>, Secret<String>),
         peer: IpAddr,
     ) -> Result<Session, Refusal> {
+        let account = self.check_password(credentials, peer).await?;
+        let mut shared = lock(&self.shared);
+        let held = shared.connections.entry(account).or_default();
+        if *held >= PER_ACCOUNT {
+            return Err(Refusal::Busy);
+        }
+        *held += 1;
+        Ok(Session {
+            account,
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    /// The password check and throttle every sign-in shares. The webmail (R9 10.4) uses it
+    /// alone: it holds no connection slot, since it keeps sessions of its own.
+    pub async fn check_password(
+        &self,
+        (address, password): (Option<Address>, Secret<String>),
+        peer: IpAddr,
+    ) -> Result<AccountId, Refusal> {
         // A single IPv6 host can use any address of its /64.
         let mut subjects = vec![Subject::Client(client_of(peer))];
         if let Some(address) = &address {
@@ -108,29 +128,8 @@ impl SignIn {
             self.count_failure().await;
             return Err(Refusal::Wrong);
         };
-        let mut shared = lock(&self.shared);
-        shared.throttle.succeeded(&subjects);
-        let held = shared.connections.entry(account).or_default();
-        if *held >= PER_ACCOUNT {
-            return Err(Refusal::Busy);
-        }
-        *held += 1;
-        Ok(Session {
-            account,
-            shared: Arc::clone(&self.shared),
-        })
-    }
-
-    /// The webmail's sign-in (R9 10.4): the same throttle and hash as the mail listeners, but
-    /// no connection slot is held afterwards (the webmail keeps its own sessions).
-    pub async fn check_password(
-        &self,
-        (address, password): (Option<Address>, Secret<String>),
-        peer: IpAddr,
-    ) -> Result<AccountId, Refusal> {
-        self.check((address, password), peer)
-            .await
-            .map(|session| session.account)
+        lock(&self.shared).throttle.succeeded(&subjects);
+        Ok(account)
     }
 
     /// Counts a failed sign-in for the monitors (7.9); a store failure only costs the count.
@@ -179,5 +178,48 @@ impl SignIn {
             }
             Err(_) => Err(Refusal::Unavailable),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// Regression (break-test 2026-12-05): with every IMAP slot of an account taken, the
+    /// webmail's sign-in was refused as busy.
+    #[tokio::test]
+    async fn the_password_check_holds_no_connection_slot() {
+        let directory = tempfile::tempdir().expect("directory");
+        let mut store = Store::open(directory.path()).expect("store");
+        store
+            .ensure_primary_domain("rsalehin24.me", 1)
+            .expect("domain");
+        let address = Address::parse("mail@rsalehin24.me").expect("address");
+        store.create_account(&address, 1).expect("account");
+        let hasher = Arc::new(PasswordHasher::new());
+        let password = || Secret::new("correct horse".to_owned());
+        let hash = hasher.hash(&password()).expect("hash");
+        store
+            .set_password_hash(&address, &hash, 1)
+            .expect("password");
+        let sign_in = SignIn::new(Arc::new(Mutex::new(store)), hasher);
+        let peer: IpAddr = "192.0.2.1".parse().expect("ip");
+        let credentials = || (Some(address.clone()), password());
+
+        let mut held = Vec::new();
+        for _ in 0..PER_ACCOUNT {
+            held.push(sign_in.check(credentials(), peer).await.expect("slot"));
+        }
+        assert!(matches!(
+            sign_in.check(credentials(), peer).await,
+            Err(Refusal::Busy)
+        ));
+        let account = sign_in
+            .check_password(credentials(), peer)
+            .await
+            .expect("webmail sign-in");
+        assert_eq!(held.first().map(|session| session.account), Some(account));
     }
 }

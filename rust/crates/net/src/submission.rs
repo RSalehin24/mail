@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mailadmin_core::Address;
 use mailadmin_smtp::{
-    Completion, Credentials, Envelope, Reply, check_header_limits, completed, written_by,
+    Completion, Credentials, Envelope, Limits, Reply, check_header_limits, completed, written_by,
 };
 use mailadmin_store::{Flags, FolderId, NewMessage, NewOutbound, OutboundId, Store, StoreError};
 use tokio::task::spawn_blocking;
@@ -61,6 +61,59 @@ impl Submission {
             spool: SpoolDirectory::create(storage.spool_directory)?,
             messages: AtomicU64::new(0),
         })))
+    }
+}
+
+/// The largest message submission takes (port 587's `SIZE`).
+#[must_use]
+pub fn largest_message() -> usize {
+    Limits::default().message_size
+}
+
+/// Whether a CR comes without the LF after it, or an LF without the CR before it.
+fn has_bare_line_ending(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(place, &byte)| match byte {
+        b'\r' => bytes.get(place + 1) != Some(&b'\n'),
+        b'\n' => place == 0 || bytes.get(place - 1) != Some(&b'\r'),
+        _ => false,
+    })
+}
+
+impl Submission {
+    /// The webmail's way in (R9 10.4): a message the webmail composed for `account`, with the
+    /// same recipient checks, `From` check, sending rate and storing as port 587. Blocking
+    /// (store and disk). A message without `Date` or `Message-ID` is completed as on 587.
+    pub fn submit(
+        &self,
+        account: &Address,
+        recipients: &[String],
+        bytes: &[u8],
+    ) -> Result<(), Reply> {
+        let limits = Limits::default();
+        if recipients.is_empty() || recipients.len() > limits.recipients {
+            return Err(Reply::new(452, "4.5.3 too many recipients"));
+        }
+        if bytes.len() > limits.message_size {
+            return Err(Reply::new(552, "5.3.4 message too big"));
+        }
+        // Port 587's framing refuses these; a bare CR could end the data early at the relay.
+        if has_bare_line_ending(bytes) {
+            return Err(Reply::new(554, "5.6.0 bare CR or LF in the message"));
+        }
+        for recipient in recipients {
+            check_recipient(&lock(&self.0.store), recipient, &self.0.settings)?;
+        }
+        let envelope = Envelope {
+            helo: self.0.settings.hostname.clone(),
+            sender: Some(account.as_str().to_owned()),
+            recipients: recipients.to_vec(),
+            tls: true,
+            account: Some(account.as_str().to_owned()),
+        };
+        match self.0.accept(&envelope, bytes) {
+            reply if reply.code() == 250 => Ok(()),
+            reply => Err(reply),
+        }
     }
 }
 

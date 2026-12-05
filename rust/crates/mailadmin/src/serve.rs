@@ -44,7 +44,7 @@ use crate::setup_mode::{RestartRequested, serve_setup};
 use mailadmin_backup::run_backups;
 use mailadmin_web::mail_index::run_indexer;
 use mailadmin_web::site_setup::{SiteSetup, SiteSetupParts};
-use mailadmin_web::webmail::Webmail;
+use mailadmin_web::webmail::{Webmail, WebmailParts};
 
 /// The VM has two shared vCPUs; blocking work is bounded (02-ARCHITECTURE section 3).
 const WORKERS: usize = 2;
@@ -150,6 +150,23 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     };
     // One hasher for every listener: one password hash at a time (64 MiB each).
     let hasher = Arc::new(PasswordHasher::new());
+    let changes = Changes::new();
+    // One sign-in for every listener and the webmail: one throttle, one password hash at a time.
+    let sign_in = SignIn::new(Arc::clone(&store), Arc::clone(&hasher));
+    // One submission for port 587 and the webmail: one sending rate per account.
+    let submission = Submission::new(
+        Storage {
+            store: Arc::clone(&store),
+            spool_directory: &config.data_directory.join("spool"),
+            changes: changes.clone(),
+        },
+        sign_in.clone(),
+        SubmissionSettings {
+            hostname: site.mail_host.clone(),
+            postmaster: site.postmaster.clone(),
+            rate: RateLimits::default(),
+        },
+    )?;
     // Set when setup is finished, so the server restarts answering by its names only.
     let (restart, _) = watch::channel(false);
     let web = match (listeners.web, &tls) {
@@ -163,12 +180,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 keys: Arc::clone(keys),
                 tls: Arc::clone(tls),
                 restart: restart.clone(),
+                mail: (sign_in.clone(), submission.clone(), changes.clone()),
             };
             Some(web_server((&config, &settings), listener, shared)?)
         }
         _ => None,
     };
-    let changes = Changes::new();
     let worker = queue_worker(&site.mail_host, (&store, keys.as_ref().ok()), &changes)?;
     let delivery = LocalDelivery::new(
         Storage {
@@ -187,21 +204,8 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         delivery,
         tls.clone(),
     );
-    // One sign-in for every listener: one throttle, and one password hash at a time.
-    let sign_in = SignIn::new(Arc::clone(&store), hasher);
     let submission = match (listeners.submission, &tls) {
         (Some(listener), Some(tls)) => {
-            let storage = Storage {
-                store: Arc::clone(&store),
-                spool_directory: &config.data_directory.join("spool"),
-                changes: changes.clone(),
-            };
-            let submission_settings = SubmissionSettings {
-                hostname: site.mail_host.clone(),
-                postmaster: site.postmaster.clone(),
-                rate: RateLimits::default(),
-            };
-            let submission = Submission::new(storage, sign_in.clone(), submission_settings)?;
             let listener_settings = smtp_settings(&site.mail_host, Listener::Submission);
             announce("submission", &listener)?;
             Some((
@@ -310,6 +314,9 @@ struct Shared {
     tls: Arc<TlsSource>,
     /// Set when setup is finished: the server restarts to answer by its names only.
     restart: watch::Sender<bool>,
+    /// The mail listeners' sign-in, port 587's submission and the change signal, which the
+    /// webmail shares.
+    mail: (SignIn, Submission, Changes),
 }
 
 /// The dashboard and the background work that belongs to it.
@@ -337,6 +344,7 @@ fn web_server(
         keys,
         tls,
         restart,
+        mail: (sign_in, submission, changes),
     } = shared;
     let auth = Authenticator::new(
         Arc::clone(&store),
@@ -384,7 +392,7 @@ fn web_server(
     let dashboard = Dashboard {
         assets: crate::ui::assets(),
         auth,
-        mailboxes: Mailboxes::new(Arc::clone(&store), Arc::clone(&hasher)),
+        mailboxes: Mailboxes::new(Arc::clone(&store), hasher),
         relay,
         forwarding: ForwardingDesk::new(Arc::clone(&store)),
         domains: domains.clone(),
@@ -393,11 +401,14 @@ fn web_server(
         recovery,
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: site.mail_host.clone(),
-        webmail: Some(Webmail::new(
-            Arc::clone(&store),
-            Arc::clone(&keys),
-            SignIn::new(Arc::clone(&store), hasher),
-        )),
+        webmail: Some(Webmail::new(WebmailParts {
+            store: Arc::clone(&store),
+            keys: Arc::clone(&keys),
+            sign_in,
+            submission,
+            changes,
+            hostname: site.mail_host.clone(),
+        })),
         site_setup: Some(SiteSetup::new(SiteSetupParts {
             store: Arc::clone(&store),
             keys: Arc::clone(&keys),

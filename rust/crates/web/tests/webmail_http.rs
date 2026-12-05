@@ -87,6 +87,44 @@ impl Site {
         (id(None, "INBOX"), id(Some("\\Trash"), "Trash"))
     }
 
+    /// The id of the account's folder of `special` use (`\\Sent`, `\\Drafts`).
+    fn special(&self, address: &str, special: &str) -> i64 {
+        let store = self.store.lock().expect("store");
+        let account = store
+            .find_account(&Address::parse(address).expect("address"))
+            .expect("read")
+            .expect("account");
+        store
+            .folders(account)
+            .expect("folders")
+            .into_iter()
+            .find(|folder| folder.special_use.as_deref() == Some(special))
+            .map(|folder| folder.id.0)
+            .expect("folder")
+    }
+
+    /// A stored message as text, and its flags.
+    fn raw(&self, id: i64) -> (String, Flags) {
+        let store = self.store.lock().expect("store");
+        let (_, folder, uid) = store.message_place(id).expect("read").expect("message");
+        let bytes = store.read(folder, uid).expect("bytes");
+        let flags = store
+            .message(folder, uid)
+            .expect("read")
+            .expect("message")
+            .flags;
+        (String::from_utf8(bytes).expect("text"), flags)
+    }
+
+    /// The recipients waiting in the outbound queue.
+    fn queued(&self) -> Vec<String> {
+        let mut store = self.store.lock().expect("store");
+        let due = store.due_outbound(i64::MAX - 1, 50).expect("due").rows;
+        due.iter()
+            .map(|row| row.recipient.as_str().to_owned())
+            .collect()
+    }
+
     fn deliver(&self, folder: i64, bytes: &str) {
         self.store
             .lock()
@@ -570,4 +608,625 @@ async fn changes_need_the_csrf_token_and_the_webmail_lives_only_on_its_name() {
     health.host = ADMIN;
     let health = site.send(&health).await;
     assert_eq!(health.header("x-frame-options"), Some("DENY"));
+}
+
+async fn ids_in(site: &Site, signed: &Signed, folder: i64) -> Vec<i64> {
+    let list = site
+        .call(
+            signed,
+            "GET",
+            &format!("/api/webmail/messages?folder={folder}"),
+            None,
+        )
+        .await
+        .json();
+    list.pointer("/items")
+        .and_then(Value::as_array)
+        .expect("items")
+        .iter()
+        .filter_map(|item| item.pointer("/id").and_then(Value::as_i64))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_is_sent_through_submission_with_its_copy_in_sent() {
+    let site = Site::new("webmail-send");
+    site.mailbox("mail@rsalehin24.me");
+    let (colleague_inbox, _) = site.mailbox("colleague@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let sent = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(json!({
+                "to": ["friend@example.com"],
+                "cc": ["colleague@rsalehin24.me"],
+                "bcc": ["secret@example.net"],
+                "subject": "Plans\r\nBcc: injected@example.org",
+                "text": "See you at noon.",
+            })),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let copy = sent
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+
+    let mut queued = site.queued();
+    queued.sort();
+    assert_eq!(queued, ["friend@example.com", "secret@example.net"]);
+    let colleague = {
+        let store = site.store.lock().expect("store");
+        let page = store
+            .folder_page(mailadmin_store::FolderId(colleague_inbox), (0, 10))
+            .expect("page");
+        page.items.first().expect("delivered").id
+    };
+    let (colleague, _) = site.raw(colleague);
+    assert!(!colleague.contains("secret@example.net"), "{colleague}");
+    assert!(!colleague.contains("\r\nBcc: injected"), "{colleague}");
+    assert!(colleague.contains("See you at noon."));
+
+    let sent_folder = site.special("mail@rsalehin24.me", "\\Sent");
+    assert_eq!(ids_in(&site, &signed, sent_folder).await, [copy]);
+    let (kept, flags) = site.raw(copy);
+    assert!(kept.contains("Bcc: <secret@example.net>"), "{kept}");
+    assert!(flags.contains(Flags::SEEN));
+    let message_id = kept
+        .lines()
+        .find_map(|line| line.strip_prefix("Message-ID: "))
+        .expect("id");
+    assert!(
+        colleague.contains(message_id),
+        "the same message: {message_id}"
+    );
+}
+
+#[tokio::test]
+async fn replies_thread_forwards_carry_attachments_and_refusals_are_named() {
+    let site = Site::new("webmail-reply");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.mailbox("other@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let original = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("original");
+    let reply = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(
+                json!({ "to": ["ann@example.net"], "subject": "Re: Quarterly invoice",
+                         "text": "Thanks.", "in_reply_to": original }),
+            ),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let copy = reply
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let (kept, _) = site.raw(copy);
+    assert!(
+        kept.contains("In-Reply-To: <invoice@example.net>"),
+        "{kept}"
+    );
+    assert!(kept.contains("References: <invoice@example.net>"), "{kept}");
+    assert!(site.raw(original).1.contains(Flags::ANSWERED));
+
+    let forward = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(
+                json!({ "to": ["bob@example.org"], "subject": "Fwd: Quarterly invoice",
+                         "text": "Forwarding.", "forward": original }),
+            ),
+        )
+        .await;
+    let copy = forward
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let message = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{copy}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        message
+            .pointer("/attachments/0/name")
+            .and_then(Value::as_str),
+        Some("invoice 1.pdf")
+    );
+
+    for (body, status, code) in [
+        (json!({ "text": "nobody" }), 422, "no_recipients"),
+        (
+            json!({ "to": ["not an address"] }),
+            400,
+            "invalid_recipient",
+        ),
+        (
+            json!({ "to": ["missing@rsalehin24.me"] }),
+            422,
+            "recipient_refused",
+        ),
+        (
+            json!({ "to": ["a@example.org"], "unknown": 1 }),
+            422,
+            "invalid_request",
+        ),
+    ] {
+        site.call(&signed, "POST", "/api/webmail/send", Some(body))
+            .await
+            .assert_error(status, code);
+    }
+    // Another user's message can be neither answered nor forwarded.
+    let other = site.sign_in("other@rsalehin24.me").await;
+    for field in ["in_reply_to", "forward"] {
+        let mut body = json!({ "to": ["a@example.org"] });
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert(field.to_owned(), json!(original));
+        }
+        site.call(&other, "POST", "/api/webmail/send", Some(body))
+            .await
+            .assert_error(404, "not_found");
+    }
+}
+
+#[tokio::test]
+async fn drafts_are_kept_replaced_and_removed_once_sent() {
+    let site = Site::new("webmail-drafts");
+    site.mailbox("mail@rsalehin24.me");
+    site.mailbox("other@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let drafts = site.special("mail@rsalehin24.me", "\\Drafts");
+    let first = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "bcc": ["hidden@example.org"], "subject": "Draft", "text": "v1" })),
+        )
+        .await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let first = first
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("id");
+    let read = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{first}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        read.pointer("/bcc/0/address").and_then(Value::as_str),
+        Some("hidden@example.org")
+    );
+    assert!(site.raw(first).1.contains(Flags::DRAFT));
+
+    let second = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "to": ["friend@example.com"], "text": "v2", "draft": first })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("id");
+    assert_eq!(ids_in(&site, &signed, drafts).await, [second]);
+
+    // Another user naming this draft leaves it alone.
+    let other = site.sign_in("other@rsalehin24.me").await;
+    let theirs = site
+        .call(
+            &other,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "text": "x", "draft": second })),
+        )
+        .await;
+    assert_eq!(theirs.status, 200, "{}", theirs.body);
+    assert_eq!(ids_in(&site, &signed, drafts).await, [second]);
+
+    let sent = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(json!({ "to": ["friend@example.com"], "text": "v2", "draft": second })),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    assert!(ids_in(&site, &signed, drafts).await.is_empty());
+}
+
+/// Regression (break-test 2026-12-05): a rename to the label's own name cleared its keyword
+/// from every message.
+#[tokio::test]
+async fn renaming_a_label_to_its_own_name_keeps_it_on_messages() {
+    let site = Site::new("webmail-rename-self");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let id = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("message");
+    let label = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/labels",
+            Some(json!({ "name": "Work" })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("label");
+    let path = format!("/api/webmail/messages/{id}");
+    site.call(
+        &signed,
+        "PUT",
+        &format!("{path}/labels/{label}"),
+        Some(json!({})),
+    )
+    .await;
+    let renamed = site
+        .call(
+            &signed,
+            "PATCH",
+            &format!("/api/webmail/labels/{label}"),
+            Some(json!({ "name": " Work " })),
+        )
+        .await;
+    assert_eq!(renamed.status, 200, "{}", renamed.body);
+    let message = site.call(&signed, "GET", &path, None).await.json();
+    assert_eq!(message.pointer("/labels"), Some(&json!([label])));
+    // Another account's label id lists nothing of theirs: it is not found.
+    site.mailbox("other@rsalehin24.me");
+    let other = site.sign_in("other@rsalehin24.me").await;
+    site.call(
+        &other,
+        "GET",
+        &format!("/api/webmail/messages?label={label}"),
+        None,
+    )
+    .await
+    .assert_error(404, "not_found");
+}
+
+/// Regression (break-test 2026-12-05): the dashboard's password reset left webmail sessions
+/// alive.
+#[tokio::test]
+async fn a_dashboard_password_reset_ends_webmail_sessions() {
+    let site = Site::new("webmail-reset-sessions");
+    site.mailbox("mail@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let address = Address::parse("mail@rsalehin24.me").expect("address");
+    site.store
+        .lock()
+        .expect("store")
+        .reset_mailbox_password(
+            &mailadmin_store::Operation {
+                request_id: "7f1c0b9e-4a51-4d1e-9a39-6f0f5b0b8f00",
+                address: &address,
+                now: 2,
+            },
+            &Secret::new("new-hash".to_owned()),
+        )
+        .expect("reset");
+    site.call(&signed, "GET", "/api/webmail/session", None)
+        .await
+        .assert_error(401, "authentication_required");
+}
+
+/// Regression (break-test 2026-12-05): a NUL in a search ended the FTS5 phrase early (500).
+#[tokio::test]
+async fn control_characters_in_a_search_split_words() {
+    let site = Site::new("webmail-search-nul");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    for (query, found) in [
+        ("%00", 0),
+        ("a%00b", 0),
+        ("invoice%00", 1),
+        ("%22%28NEAR", 0),
+    ] {
+        let reply = site
+            .call(
+                &signed,
+                "GET",
+                &format!("/api/webmail/messages?q={query}"),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        assert_eq!(
+            reply.json().pointer("/total"),
+            Some(&json!(found)),
+            "{query}"
+        );
+    }
+}
+
+/// Live updates: a signed-in stream opens as server-sent events and says `changed` after a
+/// change; without a session there is no stream.
+#[tokio::test]
+async fn the_event_stream_reports_changes_to_a_signed_in_user() {
+    use std::time::Duration;
+
+    use tokio::io::AsyncWriteExt;
+
+    let site = Site::new("webmail-events");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    site.send(&Request::new("GET", "/api/webmail/events", None))
+        .await
+        .assert_error(401, "authentication_required");
+
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let (_stop, stopping) = tokio::sync::watch::channel(false);
+    let address = mailadmin_web::http::ClientAddress("192.0.2.7".parse().expect("ip"));
+    tokio::spawn(mailadmin_web::http::serve_connection(
+        server,
+        (site.app.clone(), address),
+        Duration::from_secs(5),
+        stopping,
+    ));
+    let request = Request::new("GET", "/api/webmail/events", None).signed(&signed);
+    client
+        .write_all(request.raw().as_bytes())
+        .await
+        .expect("write");
+    let opened = tokio::time::timeout(Duration::from_secs(5), read_until(&mut client, "retry:"))
+        .await
+        .expect("opened");
+    assert!(
+        opened.contains("content-type: text/event-stream"),
+        "{opened}"
+    );
+
+    let id = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("message");
+    let flagged = site
+        .call(
+            &signed,
+            "PATCH",
+            &format!("/api/webmail/messages/{id}"),
+            Some(json!({ "seen": true })),
+        )
+        .await;
+    assert_eq!(flagged.status, 200, "{}", flagged.body);
+    let changed = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_until(&mut client, "event: changed"),
+    )
+    .await
+    .expect("changed");
+    assert!(changed.contains("data: {}"), "{changed}");
+}
+
+/// Reads from `stream` until `needle` has arrived; returns all that was read.
+async fn read_until(stream: &mut tokio::io::DuplexStream, needle: &str) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut seen = String::new();
+    let mut buffer = [0_u8; 4096];
+    while !seen.contains(needle) {
+        let read = stream.read(&mut buffer).await.expect("read");
+        assert!(read > 0, "the stream ended before {needle:?}: {seen}");
+        seen.push_str(&String::from_utf8_lossy(
+            buffer.get(..read).unwrap_or_default(),
+        ));
+    }
+    seen
+}
+
+/// An upload request: raw bytes, name and type in the query.
+fn upload_request(signed: &Signed, (query, content_type): (&str, &str), body: &str) -> String {
+    format!(
+        "POST /api/webmail/uploads?{query} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\
+         Cookie: __Host-webmail={}\r\nX-CSRF-Token: {}\r\nOrigin: https://{HOST}\r\n\
+         Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+        signed.token,
+        signed.csrf,
+        body.len()
+    )
+}
+
+async fn upload(site: &Site, signed: &Signed, name: &str, body: &str) -> i64 {
+    let request = upload_request(
+        signed,
+        (
+            &format!("name={name}&type=text/plain"),
+            "application/octet-stream",
+        ),
+        body,
+    );
+    let reply = exchange_with(site.app.clone(), request.as_bytes()).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("id")
+}
+
+#[tokio::test]
+async fn uploads_are_attached_once_and_only_by_their_owner() {
+    let site = Site::new("webmail-uploads");
+    site.mailbox("mail@rsalehin24.me");
+    site.mailbox("other@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let other = site.sign_in("other@rsalehin24.me").await;
+
+    let notes = upload(&site, &signed, "notes%20v1.txt", "first notes").await;
+    // Another user can neither send nor see it.
+    site.call(
+        &other,
+        "POST",
+        "/api/webmail/send",
+        Some(json!({ "to": ["a@example.org"], "attachments": [notes] })),
+    )
+    .await
+    .assert_error(404, "not_found");
+
+    let sent = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(
+                json!({ "to": ["a@example.org"], "text": "see attached", "attachments": [notes] }),
+            ),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let copy = sent
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let message = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{copy}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        message
+            .pointer("/attachments/0/name")
+            .and_then(Value::as_str),
+        Some("notes v1.txt")
+    );
+    assert_eq!(
+        message
+            .pointer("/attachments/0/type")
+            .and_then(Value::as_str),
+        Some("text/plain")
+    );
+    // Used once: the upload is gone.
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/send",
+        Some(json!({ "to": ["a@example.org"], "attachments": [notes] })),
+    )
+    .await
+    .assert_error(404, "not_found");
+
+    let json_body = upload_request(&signed, ("name=x", "application/json"), "{}");
+    exchange_with(site.app.clone(), json_body.as_bytes())
+        .await
+        .assert_error(415, "octet_stream_required");
+    let bad_type = upload_request(
+        &signed,
+        ("name=x&type=text", "application/octet-stream"),
+        "x",
+    );
+    exchange_with(site.app.clone(), bad_type.as_bytes())
+        .await
+        .assert_error(400, "invalid_upload_type");
+    let too_big = format!(
+        "POST /api/webmail/uploads HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\n\
+         Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+        18 * 1024 * 1024 + 1
+    );
+    exchange_with(site.app.clone(), too_big.as_bytes())
+        .await
+        .assert_error(413, "body_limit_exceeded");
+    // On the dashboard's name the route does not exist.
+    let by_dashboard = upload_request(&signed, ("name=x", "application/octet-stream"), "x")
+        .replace(&format!("Host: {HOST}"), &format!("Host: {ADMIN}"))
+        .replace(
+            &format!("Origin: https://{HOST}"),
+            &format!("Origin: https://{ADMIN}"),
+        );
+    let refused = exchange_with(site.app.clone(), by_dashboard.as_bytes()).await;
+    assert_eq!(
+        refused.status, 415,
+        "JSON stays required there: {}",
+        refused.body
+    );
+}
+
+#[tokio::test]
+async fn a_draft_keeps_the_attachments_the_user_keeps() {
+    let site = Site::new("webmail-draft-files");
+    site.mailbox("mail@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let first = upload(&site, &signed, "a.txt", "aaa").await;
+    let second = upload(&site, &signed, "b.txt", "bbb").await;
+    let draft = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "text": "v1", "attachments": [first, second] })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("draft");
+    let kept = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "text": "v2", "draft": draft, "draft_attachments": [1] })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("draft");
+    let message = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{kept}"),
+            None,
+        )
+        .await
+        .json();
+    let names: Vec<&str> = message
+        .pointer("/attachments")
+        .and_then(Value::as_array)
+        .expect("attachments")
+        .iter()
+        .filter_map(|attachment| attachment.pointer("/name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, ["b.txt"]);
 }

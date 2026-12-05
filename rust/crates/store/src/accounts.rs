@@ -70,11 +70,7 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound);
         }
-        transaction.execute(
-            "DELETE FROM webmail_sessions WHERE account_id =
-             (SELECT id FROM accounts WHERE address = ?1)",
-            [address.as_str()],
-        )?;
+        end_webmail_sessions(&transaction, address)?;
         transaction.commit()?;
         Ok(())
     }
@@ -164,6 +160,19 @@ fn require_domain(transaction: &Transaction<'_>, domain: &str) -> Result<(), Sto
         })
         .optional()?;
     found.map(|_| ()).ok_or(StoreError::UnknownDomain)
+}
+
+/// Ends every webmail session of the account at `address`.
+pub(crate) fn end_webmail_sessions(
+    connection: &rusqlite::Connection,
+    address: &Address,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM webmail_sessions WHERE account_id =
+         (SELECT id FROM accounts WHERE address = ?1)",
+        [address.as_str()],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn find(

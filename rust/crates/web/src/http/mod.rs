@@ -16,6 +16,7 @@ mod server;
 mod setup_routes;
 mod site_setup_routes;
 mod state;
+mod webmail_events;
 mod webmail_routes;
 
 pub use assets::Assets;

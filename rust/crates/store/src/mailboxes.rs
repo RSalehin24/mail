@@ -132,6 +132,8 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound);
         }
+        // Whoever knew the old password is let out of the webmail too.
+        crate::accounts::end_webmail_sessions(&transaction, operation.address)?;
         finish(transaction, operation, PASSWORD)
     }
 

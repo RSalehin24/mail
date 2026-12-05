@@ -58,6 +58,9 @@ impl ApiError {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "webmail_unavailable");
     /// A state change whose body is not JSON.
     pub const JSON_REQUIRED: Self = Self::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "json_required");
+    /// An upload whose body is not raw bytes.
+    pub const OCTET_STREAM_REQUIRED: Self =
+        Self::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "octet_stream_required");
     /// The body is larger than the boundary takes.
     pub const BODY_LIMIT_EXCEEDED: Self =
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "body_limit_exceeded");
