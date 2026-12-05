@@ -2,7 +2,11 @@
 //! signs in with address and password and reads, flags, moves, deletes and labels their own
 //! mail. The session cookie is the webmail's own; changes carry its CSRF token.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::Router;
+use axum::body::to_bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
@@ -13,12 +17,13 @@ use mailadmin_core::Secret;
 use mailadmin_store::AccountId;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
 use super::boundary::{UPLOAD_LIMIT, UPLOAD_PATH};
 use super::error::ApiError;
 use super::server::ClientAddress;
 use super::state::{Body, Dashboard, now, within};
-use super::webmail_events::Events;
+use super::webmail_events::{Events, Signals, StateCheck};
 use crate::webmail::{Composed, Source, Webmail, WebmailError};
 
 /// The webmail's session cookie: host-only on `mail.<domain>`, never readable by scripts.
@@ -30,6 +35,8 @@ const COOKIE_SECONDS: i64 = 12 * 60 * 60;
 const RETRY_SECONDS: u64 = 60;
 const DEFAULT_PAGE: i64 = 50;
 const MAX_SEARCH_CHARACTERS: usize = 256;
+/// How long an upload may take to arrive (18 MiB at about 1 Mbit/s).
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_SUBJECT_CHARACTERS: usize = 998;
 const MAX_ADDRESS_CHARACTERS: usize = 256;
 /// An HTML body may only style itself and show embedded images; it runs nothing, loads
@@ -254,7 +261,29 @@ async fn session(user: User) -> Reply {
 
 /// Server-sent events: `changed` whenever mail changed (see `webmail_events`).
 async fn events(user: User) -> Reply {
-    let body = axum::body::Body::new(Events::new(user.webmail.listen()));
+    let User {
+        webmail,
+        account,
+        token,
+    } = user;
+    let signals = Signals {
+        changes: webmail.listen(),
+        stopping: webmail.stopping(),
+    };
+    let watched = webmail.clone();
+    let check: StateCheck = Arc::new(move || {
+        // A store failure ends the stream; the browser reconnects through the session check.
+        watched
+            .stream_state((&token, account), now())
+            .ok()
+            .flatten()
+    });
+    let first_check = Arc::clone(&check);
+    let first = tokio::task::spawn_blocking(move || first_check())
+        .await
+        .map_err(|_| ApiError::INTERNAL_ERROR)?
+        .ok_or(ApiError::AUTHENTICATION_REQUIRED)?;
+    let body = axum::body::Body::new(Events::new(signals, (check, first)));
     let headers = [
         (header::CONTENT_TYPE, "text/event-stream"),
         (header::CACHE_CONTROL, "no-store"),
@@ -486,15 +515,22 @@ struct UploadQuery {
 }
 
 /// A file for a message being written: the raw bytes, its name and type in the query.
+/// The body is read here, after the session check (the guard leaves it unread), so only a
+/// signed-in user can hold one of the few upload slots.
 async fn upload(
     user: User,
     query: Result<Query<UploadQuery>, QueryRejection>,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Reply {
     let Query(query) = query.map_err(|_| ApiError::INVALID_REQUEST)?;
     let User {
         webmail, account, ..
     } = user;
+    let _slot = webmail.upload_slot().ok_or(ApiError::WORK_OVERLOADED)?;
+    let body = timeout(UPLOAD_TIMEOUT, to_bytes(body, UPLOAD_LIMIT))
+        .await
+        .map_err(|_| ApiError::REQUEST_TIMEOUT)?
+        .map_err(|_| ApiError::BODY_LIMIT_EXCEEDED)?;
     let size = body.len();
     let id = blocking(move || {
         webmail.upload(

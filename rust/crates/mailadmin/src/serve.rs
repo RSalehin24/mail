@@ -151,6 +151,8 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
     // One hasher for every listener: one password hash at a time (64 MiB each).
     let hasher = Arc::new(PasswordHasher::new());
     let changes = Changes::new();
+    // One signal, heard by every listener and the webmail's live updates.
+    let (stop, stopped) = watch::channel(false);
     // One sign-in for every listener and the webmail: one throttle, one password hash at a time.
     let sign_in = SignIn::new(Arc::clone(&store), Arc::clone(&hasher));
     // One submission for port 587 and the webmail: one sending rate per account.
@@ -180,7 +182,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
                 keys: Arc::clone(keys),
                 tls: Arc::clone(tls),
                 restart: restart.clone(),
-                mail: (sign_in.clone(), submission.clone(), changes.clone()),
+                mail: (
+                    sign_in.clone(),
+                    submission.clone(),
+                    changes.clone(),
+                    stopped.clone(),
+                ),
             };
             Some(web_server((&config, &settings), listener, shared)?)
         }
@@ -215,8 +222,6 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         }
         _ => None,
     };
-    // One signal, heard by every listener.
-    let (stop, stopped) = watch::channel(false);
     let shutdown = shutdown_signal()?;
     let mut finished = restart.subscribe();
     tokio::spawn(async move {
@@ -314,9 +319,9 @@ struct Shared {
     tls: Arc<TlsSource>,
     /// Set when setup is finished: the server restarts to answer by its names only.
     restart: watch::Sender<bool>,
-    /// The mail listeners' sign-in, port 587's submission and the change signal, which the
-    /// webmail shares.
-    mail: (SignIn, Submission, Changes),
+    /// The mail listeners' sign-in, port 587's submission, the change signal and the stop
+    /// signal, which the webmail shares.
+    mail: (SignIn, Submission, Changes, watch::Receiver<bool>),
 }
 
 /// The dashboard and the background work that belongs to it.
@@ -344,7 +349,7 @@ fn web_server(
         keys,
         tls,
         restart,
-        mail: (sign_in, submission, changes),
+        mail: (sign_in, submission, changes, stopping),
     } = shared;
     let auth = Authenticator::new(
         Arc::clone(&store),
@@ -408,6 +413,7 @@ fn web_server(
             submission,
             changes,
             hostname: site.mail_host.clone(),
+            stopping,
         })),
         site_setup: Some(SiteSetup::new(SiteSetupParts {
             store: Arc::clone(&store),

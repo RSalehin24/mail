@@ -164,9 +164,19 @@ impl Webmail {
             let kept = self.attachments_of(account, draft, Some(&composed.draft_attachments))?;
             context.attachments.extend(kept);
         }
+        let mut held: usize = context
+            .attachments
+            .iter()
+            .map(|file| file.bytes.len())
+            .sum();
         let store = self.lock()?;
-        for &id in &composed.attachments {
+        for id in once_each(&composed.attachments) {
             let upload = store.upload(account, id)?;
+            // Refused before the message is built in memory: it could not be sent anyway.
+            held = held.saturating_add(upload.bytes.len());
+            if held > largest_message() {
+                return Err(WebmailError::NotSent("message_too_big"));
+            }
             context.attachments.push(Attached {
                 name: upload.name,
                 content_type: upload.content_type,
@@ -296,6 +306,17 @@ fn forwarded_type(content_type: &str) -> String {
         Ok(kind) if !kind.starts_with("message/") => kind,
         _ => "application/octet-stream".to_owned(),
     }
+}
+
+/// Each id once, in the order first given.
+fn once_each(ids: &[i64]) -> Vec<i64> {
+    let mut seen = Vec::new();
+    for &id in ids {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen
 }
 
 /// Every recipient once, each a valid address.
@@ -443,6 +464,11 @@ mod tests {
         ] {
             assert_eq!(forwarded_type(odd), "application/octet-stream", "{odd}");
         }
+    }
+
+    #[test]
+    fn an_id_counts_once() {
+        assert_eq!(once_each(&[3, 1, 3, 3, 2, 1]), [3, 1, 2]);
     }
 
     #[test]

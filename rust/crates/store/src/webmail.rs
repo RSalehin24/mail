@@ -444,6 +444,42 @@ impl Store {
         Ok(())
     }
 
+    /// A value that changes whenever the account's mail changes: messages arrive, go, move or
+    /// change flags or keywords; folders or labels change. For the webmail's live updates,
+    /// which tell a user about their own mail only.
+    pub fn mail_fingerprint(&self, account: AccountId) -> Result<String, StoreError> {
+        // `total` sums as floating point, so large ids cannot overflow the sum.
+        let fingerprint: (i64, i64, f64, f64, i64, f64, i64, f64, i64, f64) =
+            self.connection.query_row(
+                "SELECT
+                   (SELECT count(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE f.account_id = ?1),
+                   (SELECT coalesce(max(m.id), 0) FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE f.account_id = ?1),
+                   (SELECT total(m.id * (m.flags + 1)) FROM messages m
+                     JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ?1),
+                   (SELECT total(m.id * m.folder_id) FROM messages m
+                     JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ?1),
+                   (SELECT count(*) FROM keywords k JOIN messages m ON m.id = k.message_id
+                     JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ?1),
+                   (SELECT total(k.message_id * length(k.keyword)) FROM keywords k
+                     JOIN messages m ON m.id = k.message_id
+                     JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ?1),
+                   (SELECT count(*) FROM folders WHERE account_id = ?1),
+                   (SELECT total(id * length(name)) FROM folders WHERE account_id = ?1),
+                   (SELECT count(*) FROM labels WHERE account_id = ?1),
+                   (SELECT total(id * length(name)) FROM labels WHERE account_id = ?1)",
+                [account.0],
+                |row| {
+                    Ok((
+                        row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
+                        row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?,
+                    ))
+                },
+            )?;
+        Ok(format!("{fingerprint:?}"))
+    }
+
     /// Ends one session.
     pub fn end_webmail_session(&mut self, token_hash: &str) -> Result<(), StoreError> {
         self.connection.execute(

@@ -101,6 +101,8 @@ pub struct Parts {
     pub store: Arc<Mutex<Store>>,
     pub keys: Arc<SecretKeys>,
     pub dns: Arc<FakeDns>,
+    /// The server's stop signal as the webmail hears it (`serve` shares it with the listener).
+    pub stop: watch::Sender<bool>,
 }
 
 /// A dashboard over a new store in `directory`, with its sealing keys.
@@ -225,6 +227,7 @@ fn over(
         https: HttpsClient::new(&roots, QUOTA_LIMITS),
         mail_host: HOST.to_owned(),
     });
+    let (stop, _) = watch::channel(false);
     let dashboard = Dashboard {
         assets,
         auth,
@@ -242,13 +245,18 @@ fn over(
         recovery: RecoveryDesk::new(Arc::clone(&store), Arc::clone(&keys)),
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
-        webmail: Some(webmail(directory, (&store, &keys), hasher)),
+        webmail: Some(webmail(
+            directory,
+            (&store, &keys),
+            (hasher, stop.subscribe()),
+        )),
     };
     Parts {
         dashboard,
         store,
         keys,
         dns,
+        stop,
     }
 }
 
@@ -256,7 +264,7 @@ fn over(
 fn webmail(
     directory: &Path,
     (store, keys): (&Arc<Mutex<Store>>, &Arc<SecretKeys>),
-    hasher: Arc<PasswordHasher>,
+    (hasher, stopping): (Arc<PasswordHasher>, watch::Receiver<bool>),
 ) -> Webmail {
     let sign_in = SignIn::new(Arc::clone(store), hasher);
     let changes = Changes::new();
@@ -278,6 +286,7 @@ fn webmail(
         submission,
         changes,
         hostname: HOST.to_owned(),
+        stopping,
     })
 }
 

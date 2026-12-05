@@ -21,10 +21,6 @@ pub const BODY_LIMIT: usize = 65_536;
 pub const UPLOAD_PATH: &str = "/api/webmail/uploads";
 /// The largest attachment upload: what fits a 25 MiB message once encoded in base64.
 pub const UPLOAD_LIMIT: usize = 18 * 1024 * 1024;
-/// Uploads arriving at once (each is held whole in memory on a small server).
-const UPLOADS_AT_ONCE: usize = 2;
-/// How long an upload may take to arrive (18 MiB at about 1 Mbit/s).
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The policy of today's dashboard (01-FRONTEND section 7.4); `data:` images carry the TOTP QR.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; \
@@ -56,7 +52,6 @@ pub struct Boundary {
     /// well-formed `Host` is accepted and `Origin` must match that same host.
     any_host: bool,
     admission: Arc<Semaphore>,
-    uploads: Arc<Semaphore>,
     body_timeout: Duration,
 }
 
@@ -107,7 +102,6 @@ impl Boundary {
             webmail: webmail.map(str::to_owned),
             any_host,
             admission: Arc::new(Semaphore::new(limits.concurrent_requests)),
-            uploads: Arc::new(Semaphore::new(UPLOADS_AT_ONCE)),
             body_timeout: limits.body_timeout,
         })
     }
@@ -130,14 +124,17 @@ impl Boundary {
         well_formed.then_some(host)
     }
 
-    /// Checks a request and reads its body whole, so handlers never wait on the client.
+    /// Checks a request and reads its body whole, so handlers never wait on the client. The
+    /// one exception is an upload: its route checks the session first and only then reads the
+    /// body (so a stranger cannot hold the upload slots with a slow body).
     async fn admit(&self, request: Request, id: &RequestId) -> Result<Request, ApiError> {
         self.check_host(&request)?;
         let webmail = self.webmail.as_deref().is_some_and(|webmail| {
             only_value(request.headers(), header::HOST)
                 .is_some_and(|host| host.as_bytes() == webmail.as_bytes())
         });
-        let upload = webmail && request.uri().path() == UPLOAD_PATH;
+        let upload =
+            webmail && request.method() == Method::POST && request.uri().path() == UPLOAD_PATH;
         if changes_state(request.method()) {
             self.check_origin(request.headers())?;
             if !upload {
@@ -146,35 +143,29 @@ impl Boundary {
                 return Err(ApiError::OCTET_STREAM_REQUIRED);
             }
         }
-        let (limit, body_timeout) = if upload {
-            (UPLOAD_LIMIT, UPLOAD_TIMEOUT)
-        } else {
-            (BODY_LIMIT, self.body_timeout)
-        };
-        // Held while the body arrives; dropped with this function.
-        let _upload_slot = if upload {
-            let slot = Arc::clone(&self.uploads).try_acquire_owned();
-            Some(slot.map_err(|_| ApiError::WORK_OVERLOADED)?)
-        } else {
-            None
-        };
+        let limit = if upload { UPLOAD_LIMIT } else { BODY_LIMIT };
         // A body announced too large is refused before a byte of it is read (and before
         // hyper sends `100 Continue`).
         if declared_length(&request) > u64::try_from(limit).unwrap_or(u64::MAX) {
             return Err(ApiError::BODY_LIMIT_EXCEEDED);
         }
         let (mut parts, body) = request.into_parts();
-        let bytes = timeout(body_timeout, to_bytes(body, limit))
-            .await
-            .map_err(|_| ApiError::REQUEST_TIMEOUT)?
-            .map_err(|_| ApiError::BODY_LIMIT_EXCEEDED)?;
+        let body = if upload {
+            body
+        } else {
+            let bytes = timeout(self.body_timeout, to_bytes(body, limit))
+                .await
+                .map_err(|_| ApiError::REQUEST_TIMEOUT)?
+                .map_err(|_| ApiError::BODY_LIMIT_EXCEEDED)?;
+            Body::from(bytes)
+        };
         parts.extensions.insert(id.clone());
         parts.extensions.insert(if webmail {
             ServedSite::Webmail
         } else {
             ServedSite::Dashboard
         });
-        Ok(Request::from_parts(parts, Body::from(bytes)))
+        Ok(Request::from_parts(parts, body))
     }
 
     fn check_host(&self, request: &Request) -> Result<(), ApiError> {

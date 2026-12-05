@@ -15,6 +15,7 @@ use mailadmin_store::{
     AccountId, Flags, FolderId, Listed, Page, Store, StoreError, Upload, WebmailSession,
 };
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::SecretKeys;
 use crate::mail_index::index_pending;
@@ -36,6 +37,7 @@ const TRASH: &str = "\\Trash";
 const UPLOAD_SECONDS: i64 = 24 * 60 * 60;
 const MAX_UPLOAD_NAME: usize = 255;
 const MAX_TYPE_PART: usize = 63;
+const UPLOADS_AT_ONCE: usize = 2;
 
 /// Why a webmail request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -102,6 +104,8 @@ pub struct WebmailParts {
     pub changes: Changes,
     /// The server's name, for new `Message-ID`s.
     pub hostname: String,
+    /// Becomes true when the server stops, which ends the live-update streams.
+    pub stopping: watch::Receiver<bool>,
 }
 
 /// The webmail's work.
@@ -113,6 +117,9 @@ pub struct Webmail {
     submission: Submission,
     changes: Changes,
     hostname: Arc<str>,
+    stopping: watch::Receiver<bool>,
+    /// Uploads arriving at once (each is held whole in memory on a small server).
+    uploads: Arc<Semaphore>,
 }
 
 impl Webmail {
@@ -126,6 +133,8 @@ impl Webmail {
             submission: parts.submission,
             changes: parts.changes,
             hostname: parts.hostname.into(),
+            stopping: parts.stopping,
+            uploads: Arc::new(Semaphore::new(UPLOADS_AT_ONCE)),
         }
     }
 
@@ -163,8 +172,42 @@ impl Webmail {
 
     /// Hears every change to mail on the server, for the live updates.
     #[must_use]
-    pub fn listen(&self) -> tokio::sync::watch::Receiver<()> {
+    pub fn listen(&self) -> watch::Receiver<()> {
         self.changes.listen()
+    }
+
+    /// Becomes true when the server stops.
+    #[must_use]
+    pub fn stopping(&self) -> watch::Receiver<bool> {
+        self.stopping.clone()
+    }
+
+    /// What a live-update stream watches: `None` once the session has ended (logout, a new
+    /// password, idle or old), else the account's mail fingerprint. Not counted as activity,
+    /// so an open page alone does not keep a session alive.
+    pub fn stream_state(
+        &self,
+        (token, account): (&Secret<String>, AccountId),
+        now: i64,
+    ) -> Result<Option<String>, WebmailError> {
+        let store = self.lock()?;
+        let live = store
+            .webmail_session(&self.digest(token))?
+            .is_some_and(|session| {
+                session.account == account
+                    && now - session.last_activity <= IDLE_SECONDS
+                    && now < session.absolute_expiry
+            });
+        if !live {
+            return Ok(None);
+        }
+        Ok(Some(store.mail_fingerprint(account)?))
+    }
+
+    /// One of the upload slots, if one is free; held while the upload's body arrives.
+    #[must_use]
+    pub fn upload_slot(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.uploads).try_acquire_owned().ok()
     }
 
     /// The address of the signed-in account.

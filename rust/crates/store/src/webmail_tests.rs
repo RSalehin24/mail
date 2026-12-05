@@ -376,3 +376,49 @@ fn uploads_belong_to_one_account_and_are_cleared() {
     fixture.store.remove_old_uploads(NOW + 11).expect("clear");
     assert!(fixture.store.upload(account, second).is_err());
 }
+
+#[test]
+fn the_fingerprint_follows_one_accounts_mail_only() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let other = fixture
+        .store
+        .create_account(&address("other@rsalehin24.me"), NOW)
+        .expect("account");
+    let print = |fixture: &crate::tests::Fixture| {
+        fixture
+            .store
+            .mail_fingerprint(account)
+            .expect("fingerprint")
+    };
+    let empty = print(&fixture);
+    let message = deliver(&mut fixture, NOW, Flags::default());
+    let delivered = print(&fixture);
+    assert_ne!(empty, delivered);
+    let (_, folder, uid) = fixture
+        .store
+        .message_place(message)
+        .expect("read")
+        .expect("place");
+    fixture
+        .store
+        .set_flags(folder, uid, Flags::SEEN)
+        .expect("flags");
+    let seen = print(&fixture);
+    assert_ne!(delivered, seen);
+    let label = fixture.store.create_label(account, "Work").expect("label");
+    let labelled = print(&fixture);
+    assert_ne!(seen, labelled);
+    fixture
+        .store
+        .set_label((account, label), message, true)
+        .expect("on");
+    assert_ne!(labelled, print(&fixture));
+    let before = print(&fixture);
+    fixture.store.create_label(other, "Theirs").expect("label");
+    assert_eq!(
+        before,
+        print(&fixture),
+        "another account's change is not ours"
+    );
+}
