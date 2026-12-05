@@ -15,6 +15,7 @@ mod files;
 mod folders;
 mod forwarding;
 mod forwarding_admin;
+mod label_rules;
 mod mailbox_ops;
 mod mailboxes;
 mod messages;

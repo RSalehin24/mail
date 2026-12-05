@@ -509,3 +509,94 @@ fn the_unread_view_leaves_out_read_mail_trash_and_junk() {
         [unread]
     );
 }
+
+#[test]
+fn a_label_takes_its_senders_mail_now_and_when_indexed_later() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let index = |fixture: &mut crate::tests::Fixture, id: i64, from: &str| {
+        let (mut entry, search) = entry("x");
+        entry.from_address = from.to_owned();
+        fixture
+            .store
+            .save_index(id, (&entry, &search))
+            .expect("index");
+    };
+    let earlier = deliver(&mut fixture, NOW, Flags::default());
+    index(&mut fixture, earlier, "Bob@Example.org");
+    let other = deliver(&mut fixture, NOW + 1, Flags::default());
+    index(&mut fixture, other, "ann@example.net");
+    let label = fixture
+        .store
+        .create_label(account, "Clients")
+        .expect("label");
+
+    assert_eq!(
+        fixture
+            .store
+            .add_label_sender((account, label), "BOB@example.org")
+            .expect("add"),
+        1
+    );
+    assert_eq!(
+        fixture.store.message_labels(earlier).expect("labels"),
+        [label]
+    );
+    assert!(
+        fixture
+            .store
+            .message_labels(other)
+            .expect("labels")
+            .is_empty()
+    );
+    assert_eq!(
+        fixture.store.label_senders(account).expect("senders"),
+        [(label, "bob@example.org".to_owned())]
+    );
+
+    let later = deliver(&mut fixture, NOW + 2, Flags::default());
+    index(&mut fixture, later, "bob@example.org");
+    assert_eq!(fixture.store.apply_label_senders(later).expect("apply"), 1);
+    assert_eq!(
+        fixture.store.message_labels(later).expect("labels"),
+        [label]
+    );
+
+    // Another account cannot use or change this label's senders.
+    let stranger = fixture
+        .store
+        .create_account(&address("other@rsalehin24.me"), NOW)
+        .expect("account");
+    assert!(matches!(
+        fixture
+            .store
+            .add_label_sender((stranger, label), "x@example.org"),
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .remove_label_sender((stranger, label), "bob@example.org"),
+        Err(StoreError::NotFound)
+    ));
+
+    fixture
+        .store
+        .remove_label_sender((account, label), "Bob@example.org")
+        .expect("remove");
+    assert!(
+        fixture
+            .store
+            .label_senders(account)
+            .expect("senders")
+            .is_empty()
+    );
+    assert_eq!(
+        fixture.store.message_labels(earlier).expect("labels"),
+        [label],
+        "what was labelled stays"
+    );
+    let last = deliver(&mut fixture, NOW + 3, Flags::default());
+    index(&mut fixture, last, "bob@example.org");
+    assert_eq!(fixture.store.apply_label_senders(last).expect("apply"), 0);
+}

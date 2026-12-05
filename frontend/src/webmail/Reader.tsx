@@ -4,18 +4,19 @@ import { LinkedText, PeopleList, type AddressActions } from './EmailAddress';
 import { LabelTag } from './Sidebar';
 import type { Draft } from './Compose';
 import { addressList, fileSize, folderName, labelColor, labelTags, personName, quoted } from './people';
-import { formatDate, formatTime } from '../format';
+import { formatDate, formatDayWithDate, formatTime } from '../format';
 import { Icon } from '../icons';
 import { Alert, Button, IconButton, Skeleton } from '../kit';
 import { MenuButton, Tooltip, type MenuEntry } from '../overlays';
 
 interface ReaderProps {
   id: number; mailbox: Mailbox; inDrafts: boolean; version: number; self: string;
+  listHidden: boolean; onToggleList: () => void;
   onClose: () => void; onWrite: (draft: Draft) => void; onChanged: () => void;
   notify: (text: string, tone?: 'success' | 'error') => void;
 }
 
-export function Reader({ id, mailbox, inDrafts, version, self, onClose, onWrite, onChanged, notify }: ReaderProps) {
+export function Reader({ id, mailbox, inDrafts, version, self, listHidden, onToggleList, onClose, onWrite, onChanged, notify }: ReaderProps) {
   const [message, setMessage] = useState<Message | null>(null);
   const [thread, setThread] = useState<Listed[]>([]);
   const [error, setError] = useState('');
@@ -54,6 +55,8 @@ export function Reader({ id, mailbox, inDrafts, version, self, onClose, onWrite,
   return <article className="wm-message">
     <div className="wm-toolbar row nowrap">
       <Back onClose={onClose}/>
+      <IconButton className="wm-list-toggle" label={listHidden ? 'Show Message List' : 'Hide Message List'}
+        icon={listHidden ? 'ChevronRightRounded' : 'ChevronLeftRounded'} aria-pressed={listHidden} onClick={onToggleList}/>
       {inDrafts
         ? <Button small icon="EditOutlined" onClick={() => onWrite(editDraft(message))}>Edit Draft</Button>
         : <>
@@ -130,7 +133,7 @@ function Headers({ message, self, actions }: { message: Message; self: string; a
         {([['From', message.from], ['Reply-To', message.reply_to], ...rows] as [string, Person[]][]).map(([label, people]) => <Fragment key={label}>
           <dt>{label}</dt><dd><PeopleList people={people} self={self} actions={actions}/></dd>
         </Fragment>)}
-        <dt>Date</dt><dd className="number">{formatDate(when)}, {formatTime(when)}</dd>
+        <dt>Date</dt><dd className="number">{formatDayWithDate(when)}, {formatTime(when)}</dd>
         <dt>Subject</dt><dd className="keep-case">{message.subject}</dd>
       </dl>}
     </div>

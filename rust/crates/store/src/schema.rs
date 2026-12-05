@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     WEBMAIL_SCHEMA,
     WEBMAIL_UPLOADS_SCHEMA,
     SIGNATURE_SCHEMA,
+    LABEL_SENDERS_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -404,6 +405,16 @@ const SIGNATURE_SCHEMA: &str = "
 ALTER TABLE accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';
 ";
 
+/// Senders whose mail a label takes automatically (R9 10.5, owner request): an address per row,
+/// stored in lower case; rows go with their label.
+const LABEL_SENDERS_SCHEMA: &str = "
+CREATE TABLE label_senders (
+    label_id INTEGER NOT NULL REFERENCES labels (id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    PRIMARY KEY (label_id, address)
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -449,7 +460,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 17);
+        assert_eq!(read("PRAGMA user_version"), 18);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

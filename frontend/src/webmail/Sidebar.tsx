@@ -40,9 +40,9 @@ export function Sidebar({ mailbox, source, onPick, onCompose, onChanged, notify,
         const own = entry({ kind: 'folder', id: folder.id }, { icon: folderIcon(folder), label: folderName(folder), count: folder.unread });
         const item = <li key={folder.id} className="wm-nav-li">{own}</li>;
         if (folder.name !== 'INBOX') return [item];
-        return [item, <li key="unread" className="wm-nav-li">
+        return [<li key="unread" className="wm-nav-li">
           {entry({ kind: 'unread' }, { icon: 'MarkEmailUnreadOutlined', label: 'Unread', count: unreadCount(mailbox.folders) })}
-        </li>];
+        </li>, item];
       })}
     </ul>
     <div className="wm-nav-head">
@@ -54,14 +54,14 @@ export function Sidebar({ mailbox, source, onPick, onCompose, onChanged, notify,
         {entry({ kind: 'label', id: label.id }, {
           label: label.name, tag: <LabelTag tag={tags.get(label.id) ?? ''} color={labelColor(label.id)}/>,
           menu: compact ? undefined : <MenuButton label={`${label.name} Options`} items={[
-            { label: 'Rename', icon: 'EditOutlined', onSelect: () => setEditing(label) },
+            { label: 'Edit', icon: 'EditOutlined', onSelect: () => setEditing(label) },
             { label: 'Delete', icon: 'DeleteOutlined', danger: true, onSelect: () => { void remove(label); } },
           ]}/>,
         })}
       </li>)}
     </ul>
     {editing && <LabelDialog label={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
-      onSaved={() => { setEditing(null); onChanged(); }}/>}
+      onSaved={text => { setEditing(null); onChanged(); if (text) notify(text); }}/>}
   </nav>;
 }
 
@@ -90,25 +90,54 @@ function NavEntry({ icon, tag, label, count = 0, active, compact, onPick, menu }
   </div>;
 }
 
-function LabelDialog({ label, onClose, onSaved }: { label: Label | null; onClose: () => void; onSaved: () => void }) {
+/** A label's name and the senders whose mail it takes automatically (now and from then on). */
+function LabelDialog({ label, onClose, onSaved }: { label: Label | null; onClose: () => void; onSaved: (text: string) => void }) {
   const [name, setName] = useState(label?.name ?? '');
+  const [senders, setSenders] = useState<string[]>(label?.senders ?? []);
+  const [typed, setTyped] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  function add() {
+    const address = typed.trim().toLowerCase();
+    if (!address) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) { setError('Enter one email address.'); return; }
+    if (!senders.includes(address)) setSenders([...senders, address]);
+    setTyped(''); setError('');
+  }
   async function save() {
     setBusy(true); setError('');
     try {
-      if (label) await change(`/labels/${label.id}`, { name }, 'PATCH');
-      else await change('/labels', { name });
-      onSaved();
+      let id = label?.id;
+      if (label && name.trim() !== label.name) await change(`/labels/${label.id}`, { name }, 'PATCH');
+      if (!label) id = (await change<{ id: number }>('/labels', { name })).id;
+      const before = label?.senders ?? [];
+      let labelled = 0;
+      for (const address of senders.filter(address => !before.includes(address))) {
+        labelled += (await change<{ labelled: number }>(`/labels/${id}/senders`, { address })).labelled;
+      }
+      for (const address of before.filter(address => !senders.includes(address))) {
+        await change(`/labels/${id}/senders`, { address }, 'DELETE');
+      }
+      onSaved(labelled ? `Labelled ${labelled} ${labelled === 1 ? 'Message' : 'Messages'}` : 'Label Saved');
     } catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
   }
-  return <Dialog title={label ? 'Rename Label' : 'New Label'} size="narrow" onClose={busy ? undefined : onClose}
+  return <Dialog title={label ? 'Edit Label' : 'New Label'} onClose={busy ? undefined : onClose}
     actions={<><Button onClick={onClose} disabled={busy}>Cancel</Button>
       <Button kind="primary" disabled={busy || !name.trim()} onClick={() => { void save(); }}>Save</Button></>}>
-    <form className="stack" onSubmit={event => { event.preventDefault(); void save(); }}>
+    <div className="stack">
       {error && <Alert tone="error">{error}</Alert>}
       <Field label="Name" value={name} onChange={setName} autoFocus maxLength={64}/>
-    </form>
+      <form className="row nowrap wm-sender-add" onSubmit={event => { event.preventDefault(); add(); }}>
+        <Field label="Label Mail From" type="email" value={typed} onChange={setTyped} placeholder="name@example.com" className="grow"/>
+        <Button type="submit" icon="AddRounded" disabled={!typed.trim()}>Add</Button>
+      </form>
+      {senders.length > 0 && <ul className="wm-senders" aria-label="Senders">
+        {senders.map(address => <li key={address} className="chip keep-case">
+          <Icon name="MailOutlineRounded" size={16}/>{address}
+          <IconButton small label={`Remove ${address}`} icon="CloseRounded" onClick={() => setSenders(senders.filter(other => other !== address))}/>
+        </li>)}
+      </ul>}
+    </div>
   </Dialog>;
 }

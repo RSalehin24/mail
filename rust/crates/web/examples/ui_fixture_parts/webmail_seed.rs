@@ -42,10 +42,11 @@ fn newsletter() -> String {
 }
 
 /// A well-made HTML message: table layout and CSS, an embedded (`cid:`) logo, an inline `data:`
-/// image, and a remote banner that stays off until the reader shows images.
+/// badge, and a real public picture on the internet that stays off until the reader shows
+/// images (the browser checks run without a network, so there it never loads).
 pub const PRODUCT_SUBJECT: &str = "Product update: December";
-const LOGO_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAHgAAAAoCAIAAAC6iKlyAAAAUklEQVR42u3QQQ0AAAgEoCthHLsZ3RbOBxsJSE1zIApEi0a0aNEWRItGtGjRFkSLRrRo0YgWjWjRohEtGtGiRSNaNKJFi0a0aESLFo1o0Yj+ZwGEiGJiuxsN0wAAAABJRU5ErkJggg==";
-const BADGE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAIAAAC1nk4lAAAASUlEQVR42u3OAQkAAAgDsAewlNVNZgtBGCzAMl3vRFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlr6wgI6buPDrPB2NgAAAABJRU5ErkJggg==";
+const LOGO_SVG: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiIHZpZXdCb3g9IjAgMCAxMjAgNDAiPjxyZWN0IHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiIHJ4PSI4IiBmaWxsPSIjMTU4MDNkIi8+PGNpcmNsZSBjeD0iMjAiIGN5PSIyMCIgcj0iOSIgZmlsbD0iI2JiZjdkMCIvPjx0ZXh0IHg9IjM4IiB5PSIyNyIgZm9udC1mYW1pbHk9IkFyaWFsLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjIwIiBmb250LXdlaWdodD0iNzAwIiBmaWxsPSIjZmZmZmZmIj5BQ01FPC90ZXh0Pjwvc3ZnPg==";
+const BADGE_SVG: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCIgdmlld0JveD0iMCAwIDYwIDYwIj48Y2lyY2xlIGN4PSIzMCIgY3k9IjMwIiByPSIyOCIgZmlsbD0iI2MyNDEwYyIvPjxwYXRoIGQ9Ik0xNyAzMWw5IDkgMTctMTkiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI2IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=";
 
 fn product_update() -> String {
     format!(
@@ -58,12 +59,12 @@ fn product_update() -> String {
          <tr><td><img src=\"cid:logo@acme.example\" alt=\"Acme\" width=\"120\" height=\"40\"></td></tr>\
          <tr><td><h2 style=\"color:#15803d;margin:16px 0 8px\">What is new in December</h2>\
          <p style=\"color:#333;line-height:1.5\">Faster backups, a new dashboard and <b>two</b> fixes.</p>\
-         <p><img src=\"data:image/png;base64,{BADGE_PNG}\" alt=\"Badge\" width=\"60\" height=\"60\"></p>\
-         <p><img src=\"https://images.acme.example/banner.png\" alt=\"Remote banner\" width=\"200\" height=\"50\"></p>\
+         <p><img src=\"data:image/svg+xml;base64,{BADGE_SVG}\" alt=\"Badge\" width=\"60\" height=\"60\"></p>\
+         <p><img src=\"https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/240px-PNG_transparency_demonstration_1.png\" alt=\"Remote photo\" width=\"240\" height=\"180\"></p>\
          <p><a href=\"https://acme.example/changelog\" style=\"background:#15803d;color:#fff;padding:8px 16px;border-radius:6px;text-decoration:none\">Read the changelog</a></p>\
          </td></tr></table></td></tr></table>\r\n\
-         --r\r\nContent-Type: image/png\r\nContent-ID: <logo@acme.example>\r\nContent-Disposition: inline; filename=logo.png\r\n\
-         Content-Transfer-Encoding: base64\r\n\r\n{LOGO_PNG}\r\n--r--\r\n"
+         --r\r\nContent-Type: image/svg+xml\r\nContent-ID: <logo@acme.example>\r\nContent-Disposition: inline; filename=logo.svg\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{LOGO_SVG}\r\n--r--\r\n"
     )
 }
 

@@ -66,6 +66,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
   const inDrafts = !!drafts && sameSource(source, { kind: 'folder', id: drafts.id });
   const signOut = async () => { await change('/logout').catch(() => undefined); onSignedOut(); };
   const [compact, setCompact] = useCompactRail();
+  const [listHidden, setListHidden] = useListHidden();
   const sidebar = (wide: boolean) => mailbox && <Sidebar mailbox={mailbox} source={source} onPick={pick}
     onCompose={() => { setDrawer(false); setCompose({}); }} onChanged={refresh} notify={notify}
     compact={wide && compact} onToggle={wide ? () => setCompact(!compact) : undefined}/>;
@@ -81,7 +82,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
         <IconButton label="Settings" icon="SettingsOutlined" onClick={() => setSettings(true)}/>
         <IconButton label="Sign Out" icon="LogoutOutlined" onClick={() => { void signOut(); }}/>
       </header>
-      <div className={place.message === null ? 'wm-panes' : 'wm-panes reading'}>
+      <div className={['wm-panes', place.message === null ? '' : 'reading', place.message !== null && listHidden ? 'list-hidden' : ''].filter(Boolean).join(' ')}>
         <section className="wm-list" aria-label="Messages">
           {mailbox && <MessageList page={page} mailbox={mailbox} offset={offset} size={PAGE_SIZE} selected={place.message}
             checked={checked} onCheck={setChecked} onOffset={setOffset}
@@ -90,6 +91,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
         <section className="wm-reader" aria-label="Message">
           {place.message !== null && mailbox
             ? <Reader key={place.message} id={place.message} mailbox={mailbox} inDrafts={inDrafts} version={version} self={address}
+              listHidden={listHidden} onToggleList={() => setListHidden(!listHidden)}
               onClose={() => go({ source: place.source, message: null })} onWrite={setCompose} onChanged={refresh} notify={notify}/>
             : <div className="wm-empty" aria-hidden><Icon name="MailOutlineRounded" size={48}/></div>}
         </section>
@@ -108,6 +110,19 @@ function SearchBox({ source, onSearch }: { source: Source | null; onSearch: (que
     <Icon name="SearchRounded"/>
     <input type="search" aria-label="Search Mail" placeholder="Search" value={query} maxLength={256} onChange={event => setQuery(event.target.value)}/>
   </form>;
+}
+
+const LIST_KEY = 'message-list';
+
+/** Whether the message list is hidden while a message is open (remembered, like the folders). */
+function useListHidden(): [boolean, (hidden: boolean) => void] {
+  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(LIST_KEY) === 'hidden'; } catch { return false; } });
+  function choose(next: boolean) {
+    try { if (next) localStorage.setItem(LIST_KEY, 'hidden'); else localStorage.removeItem(LIST_KEY); }
+    catch { /* blocked storage: the choice lasts until the page is reloaded */ }
+    setHidden(next);
+  }
+  return [hidden, choose];
 }
 
 /** Refreshes whenever the server says the user's mail changed (server-sent events). */

@@ -61,7 +61,7 @@ export function forgetSession() { csrfToken = ''; }
 
 export interface Person { name: string | null; address: string | null }
 export interface Folder { id: number; name: string; special: string | null; unread: number; total: number }
-export interface Label { id: number; name: string }
+export interface Label { id: number; name: string; senders: string[] }
 export interface Mailbox { folders: Folder[]; labels: Label[] }
 export interface Listed {
   id: number; folder: number; from: { name: string; address: string }; subject: string; date: number;

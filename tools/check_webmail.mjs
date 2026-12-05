@@ -37,7 +37,7 @@ async function signIn(connection, webmail) {
 
 async function layout(connection) {
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-list')[0].querySelectorAll('.grow')].map(name => name.textContent)`),
-    ['Inbox', 'Unread', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash']);
+    ['Unread', 'Inbox', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash']);
   assert.equal(await connection.read(`document.querySelector('.wm-sidebar .wm-count')?.textContent`), '4', 'Four unread in the Inbox');
   assert.deepEqual(await connection.read(`${subjects}.slice(0, 3)`), ['Product update: December', 'December news', 'Lunch on Friday?']);
   assert.equal(await connection.read(`document.querySelector('.wm-row').classList.contains('unread')`), true);
@@ -88,9 +88,9 @@ async function htmlImagesAndHeaders(connection, webmail) {
   await open(connection, webmail.product);
   await connection.until(`document.querySelector('iframe.wm-frame') !== null`);
   const body = await connection.read(`fetch(document.querySelector('iframe.wm-frame').src).then(response => response.text())`);
-  assert.ok(body.includes('src="data:image/png;base64,') && !body.includes('cid:'), 'The embedded logo is carried in the page');
+  assert.ok(body.includes('src="data:image/svg+xml;base64,') && !body.includes('cid:'), 'The embedded logo is carried in the page');
   const images = await frameImages(connection);
-  assert.deepEqual(images.map(image => [image.alt, image.width]), [['Acme', 120], ['Badge', 60], ['Remote banner', 0]],
+  assert.deepEqual(images.map(image => [image.alt, image.width]), [['Acme', 120], ['Badge', 60], ['Remote photo', 0]],
     'Embedded and data images show; the remote one waits for Show Images');
   await connection.screenshot('webmail-html-images');
   assert.equal(await connection.read(`document.querySelectorAll('.wm-files li').length`), 0, 'The embedded logo is not offered again as a file');
@@ -98,9 +98,10 @@ async function htmlImagesAndHeaders(connection, webmail) {
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-header-line')].map(${SHOWN})`), ['Tome', 'Ccteam@rsalehin24.me']);
   await connection.click({ tag: 'button', name: 'Details' });
   await connection.until(`document.querySelector('.wm-details') !== null`);
-  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-details dt')].map(term => term.textContent + '=' + ${SHOWN}(term.nextElementSibling))`),
-    ['From=Acme Cloud <updates@acme.example>', 'Reply-To=support@acme.example', 'To=me', 'Cc=team@rsalehin24.me', 'Bcc=',
-      `Date=${await connection.read(`document.querySelector('.wm-when').textContent`)}`, `Subject=${webmail.product}`]);
+  const details = await connection.read(`[...document.querySelectorAll('.wm-details dt')].map(term => term.textContent + '=' + ${SHOWN}(term.nextElementSibling))`);
+  assert.deepEqual(details.filter(row => !row.startsWith('Date=')),
+    ['From=Acme Cloud <updates@acme.example>', 'Reply-To=support@acme.example', 'To=me', 'Cc=team@rsalehin24.me', 'Bcc=', `Subject=${webmail.product}`]);
+  assert.match(details.find(row => row.startsWith('Date=')), /^Date=Today \([A-Z][a-z]{2} \d{1,2}, \d{4}\), \d{1,2}:\d{2} [AP]M$/);
   await connection.screenshot('webmail-details');
   await connection.click({ tag: 'button', name: 'Hide Details' });
   // Left click writes to the address; right click copies it.
@@ -113,6 +114,17 @@ async function htmlImagesAndHeaders(connection, webmail) {
   await connection.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'right', clickCount: 1 });
   await connection.until(toast('Copied updates@acme.example'));
   assert.equal(await connection.read(`navigator.clipboard.readText()`), 'updates@acme.example');
+}
+
+// Owner request 2026-12-05: hide the message list while reading (remembered).
+async function hideList(connection) {
+  await open(connection, 'Lunch on Friday?');
+  await connection.click({ tag: 'button', name: 'Hide Message List' });
+  await connection.until(`getComputedStyle(document.querySelector('.wm-list')).display === 'none' && localStorage.getItem('message-list') === 'hidden'`);
+  assert.ok(await connection.read(`document.querySelector('.wm-reader').getBoundingClientRect().width > 900`), 'The message takes the width');
+  await connection.screenshot('webmail-list-hidden');
+  await connection.click({ tag: 'button', name: 'Show Message List' });
+  await connection.until(`getComputedStyle(document.querySelector('.wm-list')).display !== 'none' && localStorage.getItem('message-list') === null`);
 }
 
 async function replyAndConversation(connection) {
@@ -213,11 +225,31 @@ async function collapsedFolders(connection) {
   assert.deepEqual(marks.map(mark => mark.split(' ')[0]), ['Cl', 'Co']);
   assert.equal(new Set(marks).size, marks.length, 'Each label has its own mark');
   assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].map(button => button.querySelector('.visually-hidden')?.textContent)`),
-    ['Inbox', 'Unread', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash', 'Clients', 'Contracts']);
+    ['Unread', 'Inbox', 'Drafts', 'Sent', 'Archive', 'Spam', 'Trash', 'Clients', 'Contracts']);
   assert.equal(await connection.read(`[...document.querySelectorAll('[aria-describedby]')].some(element => element.getAttribute('aria-describedby').split(' ').some(id => document.getElementById(id)?.textContent === 'Contracts'))`), true, 'The full label name is the tooltip');
   await connection.screenshot('webmail-collapsed');
   await connection.click({ tag: 'button', name: 'Expand Folders' });
   await connection.until(`document.querySelector('.wm-sidebar').getBoundingClientRect().width === 240 && localStorage.getItem('navigation') === null`);
+}
+
+// Owner request 2026-12-05: a label takes a sender's mail automatically, including new mail.
+async function labelSenders(connection, webmail) {
+  await connection.click({ tag: 'button', name: 'Clients Options' });
+  await connection.click({ tag: 'button', name: 'Edit' });
+  await connection.until(`document.querySelector('[role=dialog] h2')?.textContent === 'Edit Label'`);
+  await connection.fill('Label Mail From', webmail.address);
+  await connection.click({ tag: 'button', name: 'Add' });
+  await connection.until(`document.querySelector('.wm-senders')?.textContent.includes(${JSON.stringify(webmail.address)})`);
+  await connection.screenshot('webmail-label-senders');
+  await connection.click({ tag: 'button', name: 'Save' });
+  await connection.until(`document.querySelector('[role=dialog]') === null && document.querySelector('.toast')?.textContent.startsWith('Labelled')`);
+  await connection.click({ tag: 'button', name: 'Compose' });
+  await connection.fill('To', webmail.address);
+  await connection.fill('Subject', 'Labelled on arrival');
+  await connection.click({ tag: 'button', name: 'Send' });
+  await connection.until(toast('Sent'));
+  await connection.read(`[...document.querySelectorAll('.wm-sidebar .wm-nav-button')].find(button => button.querySelector('.grow')?.textContent === 'Clients').click()`);
+  await connection.until(`location.pathname.startsWith('/label/') && ${subjects}.includes('Labelled on arrival')`);
 }
 
 async function settings(connection) {
@@ -269,11 +301,13 @@ export async function webmailFlows(connection, fixture, violations) {
   await layout(connection);
   await htmlMail(connection, webmail.newsletter);
   await htmlImagesAndHeaders(connection, webmail);
+  await hideList(connection);
   await replyAndConversation(connection);
   await filesLabelsSearchAndPaging(connection);
   await draftsUploadsAndLiveUpdates(connection, webmail);
   await unreadAndBulkLabels(connection);
   await collapsedFolders(connection);
+  await labelSenders(connection, webmail);
   await settings(connection);
   await sizes(connection);
   await connection.click({ tag: 'button', name: 'Sign Out' });

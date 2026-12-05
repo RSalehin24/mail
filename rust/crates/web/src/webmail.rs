@@ -291,10 +291,18 @@ impl Webmail {
                 })
             })
             .collect();
+        let senders = store.label_senders(account)?;
         let labels: Vec<Value> = store
             .labels(account)?
             .into_iter()
-            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .map(|(id, name)| {
+                let own: Vec<&str> = senders
+                    .iter()
+                    .filter(|(label, _)| *label == id)
+                    .map(|(_, address)| address.as_str())
+                    .collect();
+                json!({ "id": id, "name": name, "senders": own })
+            })
             .collect();
         Ok(json!({ "folders": folders, "labels": labels }))
     }
@@ -537,6 +545,33 @@ impl Webmail {
             .change_label((account, label), name.as_deref())?;
         self.announce();
         Ok(())
+    }
+
+    /// Makes one of the account's labels take mail from `address` from now on, and labels the
+    /// mail from it already there; returns how many messages took the label now.
+    pub fn add_label_sender(
+        &self,
+        account: AccountId,
+        (label, address): (i64, &str),
+    ) -> Result<usize, WebmailError> {
+        let address =
+            Address::parse(address.trim()).map_err(|_| WebmailError::Invalid("recipient"))?;
+        let labelled = self
+            .lock()?
+            .add_label_sender((account, label), address.as_str())?;
+        self.announce();
+        Ok(labelled)
+    }
+
+    /// Stops a label taking mail from `address` (mail already labelled keeps the label).
+    pub fn remove_label_sender(
+        &self,
+        account: AccountId,
+        (label, address): (i64, &str),
+    ) -> Result<(), WebmailError> {
+        Ok(self
+            .lock()?
+            .remove_label_sender((account, label), address.trim())?)
     }
 
     /// Puts a message under one of the account's labels, or takes it off.

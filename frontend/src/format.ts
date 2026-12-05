@@ -18,6 +18,13 @@ function dayName(value: Date, now: Date): string | undefined {
 export function formatDate(value: DateValue, now: Date = new Date()): string { const date = instant(value); return dayName(date, now) ?? day.format(date); }
 // Newer ICU versions put a narrow no-break space before AM/PM; a plain space keeps copied and searched text predictable.
 function plainSpaces(text: string): string { return text.replace(/[\u202f\u00a0]/g, ' '); }
+const usDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: ZONE });
+/** "Today (Dec 5, 2026)", "Yesterday (Dec 4, 2026)", or "Dec 3, 2026" (the webmail's details). */
+export function formatDayWithDate(value: DateValue, now: Date = new Date()): string {
+  const date = instant(value);
+  const named = dayName(date, now);
+  return named ? `${named} (${usDay.format(date)})` : usDay.format(date);
+}
 export function formatTime(value: DateValue): string { return plainSpaces(clock.format(instant(value))); }
 export function formatClock(value: DateValue): string { return plainSpaces(clockWithSeconds.format(instant(value))); }
 export function formatDateTime(value: DateValue, now: Date = new Date()): string { return `${formatDate(value, now)}, ${formatTime(value)}`; }

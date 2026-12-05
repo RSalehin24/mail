@@ -1462,3 +1462,105 @@ async fn the_unread_view_lists_unread_mail_from_every_folder_but_trash_and_junk(
     .await
     .assert_error(422, "invalid_request");
 }
+
+/// Owner request 2026-12-05: a label takes a sender's mail, now and when it arrives later.
+#[tokio::test]
+async fn a_label_takes_mail_from_its_senders_now_and_later() {
+    let site = Site::new("webmail-label-senders");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let first = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("message");
+    let label = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/labels",
+            Some(json!({ "name": "Ann" })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("label");
+    let senders = format!("/api/webmail/labels/{label}/senders");
+    let added = site
+        .call(
+            &signed,
+            "POST",
+            &senders,
+            Some(json!({ "address": " Ann@Example.net " })),
+        )
+        .await;
+    assert_eq!(
+        added.json().pointer("/labelled"),
+        Some(&json!(1)),
+        "{}",
+        added.body
+    );
+    let mailbox = site
+        .call(&signed, "GET", "/api/webmail/mailbox", None)
+        .await
+        .json();
+    assert_eq!(
+        mailbox.pointer("/labels/0/senders"),
+        Some(&json!(["ann@example.net"]))
+    );
+
+    site.deliver(
+        inbox,
+        &MESSAGE.replace("Quarterly invoice", "Second invoice"),
+    );
+    let ids = ids_in(&site, &signed, inbox).await;
+    let later = *ids.iter().find(|id| **id != first).expect("later");
+    let read = site
+        .call(
+            &signed,
+            "GET",
+            &format!("/api/webmail/messages/{later}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        read.pointer("/labels"),
+        Some(&json!([label])),
+        "new mail from the sender is labelled"
+    );
+
+    site.call(
+        &signed,
+        "POST",
+        &senders,
+        Some(json!({ "address": "not an address" })),
+    )
+    .await
+    .assert_error(400, "invalid_recipient");
+    site.mailbox("other@rsalehin24.me");
+    let other = site.sign_in("other@rsalehin24.me").await;
+    site.call(
+        &other,
+        "POST",
+        &senders,
+        Some(json!({ "address": "x@example.org" })),
+    )
+    .await
+    .assert_error(404, "not_found");
+    let removed = site
+        .call(
+            &signed,
+            "DELETE",
+            &senders,
+            Some(json!({ "address": "ann@example.net" })),
+        )
+        .await;
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    let mailbox = site
+        .call(&signed, "GET", "/api/webmail/mailbox", None)
+        .await
+        .json();
+    assert_eq!(mailbox.pointer("/labels/0/senders"), Some(&json!([])));
+}

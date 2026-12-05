@@ -128,7 +128,11 @@ pub fn index_pending(store: &Mutex<Store>, limit: i64) -> Result<usize, IndexErr
             Some(Ok((bytes, arrived))) => index_message(&bytes, arrived),
             Some(Err(_)) => (IndexEntry::default(), SearchText::default()),
         };
-        lock()?.save_index(id, (&entry, &search))?;
+        let mut store = lock()?;
+        store.save_index(id, (&entry, &search))?;
+        // Labels that take this sender's mail (once, now that the sender is known).
+        store.apply_label_senders(id)?;
+        drop(store);
         indexed += 1;
     }
     Ok(indexed)

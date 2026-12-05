@@ -53,6 +53,10 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-list { display: flex; flex-direction: column; width: 380px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); }
 .wm-reader { flex: 1; min-width: 0; overflow-y: auto; }
 .wm-back { display: none !important; }
+/* Reading with the message list hidden: the message takes the width (not on phones, where
+   one pane shows at a time anyway). */
+.wm-panes.list-hidden .wm-list { display: none; }
+@media (max-width: 699px) { .wm-list-toggle { display: none !important; } }
 /* Below 600 px the secondary actions fold into one menu, so the toolbar fits a phone. */
 .wm-more { display: none; }
 @media (max-width: 599px) { .wm-wide { display: none !important; } .wm-more { display: contents; } }
@@ -137,3 +141,9 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-compose textarea { min-height: 220px; font: 14px/1.6 var(--font); }
 .wm-file { height: 32px; padding-right: 2px; }
 .wm-file .icon-btn { width: 28px; height: 28px; }
+
+/* A label's senders: added one by one, each removable. */
+.wm-sender-add { align-items: flex-end; }
+.wm-senders { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.wm-senders .chip { height: 32px; padding-right: 2px; }
+.wm-senders .icon-btn { width: 28px; height: 28px; }

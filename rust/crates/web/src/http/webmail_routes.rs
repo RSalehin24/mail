@@ -78,6 +78,10 @@ pub(crate) fn routes() -> Router<Dashboard> {
         .route(UPLOAD_PATH, post(upload))
         .route("/api/webmail/labels", post(create_label))
         .route(
+            "/api/webmail/labels/{label}/senders",
+            post(add_label_sender).delete(remove_label_sender),
+        )
+        .route(
             "/api/webmail/labels/{label}",
             axum::routing::patch(rename_label).delete(delete_label),
         )
@@ -656,6 +660,33 @@ async fn delete_label(user: User, Ids(label): Ids<i64>) -> Reply {
     } = user;
     blocking(move || webmail.change_label(account, label, None)).await?;
     reply(json!({ "deleted": true }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SenderRequest {
+    address: String,
+}
+
+async fn add_label_sender(user: User, Ids(label): Ids<i64>, body: Body<SenderRequest>) -> Reply {
+    let Body(request) = body;
+    within(&request.address, MAX_ADDRESS_CHARACTERS)?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let labelled =
+        blocking(move || webmail.add_label_sender(account, (label, &request.address))).await?;
+    reply(json!({ "labelled": labelled }))
+}
+
+async fn remove_label_sender(user: User, Ids(label): Ids<i64>, body: Body<SenderRequest>) -> Reply {
+    let Body(request) = body;
+    within(&request.address, MAX_ADDRESS_CHARACTERS)?;
+    let User {
+        webmail, account, ..
+    } = user;
+    blocking(move || webmail.remove_label_sender(account, (label, &request.address))).await?;
+    reply(json!({ "removed": true }))
 }
 
 async fn label_on(user: User, Ids(ids): Ids<(i64, i64)>) -> Reply {
