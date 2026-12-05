@@ -15,8 +15,10 @@ export interface Draft {
   in_reply_to?: number;
   forward?: number; forwardFiles?: Attachment[];
   draft?: number; draftFiles?: Attachment[];
-  /** Reply all: leave the user's own address out. */
+  /** A reply: leave the user's own address out. */
   excludeSelf?: boolean;
+  /** Who a reply goes to when only the user is left (a reply to their own sent mail). */
+  fallbackTo?: string;
 }
 
 interface Upload { key: number; name: string; size: number; id: number | null }
@@ -99,7 +101,23 @@ function FileChip({ name, size, busy, onRemove }: { name: string; size: number; 
 }
 
 /** A new message, reply or forward starts with the signature (and the quoted original below it). */
-function useStartingText(seed: Draft, set: { setText: (text: string) => void; setTo: (value: string) => void; setCc: (value: string) => void }) {
+/** A reply's To and Cc without the user and without anyone twice. */
+export function replyAddresses(seed: Draft, self: string): { to: string; cc: string } {
+  const seen = new Set([self.toLowerCase()]);
+  const keep = (list: string | undefined) => parseAddresses(list ?? '').filter(address => {
+    const key = address.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const to = keep(seed.to);
+  const fallback = to.length ? [] : keep(seed.fallbackTo);
+  return { to: [...to, ...fallback].join(', '), cc: keep(seed.cc).join(', ') };
+}
+
+type Setter = (update: (current: string) => string) => void;
+
+function useStartingText(seed: Draft, set: { setText: Setter; setTo: Setter; setCc: Setter }) {
   const { setText, setTo, setCc } = set;
   useEffect(() => {
     if (seed.text !== undefined) return;
@@ -107,14 +125,15 @@ function useStartingText(seed: Draft, set: { setText: (text: string) => void; se
     get<Settings>('/settings').then(settings => {
       if (!current) return;
       const signature = settings.signature ? `-- \n${settings.signature}` : '';
-      setText(['', signature, seed.quote ?? ''].filter((part, index) => index === 0 || part).join('\n\n'));
+      const starting = ['', signature, seed.quote ?? ''].filter((part, index) => index === 0 || part).join('\n\n');
+      // What the user typed meanwhile stays.
+      setText(typed => typed || starting);
       if (seed.excludeSelf) {
-        const others = (list: string | undefined) => parseAddresses(list ?? '')
-          .filter(address => address.toLowerCase() !== settings.address.toLowerCase()).join(', ');
-        setTo(others(seed.to) || (seed.to ?? ''));
-        setCc(others(seed.cc));
+        const { to, cc } = replyAddresses(seed, settings.address);
+        setTo(typed => (typed === (seed.to ?? '') ? to : typed));
+        setCc(typed => (typed === (seed.cc ?? '') ? cc : typed));
       }
-    }).catch(() => { if (current) setText(seed.quote ? `\n\n${seed.quote}` : ''); });
+    }).catch(() => { if (current) setText(typed => typed || (seed.quote ? `\n\n${seed.quote}` : '')); });
     return () => { current = false; };
   }, [seed, setText, setTo, setCc]);
 }

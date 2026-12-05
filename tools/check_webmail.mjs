@@ -97,6 +97,11 @@ async function filesLabelsSearchAndPaging(connection) {
   await connection.until(`document.querySelector('.wm-paging .small')?.textContent.startsWith('1–50')`);
   await connection.click({ tag: 'button', name: 'Older' });
   await connection.until(`document.querySelector('.wm-paging .small')?.textContent.startsWith('51–')`);
+  // Opening a message keeps the list where it was (review 2026-12-05).
+  await connection.read(`document.querySelector('.wm-row-open').click()`);
+  await connection.until(`location.search.startsWith('?m=') && document.querySelector('.wm-message-subject') !== null`);
+  await new Promise(done => setTimeout(done, 300));
+  assert.ok((await connection.read(`document.querySelector('.wm-paging .small').textContent`)).startsWith('51–'), 'Still on the second page');
   await connection.click({ tag: 'button', name: 'Newer' });
   await connection.until(`document.querySelector('.wm-paging .small')?.textContent.startsWith('1–50')`);
 }

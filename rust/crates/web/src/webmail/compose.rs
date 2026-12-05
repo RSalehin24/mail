@@ -140,6 +140,12 @@ impl Webmail {
             from_name: self.lock()?.account_settings(account)?.0,
             ..Context::default()
         };
+        // A saved reply keeps its thread when it is edited: its own headers name the original.
+        if let (None, Some(draft)) = (composed.in_reply_to, composed.draft) {
+            let (in_reply_to, references) = self.draft_thread(account, draft)?;
+            context.in_reply_to = in_reply_to;
+            context.references = references;
+        }
         if let Some(original) = composed.in_reply_to {
             let bytes = self.read(account, original)?;
             let message = MessageParser::new()
@@ -189,6 +195,41 @@ impl Webmail {
             });
         }
         Ok((sender, context))
+    }
+
+    /// The `In-Reply-To` and `References` of one of the account's drafts (a saved reply).
+    fn draft_thread(
+        &self,
+        account: AccountId,
+        draft: i64,
+    ) -> Result<(Option<String>, Vec<String>), WebmailError> {
+        // A `draft` that is not the account's is ignored here as when it is removed.
+        let bytes = match self.read(account, draft) {
+            Err(WebmailError::NotFound) => return Ok((None, Vec::new())),
+            other => other?,
+        };
+        let Some(message) = MessageParser::new().parse(&bytes) else {
+            return Ok((None, Vec::new()));
+        };
+        let ids = |list: Option<mail_parser::TextList<'_>>| -> Vec<String> {
+            list.map(|list| {
+                list.iter()
+                    .filter(|id| usable_id(id))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let in_reply_to = ids(message.in_reply_to()).into_iter().next();
+        let references = if in_reply_to.is_some() {
+            ids(message.references())
+                .into_iter()
+                .take(MOST_REFERENCES)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok((in_reply_to, references))
     }
 
     /// The attachments of one of the account's messages: all, or those at `places`.

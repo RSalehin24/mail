@@ -70,7 +70,7 @@ export interface Listed {
 export interface Page { total: number; items: Listed[] }
 export interface Attachment { index: number; name: string; type: string; size: number }
 export interface Message {
-  id: number; from: Person[]; to: Person[]; cc: Person[]; bcc: Person[]; subject: string; date: number | null;
+  id: number; from: Person[]; to: Person[]; cc: Person[]; bcc: Person[]; reply_to: Person[]; subject: string; date: number | null;
   message_id: string | null; text: string; has_html: boolean; attachments: Attachment[];
   seen: boolean; starred: boolean; labels: number[];
 }

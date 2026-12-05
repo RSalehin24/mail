@@ -372,6 +372,7 @@ impl Webmail {
             "to": addresses(message.to()),
             "cc": addresses(message.cc()),
             "bcc": addresses(message.bcc()),
+            "reply_to": addresses(message.reply_to()),
             "subject": message.subject().unwrap_or_default(),
             "date": message.date().map(|date| date.to_timestamp()),
             "message_id": message.message_id(),

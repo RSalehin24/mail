@@ -1390,3 +1390,48 @@ async fn a_conversation_gathers_a_message_and_its_reply() {
     .await
     .assert_error(404, "not_found");
 }
+
+/// Review 2026-12-05: an edited draft of a reply lost its thread when sent.
+#[tokio::test]
+async fn an_edited_reply_draft_keeps_its_thread() {
+    let site = Site::new("webmail-draft-thread");
+    let (inbox, _) = site.mailbox("mail@rsalehin24.me");
+    site.deliver(inbox, MESSAGE);
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    let original = *ids_in(&site, &signed, inbox)
+        .await
+        .first()
+        .expect("original");
+    let draft = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/drafts",
+            Some(json!({ "to": ["ann@example.net"], "text": "draft", "in_reply_to": original })),
+        )
+        .await
+        .json()
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .expect("draft");
+    let sent = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/send",
+            Some(json!({ "to": ["ann@example.net"], "text": "final", "draft": draft })),
+        )
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let copy = sent
+        .json()
+        .pointer("/copy")
+        .and_then(Value::as_i64)
+        .expect("copy");
+    let (kept, _) = site.raw(copy);
+    assert!(
+        kept.contains("In-Reply-To: <invoice@example.net>"),
+        "{kept}"
+    );
+    assert!(kept.contains("References: <invoice@example.net>"), "{kept}");
+}

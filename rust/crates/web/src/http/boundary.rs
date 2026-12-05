@@ -296,6 +296,12 @@ fn finish(mut response: Response, id: &RequestId, api: bool) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::STRICT_TRANSPORT_SECURITY, STRICT_TRANSPORT_SECURITY),
+        // A page opened from a link (a mail's links open in a new tab) gets no handle on ours,
+        // so it cannot send this tab elsewhere (reverse tabnabbing).
+        (
+            header::HeaderName::from_static("cross-origin-opener-policy"),
+            "same-origin",
+        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

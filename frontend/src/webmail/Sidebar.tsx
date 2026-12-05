@@ -14,7 +14,12 @@ interface SidebarProps {
 export function Sidebar({ mailbox, source, onPick, onCompose, onChanged, notify }: SidebarProps) {
   const [editing, setEditing] = useState<Label | 'new' | null>(null);
   async function remove(label: Label) {
-    try { await change(`/labels/${label.id}`, {}, 'DELETE'); onChanged(); notify('Label Deleted'); }
+    try {
+      await change(`/labels/${label.id}`, {}, 'DELETE');
+      const inbox = mailbox.folders.find(folder => folder.name === 'INBOX');
+      if (inbox && sameSource(source, { kind: 'label', id: label.id })) onPick({ kind: 'folder', id: inbox.id });
+      onChanged(); notify('Label Deleted');
+    }
     catch (failure) { notify((failure as Error).message, 'error'); }
   }
   return <nav className="wm-nav" aria-label="Folders">

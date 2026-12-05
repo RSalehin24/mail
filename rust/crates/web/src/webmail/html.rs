@@ -2,8 +2,10 @@
 //! sandboxed (no scripts, forms or same-origin access) and its response's policy blocks every
 //! load but inline styles and embedded images. What a policy cannot stop is removed here:
 //! `<meta>` (a refresh would take the frame to the sender's server and tell them the mail was
-//! read), `<link>` (DNS prefetch) and `<base>` (where links lead). The page's own
-//! `<base target="_blank">` comes first, so a link opens in a new tab and never moves the frame.
+//! read), `<link>` (DNS prefetch, preconnect) and `<base>` (where links lead). A removed tag
+//! leaves a space, so the text on either side cannot join into a new tag (`<<meta>meta ...>`).
+//! The page's own `<base target="_blank">` comes first, so a link opens in a new tab and never
+//! moves the frame.
 
 const OPENING: &str = "<base target=\"_blank\">";
 /// Tags taken out of a message's HTML, wherever they appear.
@@ -18,6 +20,7 @@ pub(crate) fn framed(html: &str) -> String {
         let (before, tag) = rest.split_at(start);
         out.push_str(before);
         if removed_tag(tag) {
+            out.push(' ');
             rest = tag.get(tag_end(tag)..).unwrap_or_default();
         } else {
             out.push('<');
@@ -66,7 +69,7 @@ mod tests {
             <body><p>Hi <a href=https://x.example>there</a></p><metadata>kept</metadata></body></html>";
         assert_eq!(
             framed(html),
-            "<base target=\"_blank\"><html><head></head><body><p>Hi \
+            "<base target=\"_blank\"><html><head>   </head><body><p>Hi \
              <a href=https://x.example>there</a></p><metadata>kept</metadata></body></html>"
         );
     }
@@ -75,10 +78,27 @@ mod tests {
     fn quotes_hide_a_closing_bracket_and_an_unclosed_tag_takes_the_rest() {
         assert_eq!(
             framed("a<meta content=\"x>y\" http-equiv=refresh>b"),
-            format!("{OPENING}ab")
+            format!("{OPENING}a b")
         );
-        assert_eq!(framed("a<link rel=x"), format!("{OPENING}a"));
-        assert_eq!(framed("<meta/>x<meta\x0cy>z<"), format!("{OPENING}xz<"));
+        assert_eq!(framed("a<link rel=x"), format!("{OPENING}a "));
+        assert_eq!(framed("<meta/>x<meta\x0cy>z<"), format!("{OPENING} x z<"));
+    }
+
+    /// Review 2026-12-05: removing a tag once joined its neighbours into the same tag again.
+    #[test]
+    fn a_removal_cannot_splice_a_new_tag() {
+        for spliced in [
+            "<<meta>meta http-equiv=refresh content=0>",
+            "<me<meta>ta http-equiv=refresh>",
+            "<<link>link rel=preconnect href=https://t.example>",
+            "<<<meta>meta>meta>",
+        ] {
+            let framed = framed(spliced).to_ascii_lowercase();
+            assert!(
+                !framed.contains("<meta") && !framed.contains("<link"),
+                "{framed}"
+            );
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ export function MessageList({ page, offset, size, selected, onOffset, onOpen, on
   return <>
     <ul className="wm-rows">
       {page.items.map(item => <li key={item.id} className={['wm-row', item.seen ? '' : 'unread', item.id === selected ? 'selected' : ''].filter(Boolean).join(' ')}>
-        <IconButton small label={item.starred ? 'Starred' : 'Not Starred'} icon={item.starred ? 'StarRounded' : 'StarBorderRounded'}
+        <IconButton small label={item.starred ? 'Remove Star' : 'Star'} icon={item.starred ? 'StarRounded' : 'StarBorderRounded'}
           className={item.starred ? 'wm-star on' : 'wm-star'} onClick={() => { void star(item); }}/>
         <button type="button" className="wm-row-open" aria-current={item.id === selected ? 'true' : undefined} onClick={() => onOpen(item.id, item.seen)}>
           <span className="wm-row-top">

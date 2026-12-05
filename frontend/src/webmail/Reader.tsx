@@ -127,12 +127,17 @@ function attribution(message: Message): string {
   return `${when}${sender ? personName(sender) : 'Unknown'} wrote:`;
 }
 
+const addresses = (people: Message['to']) => people.map(person => person.address ?? '').filter(Boolean);
+
+/** To the sender (or their Reply-To); reply all adds everyone else. The user is left out in
+ * Compose, which knows their address; replying to one's own sent mail goes to its recipients. */
 function reply(message: Message, all: boolean): Draft {
-  const to = message.from.map(person => person.address ?? '').filter(Boolean);
-  const others = all ? [...message.to, ...message.cc].map(person => person.address ?? '').filter(Boolean) : [];
+  const to = addresses(message.reply_to.length ? message.reply_to : message.from);
+  const others = all ? [...addresses(message.to), ...addresses(message.cc)] : [];
   return {
     to: to.join(', '), cc: others.join(', '), subject: prefixed('Re:', message.subject),
-    quote: `${attribution(message)}\n${quoted(message.text)}`, in_reply_to: message.id, excludeSelf: true,
+    quote: `${attribution(message)}\n${quoted(message.text)}`, in_reply_to: message.id,
+    excludeSelf: true, fallbackTo: addresses(message.to).join(', '),
   };
 }
 

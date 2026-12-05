@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { change, get, listPath, type Mailbox, type Page, type Source } from './api';
-import { go, sameSource, usePlace } from './route';
+import { go, placePath, readPlace, sameSource, usePlace } from './route';
 import { Sidebar } from './Sidebar';
 import { MessageList } from './MessageList';
 import { Reader } from './Reader';
@@ -31,9 +31,12 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
   const refresh = useCallback(() => setVersion(value => value + 1), []);
   const notify = useCallback((text: string, tone: 'success' | 'error' = 'success') => setNote({ text, tone }), []);
   const inboxId = mailbox?.folders.find(folder => folder.name === 'INBOX')?.id;
+  // Keyed by its path: opening a message makes a new `place` but must not change the list.
+  const sourceKey = placePath({ source: place.source, message: null });
   const source = useMemo<Source | null>(
-    () => place.source ?? (inboxId === undefined ? null : { kind: 'folder', id: inboxId }),
-    [place.source, inboxId]);
+    () => readPlace({ pathname: sourceKey, search: '' } as Location).source
+      ?? (inboxId === undefined ? null : { kind: 'folder', id: inboxId }),
+    [sourceKey, inboxId]);
 
   useEffect(() => {
     get<Mailbox>('/mailbox').then(setMailbox).catch(failure => notify((failure as Error).message, 'error'));
@@ -106,6 +109,9 @@ function useLiveUpdates(refresh: () => void) {
     const events = new EventSource('/api/webmail/events');
     let timer = 0;
     events.addEventListener('changed', () => { window.clearTimeout(timer); timer = window.setTimeout(refresh, SETTLE_MILLISECONDS); });
+    // A stream refused for good (the session ended) is not retried by the browser: a session
+    // check signs the page out if that is why.
+    events.addEventListener('error', () => { if (events.readyState === EventSource.CLOSED) get('/session').catch(() => undefined); });
     return () => { window.clearTimeout(timer); events.close(); };
   }, [refresh]);
 }
