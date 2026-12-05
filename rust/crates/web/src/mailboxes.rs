@@ -195,6 +195,20 @@ impl Mailboxes {
         Ok(self.lock()?.set_mailbox_details(address, details, now)?)
     }
 
+    /// Whether the mailbox signs in with two steps (D-261).
+    pub fn two_step(&self, address: &Address) -> Result<bool, MailboxError> {
+        Ok(self.lock()?.two_step_enabled(address)?)
+    }
+
+    /// The owner's reset of a mailbox's two-step sign-in, for a user who lost the
+    /// authenticator: TOTP and recovery codes go, the normal password works in mail apps
+    /// again (app passwords stay until the user removes them). Returns whether it was on.
+    pub fn reset_two_step(&self, address: &Address) -> Result<bool, MailboxError> {
+        let mut store = self.lock()?;
+        let account = store.find_account(address)?.ok_or(MailboxError::NotFound)?;
+        Ok(store.disable_two_step(account)?)
+    }
+
     /// A mailbox user's own new password (the webmail's settings, R9 10.5): checked and hashed
     /// as the owner's reset is; the account's webmail sessions end.
     pub fn change_password(

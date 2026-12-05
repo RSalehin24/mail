@@ -246,7 +246,7 @@ fn over(
         backups: BackupsDesk::new(Arc::clone(&store)),
         hostname: HOST.to_owned(),
         webmail: Some(webmail(
-            directory,
+            (directory, HOST),
             (&store, &keys),
             (hasher, stop.subscribe()),
         )),
@@ -261,8 +261,9 @@ fn over(
 }
 
 /// The webmail over the test store, sending through a real submission into the store.
-fn webmail(
-    directory: &Path,
+/// The webmail over a store, sending through a real submission into it, by the name `host`.
+pub fn webmail(
+    (directory, host): (&Path, &str),
     (store, keys): (&Arc<Mutex<Store>>, &Arc<SecretKeys>),
     (hasher, stopping): (Arc<PasswordHasher>, watch::Receiver<bool>),
 ) -> Webmail {
@@ -275,7 +276,7 @@ fn webmail(
         changes: changes.clone(),
     };
     let settings = SubmissionSettings {
-        hostname: HOST.to_owned(),
+        hostname: host.to_owned(),
         postmaster: Address::parse(&format!("mail@{DOMAIN}")).expect("postmaster"),
         rate: RateLimits::default(),
     };
@@ -287,7 +288,7 @@ fn webmail(
         mailboxes: Mailboxes::new(Arc::clone(store), hasher_for_settings),
         submission,
         changes,
-        hostname: HOST.to_owned(),
+        hostname: host.to_owned(),
         stopping,
     })
 }

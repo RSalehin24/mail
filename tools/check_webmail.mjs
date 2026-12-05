@@ -4,6 +4,7 @@
 // paging, drafts, uploads, live updates, settings, phone/tablet/desktop in light and dark.
 import assert from 'node:assert/strict';
 import { writeFile, rm } from 'node:fs/promises';
+import { createHmac } from 'node:crypto';
 import { resolve } from 'node:path';
 
 const ROWS = `document.querySelectorAll('.wm-list .wm-row')`;
@@ -299,12 +300,78 @@ async function labelSenders(connection, webmail) {
 async function settings(connection) {
   await connection.click({ tag: 'button', name: 'Settings' });
   await connection.until(`[...document.querySelectorAll('[role=dialog] input')].some(input => input.labels[0]?.textContent === 'Name')`);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-settings-nav .grow')].map(item => item.textContent)`), ['Profile', 'Security', 'Mail Apps', 'Appearance']);
   await connection.fill('Name', 'Mail Desk');
   await connection.click({ tag: 'button', name: 'Save' });
   await connection.until(toast('Settings Saved'));
   await connection.screenshot('webmail-settings');
-  await connection.click({ tag: 'button', name: 'Close' });
+  await connection.click({ tag: 'button', name: 'Close Settings' });
   await connection.until(`document.querySelector('[role=dialog]') === null`);
+}
+
+/** The code an authenticator with base32 `secret` shows `ahead` steps from now. */
+function totp(secret, ahead = 0) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const character of secret) bits += alphabet.indexOf(character).toString(2).padStart(5, '0');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + ahead));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+async function section(connection, name) {
+  await connection.read(`[...document.querySelectorAll('.wm-settings-nav .wm-nav-button')].find(button => button.querySelector('.grow').textContent === ${JSON.stringify(name)}).click()`);
+  await connection.until(`document.querySelector('.wm-settings-head h3')?.textContent === ${JSON.stringify(name)}`);
+}
+
+// D-261: two-step sign-in, recovery codes, app passwords and the details mail apps connect with.
+async function twoStep(connection, webmail) {
+  await connection.click({ tag: 'button', name: 'Settings' });
+  await section(connection, 'Mail Apps');
+  await connection.until(`document.querySelector('.wm-connection') !== null`);
+  assert.deepEqual(await connection.read(`[...document.querySelectorAll('.wm-connection')].map(list => [...list.querySelectorAll('dt')].map(term => term.textContent + '=' + (term.nextElementSibling.querySelector('.mono')?.textContent ?? term.nextElementSibling.textContent)).join('|'))`),
+    ['Server=mail.rsalehin24.me|Port=993|Security=SSL/TLS|Username=mail@rsalehin24.me|Password=Your Mailbox Password',
+      'Server=mail.rsalehin24.me|Port=587|Security=STARTTLS|Username=mail@rsalehin24.me|Password=Your Mailbox Password']);
+  await connection.screenshot('webmail-mail-apps');
+  await section(connection, 'Security');
+  await connection.click({ tag: 'button', name: 'Turn On' });
+  await connection.fill('Password', webmail.password);
+  await connection.click({ tag: 'button', name: 'Continue' });
+  await connection.until(`document.querySelector('.wm-offer img')?.complete && document.querySelector('.wm-offer img').naturalWidth > 0`);
+  const secret = await connection.read(`document.querySelector('.wm-secret').textContent`);
+  await connection.screenshot('webmail-two-step-qr');
+  await connection.fill('Code From the App', totp(secret));
+  await connection.click({ tag: 'button', name: 'Turn On' });
+  await connection.until(`document.querySelectorAll('.wm-codes li').length === 8 && document.querySelector('.wm-block .chip')?.textContent === 'On'`);
+  await connection.screenshot('webmail-recovery-codes');
+  await connection.click({ tag: 'button', name: 'Done' });
+  await connection.until(`document.querySelector('.wm-block .chip')?.textContent === 'On'`);
+  await section(connection, 'Mail Apps');
+  await connection.until(`document.body.textContent.includes('An App Password (below)')`);
+  await connection.fill('App or Device', 'Phone');
+  await connection.click({ tag: 'button', name: 'Create' });
+  await connection.until(`/^[0-9a-f]{5}(-[0-9a-f]{5}){3}$/.test(document.querySelector('.wm-made .wm-secret')?.textContent ?? '')`);
+  await connection.screenshot('webmail-app-password');
+  await connection.click({ tag: 'button', name: 'Done' });
+  await connection.until(`[...document.querySelectorAll('.wm-apps li')].some(item => item.textContent.includes('Phone'))`);
+  await connection.click({ tag: 'button', name: 'Close Settings' });
+  // Signing in now takes the code (one step on: the code used to turn it on is spent).
+  await connection.click({ tag: 'button', name: 'Sign Out' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);
+  await connection.fill('Email Address', webmail.address);
+  await connection.fill('Password', webmail.password);
+  await connection.click({ tag: 'button', name: 'Sign In' });
+  await connection.until(`document.querySelector('h1')?.textContent === 'Two-Step Sign-In'`);
+  await connection.screenshot('webmail-sign-in-code');
+  await connection.fill('Authenticator Code', '000000');
+  await connection.click({ tag: 'button', name: 'Verify' });
+  await connection.until(`document.querySelector('.alert')?.textContent.includes('Wrong code.')`);
+  await connection.fill('Authenticator Code', totp(secret, 1));
+  await connection.click({ tag: 'button', name: 'Verify' });
+  await connection.until(`${ROWS}.length > 0`);
 }
 
 async function sizes(connection) {
@@ -355,6 +422,7 @@ export async function webmailFlows(connection, fixture, violations) {
   await labelSenders(connection, webmail);
   await labelPicker(connection);
   await settings(connection);
+  await twoStep(connection, webmail);
   await sizes(connection);
   await connection.click({ tag: 'button', name: 'Sign Out' });
   await connection.until(`document.querySelector('h1')?.textContent === 'Sign In'`);

@@ -173,3 +173,41 @@ body:has(.wm-shell) { overflow: hidden; }
 .wm-picker-label:focus-visible, .wm-always:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .wm-picker-empty { padding: 10px 6px; }
 .wm-picker-create { width: 100%; margin-top: 4px; border-top: 1px solid var(--line); }
+
+/* Settings: a page of its own over the mail, sections in a sidebar; on phones a list, then
+   one section with Back. */
+.wm-settings-layer { padding: 24px; }
+.wm-settings { position: relative; display: flex; width: min(960px, 100%); height: min(720px, calc(100dvh - 48px)); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--dialog-shadow); }
+.wm-settings-nav { width: 240px; flex-shrink: 0; padding: 20px 12px; border-right: 1px solid var(--line); background: var(--surface-low); overflow-y: auto; }
+.wm-settings-title { padding: 0 0 16px 12px; }
+.wm-settings-nav-close { display: none !important; }
+.wm-settings-nav ul { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.wm-settings-nav .wm-nav-button { border-radius: var(--radius); }
+.wm-settings-nav .wm-nav-button:hover { background: var(--surface-hover); }
+.wm-settings-nav .wm-nav-button[aria-current=page] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.wm-settings-chevron { display: none; }
+.wm-settings-body { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.wm-settings-head { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 8px 12px 8px 24px; border-bottom: 1px solid var(--line); }
+.wm-settings-back { display: none !important; }
+.wm-settings-content { flex: 1; overflow-y: auto; padding: 24px; }
+.wm-block h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.wm-offer { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.wm-offer img { border-radius: var(--radius); background: #ffffff; padding: 8px; border: 1px solid var(--line); }
+.wm-secret { display: inline-block; padding: 6px 10px; border-radius: 6px; background: var(--surface-hover); letter-spacing: .04em; overflow-wrap: anywhere; }
+.wm-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; margin: 0; padding: 12px 12px 12px 36px; border: 1px solid var(--line); border-radius: var(--radius); }
+.wm-connection { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; align-items: center; margin: 0; }
+.wm-connection dt { color: var(--text-3); }
+.wm-connection dd { margin: 0; min-height: 32px; }
+.wm-apps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.wm-apps li { gap: 10px; min-height: 40px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--line); }
+@media (max-width: 699px) {
+  .wm-settings-layer { padding: 0; }
+  .wm-settings { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+  .wm-settings-nav { width: 100%; border-right: 0; background: var(--surface); }
+  .wm-settings-chevron { display: inline-block; color: var(--text-3); }
+  .wm-settings.open .wm-settings-nav { display: none; }
+  .wm-settings:not(.open) .wm-settings-body { display: none; }
+  .wm-settings-back, .wm-settings-nav-close { display: inline-grid !important; }
+  .wm-settings-content { padding: 16px; }
+  .wm-codes { grid-template-columns: 1fr; }
+}

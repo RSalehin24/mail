@@ -47,6 +47,7 @@ Content-Disposition: attachment; filename=\"invoice 1.pdf\"\r\n\
 struct Site {
     app: axum::Router,
     store: Arc<Mutex<Store>>,
+    mailboxes: mailadmin_web::mailboxes::Mailboxes,
 }
 
 impl Site {
@@ -55,6 +56,7 @@ impl Site {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("directory");
         let parts = support::parts(&directory, Assets::empty());
+        let mailboxes = parts.dashboard.mailboxes.clone();
         let app = router(
             Boundary::named(ADMIN, HOST, BoundaryLimits::default()),
             parts.dashboard,
@@ -62,6 +64,7 @@ impl Site {
         Self {
             app,
             store: parts.store,
+            mailboxes,
         }
     }
 
@@ -1563,4 +1566,182 @@ async fn a_label_takes_mail_from_its_senders_now_and_later() {
         .await
         .json();
     assert_eq!(mailbox.pointer("/labels/0/senders"), Some(&json!([])));
+}
+
+/// The current code of the authenticator whose base32 secret is `secret`, `ahead` steps on.
+fn totp(secret: &str, ahead: i64) -> String {
+    let now = support::client::now();
+    mailadmin_web::TotpSecret::from_bytes(support::base32(secret))
+        .code(now / 30 + ahead)
+        .expect("code")
+}
+
+async fn login_reply(site: &Site, password: &str) -> Reply {
+    site.send(&Request::new(
+        "POST",
+        "/api/webmail/login",
+        Some(json!({ "email": "mail@rsalehin24.me", "password": password })),
+    ))
+    .await
+}
+
+/// D-261: two-step sign-in for mailbox users, recovery codes, app passwords, connection
+/// details, and the owner's reset.
+#[tokio::test]
+async fn two_step_sign_in_codes_app_passwords_and_the_owners_reset() {
+    let site = Site::new("webmail-two-step");
+    site.mailbox("mail@rsalehin24.me");
+    let signed = site.sign_in("mail@rsalehin24.me").await;
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/two-step/begin",
+        Some(json!({ "password": "wrong" })),
+    )
+    .await
+    .assert_error(401, "authentication_failed");
+    let offer = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/two-step/begin",
+            Some(json!({ "password": PASSWORD })),
+        )
+        .await
+        .json();
+    let secret = offer
+        .pointer("/secret")
+        .and_then(Value::as_str)
+        .expect("secret")
+        .to_owned();
+    assert!(
+        offer
+            .pointer("/qr")
+            .and_then(Value::as_str)
+            .expect("qr")
+            .starts_with("data:image/svg+xml;base64,")
+    );
+    assert!(
+        offer
+            .pointer("/uri")
+            .and_then(Value::as_str)
+            .expect("uri")
+            .contains("otpauth://totp/mail.example.org:mail%40rsalehin24.me")
+    );
+    site.call(
+        &signed,
+        "POST",
+        "/api/webmail/two-step/enable",
+        Some(json!({ "code": "000000" })),
+    )
+    .await
+    .assert_error(401, "authentication_failed");
+    let enabled = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/two-step/enable",
+            Some(json!({ "code": totp(&secret, 0) })),
+        )
+        .await
+        .json();
+    let codes: Vec<String> = enabled
+        .pointer("/recovery_codes")
+        .and_then(Value::as_array)
+        .expect("codes")
+        .iter()
+        .filter_map(|code| code.as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(codes.len(), 8);
+
+    // Sign-in now takes a second step; a code works once.
+    let first = login_reply(&site, PASSWORD).await.json();
+    assert_eq!(first.pointer("/two_step"), Some(&json!(true)));
+    let challenge = first
+        .pointer("/challenge")
+        .and_then(Value::as_str)
+        .expect("challenge")
+        .to_owned();
+    let code_request = |challenge: &str, code: &str| {
+        Request::new(
+            "POST",
+            "/api/webmail/login/code",
+            Some(json!({ "challenge": challenge, "code": code })),
+        )
+    };
+    site.send(&code_request(&challenge, "123456"))
+        .await
+        .assert_error(401, "authentication_failed");
+    let code = totp(&secret, 1);
+    let passed = site.send(&code_request(&challenge, &code)).await;
+    assert_eq!(passed.status, 200, "{}", passed.body);
+    assert!(
+        passed
+            .header("set-cookie")
+            .expect("cookie")
+            .starts_with("__Host-webmail=")
+    );
+    let again = login_reply(&site, PASSWORD).await.json();
+    let challenge = again
+        .pointer("/challenge")
+        .and_then(Value::as_str)
+        .expect("challenge")
+        .to_owned();
+    site.send(&code_request(&challenge, &code))
+        .await
+        .assert_error(401, "authentication_failed");
+    let recovered = site
+        .send(&code_request(&challenge, codes.first().expect("code")))
+        .await;
+    assert_eq!(recovered.status, 200, "a recovery code: {}", recovered.body);
+
+    // App passwords for mail apps, and what they connect with.
+    let app = site
+        .call(
+            &signed,
+            "POST",
+            "/api/webmail/app-passwords",
+            Some(json!({ "name": "Phone" })),
+        )
+        .await
+        .json();
+    let app_password = app
+        .pointer("/password")
+        .and_then(Value::as_str)
+        .expect("password");
+    assert_eq!(app_password.len(), 23);
+    let security = site
+        .call(&signed, "GET", "/api/webmail/security", None)
+        .await
+        .json();
+    assert_eq!(security.pointer("/two_step"), Some(&json!(true)));
+    assert_eq!(security.pointer("/recovery_codes_left"), Some(&json!(7)));
+    assert_eq!(
+        security.pointer("/app_passwords/0/name"),
+        Some(&json!("Phone"))
+    );
+    let connection = site
+        .call(&signed, "GET", "/api/webmail/connection", None)
+        .await
+        .json();
+    assert_eq!(
+        (
+            connection.pointer("/incoming/port"),
+            connection.pointer("/outgoing/port"),
+            connection.pointer("/app_passwords")
+        ),
+        (Some(&json!(993)), Some(&json!(587)), Some(&json!(true)))
+    );
+
+    // The owner's reset (for a lost authenticator): one step again.
+    let address = Address::parse("mail@rsalehin24.me").expect("address");
+    let was_on = site.mailboxes.reset_two_step(&address).expect("reset");
+    assert!(was_on);
+    let plain = login_reply(&site, PASSWORD).await;
+    assert_eq!(
+        plain.json().pointer("/authenticated"),
+        Some(&json!(true)),
+        "{}",
+        plain.body
+    );
 }

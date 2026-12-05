@@ -6,6 +6,7 @@
 mod compose;
 mod html;
 mod settings;
+mod two_step;
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,6 +26,7 @@ use crate::mailboxes::Mailboxes;
 use crate::sign_in::random_token;
 
 pub use compose::Composed;
+pub use two_step::Login;
 
 const SESSION_PURPOSE: &str = "webmail-session";
 const CSRF_PURPOSE: &str = "webmail-csrf";
@@ -128,6 +130,8 @@ pub struct Webmail {
     stopping: watch::Receiver<bool>,
     /// Uploads arriving at once (each is held whole in memory on a small server).
     uploads: Arc<Semaphore>,
+    /// Sign-ins waiting for their second step.
+    challenges: two_step::Challenges,
 }
 
 impl Webmail {
@@ -144,19 +148,8 @@ impl Webmail {
             hostname: parts.hostname.into(),
             stopping: parts.stopping,
             uploads: Arc::new(Semaphore::new(UPLOADS_AT_ONCE)),
+            challenges: two_step::Challenges::default(),
         }
-    }
-
-    /// Signs a mailbox user in; returns the session token (for the cookie) and its CSRF token.
-    pub async fn login(
-        &self,
-        (address, password): (&str, Secret<String>),
-        peer: IpAddr,
-        now: i64,
-    ) -> Result<(Secret<String>, String), WebmailError> {
-        let address = Address::parse(address.trim()).ok();
-        let account = self.check_password((address, password), peer).await?;
-        self.open_session(account, now)
     }
 
     /// The account whose password `password` is (the mail listeners' check and throttle).

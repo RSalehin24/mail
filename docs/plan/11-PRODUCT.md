@@ -92,7 +92,10 @@ The page talks to the store through a small JSON API, not IMAP.
    `messages/{id}/html`, `messages/{id}/move`, `messages/{id}/attachments/{n}`,
    `messages/{id}/labels/{label}` (PUT, DELETE), `labels`, `labels/{id}`, `send`, `drafts`,
    `uploads` (raw bytes, D-252; `send` and `drafts` take upload ids as `attachments`),
-   `messages/{id}/conversation`, `settings` (GET, PATCH), `password` (D-255).
+   `messages/{id}/conversation`, `settings` (GET, PATCH), `password` (D-255),
+   `labels/{id}/senders` (D-260), `login/code`, `security`, `connection`, `two-step/begin`,
+   `two-step/enable`, `two-step/disable`, `recovery-codes`, `app-passwords` (D-261, D-262);
+   dashboard `accounts/{email}/two-step/reset`.
 5. **UI:** the same design system, a three-pane layout on desktop (folders, list, message),
    one pane at a time on phones.
 

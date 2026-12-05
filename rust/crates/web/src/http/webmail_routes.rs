@@ -24,7 +24,7 @@ use super::error::ApiError;
 use super::server::ClientAddress;
 use super::state::{Body, Dashboard, now, within};
 use super::webmail_events::{Events, Signals, StateCheck};
-use crate::webmail::{Composed, Source, Webmail, WebmailError};
+use crate::webmail::{Composed, Login, Source, Webmail, WebmailError};
 
 /// The webmail's session cookie: host-only on `mail.<domain>`, never readable by scripts.
 const COOKIE: &str = "__Host-webmail";
@@ -51,6 +51,18 @@ const HTML_POLICY_WITH_IMAGES: &str = "sandbox; default-src 'none'; \
 pub(crate) fn routes() -> Router<Dashboard> {
     Router::new()
         .route("/api/webmail/login", post(login))
+        .route("/api/webmail/login/code", post(login_code))
+        .route("/api/webmail/security", get(security))
+        .route("/api/webmail/connection", get(connection))
+        .route("/api/webmail/two-step/begin", post(begin_two_step))
+        .route("/api/webmail/two-step/enable", post(enable_two_step))
+        .route("/api/webmail/two-step/disable", post(disable_two_step))
+        .route("/api/webmail/recovery-codes", post(renew_recovery_codes))
+        .route("/api/webmail/app-passwords", post(create_app_password))
+        .route(
+            "/api/webmail/app-passwords/{id}",
+            axum::routing::delete(delete_app_password),
+        )
         .route("/api/webmail/logout", post(logout))
         .route("/api/webmail/session", get(session))
         .route("/api/webmail/mailbox", get(mailbox))
@@ -104,6 +116,15 @@ fn refusal(error: WebmailError) -> ApiError {
         WebmailError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         WebmailError::Invalid("page") => (StatusCode::BAD_REQUEST, "invalid_page"),
         WebmailError::Invalid("label") => (StatusCode::BAD_REQUEST, "invalid_label"),
+        WebmailError::Invalid("two_step_on") => (StatusCode::CONFLICT, "two_step_on"),
+        WebmailError::Invalid("two_step_off") => (StatusCode::CONFLICT, "two_step_off"),
+        WebmailError::Invalid("two_step_not_offered") => {
+            (StatusCode::CONFLICT, "two_step_not_offered")
+        }
+        WebmailError::Invalid("app_name") => (StatusCode::BAD_REQUEST, "invalid_name"),
+        WebmailError::Invalid("too_many_app_passwords") => {
+            (StatusCode::CONFLICT, "too_many_app_passwords")
+        }
         WebmailError::Invalid("password") => (StatusCode::BAD_REQUEST, "invalid_mailbox_password"),
         WebmailError::Invalid("settings") => (StatusCode::BAD_REQUEST, "invalid_text"),
         WebmailError::Invalid("recipient") => (StatusCode::BAD_REQUEST, "invalid_recipient"),
@@ -240,12 +261,154 @@ async fn login(
         return Err(ApiError::PEER_UNAVAILABLE);
     };
     let password = Secret::new(request.password);
-    let (token, csrf) = webmail
-        .login((&request.email, password), peer, now())
+    match webmail
+        .sign_in((&request.email, password), peer, now())
+        .await
+        .map_err(refusal)?
+    {
+        Login::Session(token, csrf) => Ok(signed_in(&token, &csrf)),
+        Login::Code(challenge) => {
+            reply(json!({ "two_step": true, "challenge": challenge.expose() }))
+        }
+    }
+}
+
+fn signed_in(token: &Secret<String>, csrf: &str) -> Response {
+    let body = axum::Json(json!({ "authenticated": true, "csrf": csrf })).into_response();
+    with_cookie(body, token.expose(), COOKIE_SECONDS)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodeRequest {
+    challenge: String,
+    code: String,
+}
+
+/// The second step of a sign-in: an authenticator code or a recovery code.
+async fn login_code(State(dashboard): State<Dashboard>, body: Body<CodeRequest>) -> Reply {
+    let Body(request) = body;
+    within(&request.challenge, 128)?;
+    within(&request.code, 64)?;
+    let webmail = webmail(&dashboard)?;
+    let challenge = Secret::new(request.challenge);
+    let (token, csrf) =
+        blocking(move || webmail.verify_code((&challenge, &request.code), now())).await?;
+    Ok(signed_in(&token, &csrf))
+}
+
+async fn security(user: User) -> Reply {
+    let User {
+        webmail, account, ..
+    } = user;
+    reply(blocking(move || webmail.security(account)).await?)
+}
+
+async fn connection(user: User) -> Reply {
+    let User {
+        webmail, account, ..
+    } = user;
+    reply(blocking(move || webmail.connection(account)).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordOnly {
+    password: String,
+}
+
+fn client_ip(client: Option<Extension<ClientAddress>>) -> Result<std::net::IpAddr, ApiError> {
+    client
+        .map(|Extension(ClientAddress(peer))| peer)
+        .ok_or(ApiError::PEER_UNAVAILABLE)
+}
+
+async fn begin_two_step(
+    user: User,
+    client: Option<Extension<ClientAddress>>,
+    body: Body<PasswordOnly>,
+) -> Reply {
+    let Body(request) = body;
+    within(&request.password, 1024)?;
+    let peer = client_ip(client)?;
+    let offer = user
+        .webmail
+        .begin_two_step(user.account, Secret::new(request.password), (peer, now()))
         .await
         .map_err(refusal)?;
-    let body = axum::Json(json!({ "authenticated": true, "csrf": csrf })).into_response();
-    Ok(with_cookie(body, token.expose(), COOKIE_SECONDS))
+    reply(json!({ "secret": offer.secret, "uri": offer.uri, "qr": offer.qr }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodeOnly {
+    code: String,
+}
+
+async fn enable_two_step(user: User, body: Body<CodeOnly>) -> Reply {
+    let Body(request) = body;
+    within(&request.code, 16)?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let codes = blocking(move || webmail.enable_two_step(account, &request.code, now())).await?;
+    reply(json!({ "two_step": true, "recovery_codes": codes }))
+}
+
+async fn disable_two_step(
+    user: User,
+    client: Option<Extension<ClientAddress>>,
+    body: Body<PasswordOnly>,
+) -> Reply {
+    let Body(request) = body;
+    within(&request.password, 1024)?;
+    let peer = client_ip(client)?;
+    user.webmail
+        .disable_two_step(user.account, Secret::new(request.password), peer)
+        .await
+        .map_err(refusal)?;
+    reply(json!({ "two_step": false }))
+}
+
+async fn renew_recovery_codes(
+    user: User,
+    client: Option<Extension<ClientAddress>>,
+    body: Body<PasswordOnly>,
+) -> Reply {
+    let Body(request) = body;
+    within(&request.password, 1024)?;
+    let peer = client_ip(client)?;
+    let codes = user
+        .webmail
+        .renew_recovery_codes(user.account, Secret::new(request.password), peer)
+        .await
+        .map_err(refusal)?;
+    reply(json!({ "recovery_codes": codes }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppRequest {
+    name: String,
+}
+
+async fn create_app_password(user: User, body: Body<AppRequest>) -> Reply {
+    let Body(request) = body;
+    within(&request.name, 256)?;
+    let User {
+        webmail, account, ..
+    } = user;
+    let (id, password) =
+        blocking(move || webmail.create_app_password(account, &request.name, now())).await?;
+    reply(json!({ "id": id, "password": password }))
+}
+
+async fn delete_app_password(user: User, Ids(id): Ids<i64>) -> Reply {
+    let User {
+        webmail, account, ..
+    } = user;
+    blocking(move || webmail.delete_app_password(account, id)).await?;
+    reply(json!({ "deleted": true }))
 }
 
 #[derive(Deserialize)]

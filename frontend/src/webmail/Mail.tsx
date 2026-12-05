@@ -5,7 +5,7 @@ import { Sidebar } from './Sidebar';
 import { MessageList } from './MessageList';
 import { Reader, type Stepping } from './Reader';
 import { Compose, type Draft } from './Compose';
-import { SettingsDialog } from './SettingsDialog';
+import { SettingsPage } from './Settings';
 import { IconButton } from '../kit';
 import { Drawer, Toast } from '../overlays';
 import { useCompactRail } from '../theme';
@@ -100,7 +100,7 @@ export function Mail({ address, onSignedOut }: { address: string; onSignedOut: (
       </div>
     </div>
     {compose && <Compose seed={compose} onClose={() => setCompose(null)} onDone={text => { setCompose(null); refresh(); notify(text); }}/>}
-    {settings && <SettingsDialog onClose={() => setSettings(false)} notify={notify}/>}
+    {settings && <SettingsPage onClose={() => setSettings(false)} notify={notify}/>}
     {note && <Toast text={note.text} tone={note.tone} onClose={() => setNote(null)}/>}
   </div>;
 }

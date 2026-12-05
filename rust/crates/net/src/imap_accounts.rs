@@ -68,6 +68,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Which door a sign-in comes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Door {
+    /// IMAP or SMTP submission: a mail app.
+    MailApp,
+    /// The webmail, which asks for the second step itself.
+    Webmail,
+}
+
 impl SignIn {
     /// Sign-in against the accounts of `store`. The hasher is shared with the dashboard so
     /// that only one password hash runs at a time.
@@ -86,7 +95,7 @@ impl SignIn {
         credentials: (Option<Address>, Secret<String>),
         peer: IpAddr,
     ) -> Result<Session, Refusal> {
-        let account = self.check_password(credentials, peer).await?;
+        let account = self.throttled(credentials, (peer, Door::MailApp)).await?;
         let mut shared = lock(&self.shared);
         let held = shared.connections.entry(account).or_default();
         if *held >= PER_ACCOUNT {
@@ -99,12 +108,22 @@ impl SignIn {
         })
     }
 
-    /// The password check and throttle every sign-in shares. The webmail (R9 10.4) uses it
-    /// alone: it holds no connection slot, since it keeps sessions of its own.
+    /// The webmail's password check (R9 10.4): the normal password always (the webmail asks
+    /// for the second step itself), the same throttle, and no connection slot held, since the
+    /// webmail keeps sessions of its own.
     pub async fn check_password(
         &self,
-        (address, password): (Option<Address>, Secret<String>),
+        credentials: (Option<Address>, Secret<String>),
         peer: IpAddr,
+    ) -> Result<AccountId, Refusal> {
+        self.throttled(credentials, (peer, Door::Webmail)).await
+    }
+
+    /// The password check and throttle every sign-in shares.
+    async fn throttled(
+        &self,
+        (address, password): (Option<Address>, Secret<String>),
+        (peer, door): (IpAddr, Door),
     ) -> Result<AccountId, Refusal> {
         // A single IPv6 host can use any address of its /64.
         let mut subjects = vec![Subject::Client(client_of(peer))];
@@ -119,7 +138,7 @@ impl SignIn {
         {
             return Err(Refusal::Wait);
         }
-        let account = self.verify(address, password).await?;
+        let account = self.verify((address, password), door).await?;
         let Some(account) = account else {
             lock(&self.shared)
                 .throttle
@@ -143,22 +162,38 @@ impl SignIn {
         }
     }
 
-    /// The account, if the password is right. An unknown address costs the same time.
+    /// The account, if the password is right. An unknown address costs the same time. A mail
+    /// app's sign-in to an account with two-step sign-in on (D-261) takes an app password and
+    /// never the normal one; the hash still runs, so the answer takes as long.
     async fn verify(
         &self,
-        address: Option<Address>,
-        password: Secret<String>,
+        (address, password): (Option<Address>, Secret<String>),
+        door: Door,
     ) -> Result<Option<AccountId>, Refusal> {
         let (store, hasher) = (Arc::clone(&self.store), Arc::clone(&self.hasher));
         let checked = spawn_blocking(move || {
+            let mut app_password = None;
             let found = match &address {
                 Some(address) => {
-                    let store = lock(&store);
-                    let hash = store.password_hash(address)?;
-                    store.find_account(address)?.zip(hash)
+                    let mut store = lock(&store);
+                    if door == Door::MailApp && store.two_step_enabled(address)? {
+                        app_password = Some(store.app_password_account(
+                            address,
+                            password.expose(),
+                            unix_time(),
+                        )?);
+                        None
+                    } else {
+                        let hash = store.password_hash(address)?;
+                        store.find_account(address)?.zip(hash)
+                    }
                 }
                 None => None,
             };
+            if let Some(account) = app_password {
+                let _same_time = hasher.verify(&password, None);
+                return Ok((account, Ok(account.is_some())));
+            }
             // The store is not locked while the hash runs.
             let stored = found.as_ref().map(|(_, hash)| hash.as_str());
             let matches = hasher.verify(&password, stored);
@@ -221,5 +256,53 @@ mod tests {
             .await
             .expect("webmail sign-in");
         assert_eq!(held.first().map(|session| session.account), Some(account));
+    }
+
+    /// D-261: with two-step sign-in on, mail apps take only an app password and the webmail
+    /// only the normal one (it asks for the code itself).
+    #[tokio::test]
+    async fn two_step_accounts_open_mail_apps_with_app_passwords_only() {
+        let directory = tempfile::tempdir().expect("directory");
+        let mut store = Store::open(directory.path()).expect("store");
+        store
+            .ensure_primary_domain("rsalehin24.me", 1)
+            .expect("domain");
+        let address = Address::parse("mail@rsalehin24.me").expect("address");
+        let account = store.create_account(&address, 1).expect("account");
+        let hasher = Arc::new(PasswordHasher::new());
+        let normal = || Secret::new("correct horse".to_owned());
+        let app = || Secret::new("app-password-for-phone".to_owned());
+        let hash = hasher.hash(&normal()).expect("hash");
+        store
+            .set_password_hash(&address, &hash, 1)
+            .expect("password");
+        store.offer_two_step(account, "sealed", 1).expect("offer");
+        store.enable_two_step(account, (1, &[]), 1).expect("enable");
+        store
+            .create_app_password(account, ("Phone", app().expose()), 1)
+            .expect("app password");
+        let sign_in = SignIn::new(Arc::new(Mutex::new(store)), hasher);
+        let peer: IpAddr = "192.0.2.1".parse().expect("ip");
+        let with = |password: Secret<String>| (Some(address.clone()), password);
+
+        assert!(matches!(
+            sign_in.check(with(normal()), peer).await,
+            Err(Refusal::Wrong)
+        ));
+        assert_eq!(
+            sign_in.check(with(app()), peer).await.expect("app").account,
+            account
+        );
+        assert_eq!(
+            sign_in
+                .check_password(with(normal()), peer)
+                .await
+                .expect("webmail"),
+            account
+        );
+        assert!(matches!(
+            sign_in.check_password(with(app()), peer).await,
+            Err(Refusal::Wrong)
+        ));
     }
 }

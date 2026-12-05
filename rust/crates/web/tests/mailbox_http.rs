@@ -312,3 +312,36 @@ async fn a_weak_reset_password_is_refused_before_the_mailbox_is_looked_up() {
         .await;
     reply.assert_error(400, "invalid_mailbox_password");
 }
+
+/// D-261: the owner sees whether a mailbox signs in with two steps and can reset it (with the
+/// master password confirmed, as a password reset).
+#[tokio::test]
+async fn the_owner_resets_a_mailboxs_two_step_sign_in_after_confirming() {
+    let (client, session, codes) = signed_in().await;
+    let email = "twostep@rsalehin24.me";
+    let created = client
+        .post_in(&session, "/api/accounts/create", create_body(ID_1, email))
+        .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let details = client
+        .get_in(&session, &format!("/api/accounts/{email}"))
+        .await;
+    assert_eq!(details.json().get("two_step"), Some(&json!(false)));
+    let path = format!("/api/accounts/{email}/two-step/reset");
+    client
+        .post_in(&session, &path, json!({}))
+        .await
+        .assert_error(403, "password_confirmation_required");
+    reauth(&client, &session, codes.get(1).expect("code")).await;
+    let reset = client.post_in(&session, &path, json!({})).await;
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    assert_eq!(reset.json().get("was_on"), Some(&json!(false)));
+    client
+        .post_in(
+            &session,
+            "/api/accounts/gone@rsalehin24.me/two-step/reset",
+            json!({}),
+        )
+        .await
+        .assert_error(404, "account_not_found");
+}

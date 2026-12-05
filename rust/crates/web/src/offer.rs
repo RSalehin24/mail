@@ -34,12 +34,18 @@ impl TotpOffer {
     /// The offer of `secret` for the account `account` (the owner's address).
     #[must_use]
     pub fn new(secret: &TotpSecret, account: &str) -> Option<Self> {
+        Self::for_issuer(secret, account, ISSUER)
+    }
+
+    /// The same, under another name in the authenticator (the webmail uses the server's name).
+    #[must_use]
+    pub fn for_issuer(secret: &TotpSecret, account: &str, issuer: &str) -> Option<Self> {
         let secret = secret.base32();
         let uri = format!(
             "otpauth://totp/{}:{}?secret={secret}&issuer={}",
-            percent_encode(ISSUER),
+            percent_encode(issuer),
             percent_encode(account),
-            percent_encode(ISSUER)
+            percent_encode(issuer)
         );
         let code = QrCode::encode_text(&uri, QrCodeEcc::Medium).ok()?;
         let svg = encode_base64(svg(&code).as_bytes());

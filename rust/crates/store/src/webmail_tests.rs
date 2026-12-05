@@ -600,3 +600,110 @@ fn a_label_takes_its_senders_mail_now_and_when_indexed_later() {
     index(&mut fixture, last, "bob@example.org");
     assert_eq!(fixture.store.apply_label_senders(last).expect("apply"), 0);
 }
+
+#[test]
+fn two_step_is_offered_enabled_used_once_and_turned_off() {
+    let mut fixture = fixture();
+    let account = account(&fixture);
+    let me = address("mail@rsalehin24.me");
+    assert_eq!(fixture.store.two_step(account).expect("read"), None);
+    fixture
+        .store
+        .offer_two_step(account, "sealed-1", NOW)
+        .expect("offer");
+    fixture
+        .store
+        .offer_two_step(account, "sealed-2", NOW)
+        .expect("a new offer replaces it");
+    assert!(!fixture.store.two_step_enabled(&me).expect("read"));
+    let codes = [
+        crate::secret_hash("code-one"),
+        crate::secret_hash("code-two"),
+    ];
+    fixture
+        .store
+        .enable_two_step(account, (100, &codes), NOW)
+        .expect("enable");
+    let state = fixture
+        .store
+        .two_step(account)
+        .expect("read")
+        .expect("state");
+    assert_eq!(
+        (state.sealed_secret.as_str(), state.enabled, state.last_step),
+        ("sealed-2", true, 100)
+    );
+    assert!(fixture.store.two_step_enabled(&me).expect("read"));
+    assert!(matches!(
+        fixture.store.offer_two_step(account, "x", NOW),
+        Err(StoreError::RequestConflict)
+    ));
+
+    assert!(
+        !fixture
+            .store
+            .use_two_step_step(account, 100)
+            .expect("replay"),
+        "a step works once"
+    );
+    assert!(fixture.store.use_two_step_step(account, 101).expect("next"));
+    assert!(
+        fixture
+            .store
+            .use_recovery_code(account, "code-one")
+            .expect("code")
+    );
+    assert!(
+        !fixture
+            .store
+            .use_recovery_code(account, "code-one")
+            .expect("again"),
+        "a code works once"
+    );
+    assert_eq!(fixture.store.recovery_codes_left(account).expect("left"), 1);
+
+    let id = fixture
+        .store
+        .create_app_password(account, ("Phone", "app-secret"), NOW)
+        .expect("create");
+    assert_eq!(
+        fixture
+            .store
+            .app_password_account(&me, "app-secret", NOW + 5)
+            .expect("check"),
+        Some(account)
+    );
+    assert_eq!(
+        fixture
+            .store
+            .app_password_account(&me, "wrong", NOW)
+            .expect("check"),
+        None
+    );
+    let listed = fixture.store.app_passwords(account).expect("list");
+    assert_eq!(
+        (
+            listed.len(),
+            listed.first().and_then(|entry| entry.last_used)
+        ),
+        (1, Some(NOW + 5))
+    );
+
+    assert!(fixture.store.disable_two_step(account).expect("off"));
+    assert!(
+        !fixture
+            .store
+            .disable_two_step(account)
+            .expect("already off")
+    );
+    assert!(!fixture.store.two_step_enabled(&me).expect("read"));
+    assert_eq!(fixture.store.recovery_codes_left(account).expect("left"), 0);
+    fixture
+        .store
+        .delete_app_password(account, id)
+        .expect("delete");
+    assert!(matches!(
+        fixture.store.delete_app_password(account, id),
+        Err(StoreError::NotFound)
+    ));
+}

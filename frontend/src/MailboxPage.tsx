@@ -2,7 +2,7 @@ import { Forwarding } from './Forwarding';
 import { useCallback, useEffect, useState } from 'react';
 import { LoadingState } from './PageState';
 import { Alert, Button, Tabs } from './kit';
-import { api, cached, type Authorize, type Mailbox, type Notify } from './api';
+import { ApiError, api, cached, type Authorize, type Mailbox, type Notify } from './api';
 import { MailboxDetails } from './MailboxDetails';
 import { ClientConfig, PasswordDialog } from './MailboxDialogs';
 import { SenderVerification } from './SenderVerification';
@@ -11,6 +11,7 @@ import { SendingHistory } from './SendingHistory';
 import { formatDate } from './format';
 import { mailboxPath, navigate } from './navigation';
 import { InfoList, PageHeader, Section, StatusDot } from './ui';
+import { Dialog } from './overlays';
 
 const NOT_SET = <span className="muted">Not set</span>;
 const TABS = [{ value: 'details', label: 'Details' }, { value: 'configuration', label: 'Configuration' }, { value: 'connections', label: 'Connection details' }];
@@ -52,13 +53,43 @@ export function MailboxPage({ encodedEmail, tab, authorize, notify }: {
       {tab === 'configuration' && <div className="stack" style={{ ['--gap' as string]: '24px' }}>
         <MailboxDetails key={mailbox.updated ?? mailbox.display_name + mailbox.notes} mailbox={mailbox} {...common} embedded/>
         <Section title="Password" action={<Button onClick={() => setDialog('password')}>Change password</Button>}/>
+        <Section title="Two-Step Sign-In" action={<div className="row">
+          <StatusDot tone={mailbox.two_step ? 'success' : 'neutral'} label={mailbox.two_step ? 'On' : 'Off'}/>
+          {mailbox.two_step && <Button kind="danger" onClick={() => setDialog('two-step')}>Reset Two-Step</Button>}
+        </div>}/>
         <section className="panel"><Forwarding mailbox={mailbox.email} authorize={authorize} notify={notify}/></section>
         <Section title="Delete mailbox" danger action={<Button kind="danger" onClick={() => setDialog('delete')}>Delete mailbox</Button>}/>
       </div>}
       {tab === 'connections' && <ClientConfig mailbox={mailbox} {...common} embedded/>}
       {dialog === 'password' && <PasswordDialog mailbox={mailbox} mode="reset" {...common}/>}
+      {dialog === 'two-step' && <TwoStepReset email={mailbox.email} {...common}/>}
       {dialog === 'delete' && <RecoveryAction email={mailbox.email} {...common} onChanged={() => navigate('/mailboxes')}/>}
       {dialog === 'verify' && <SenderVerification emails={[mailbox.email]} mailboxes={[mailbox]} {...common} onChanged={load}/>}
     </>}
   </div>;
+}
+
+/** The owner turns a mailbox's two-step sign-in off, for a user who lost the authenticator
+ * (D-261): the user signs in with the password alone and can turn it on again. */
+function TwoStepReset({ email, onClose, onChanged, notify, authorize }: { email: string; onClose: () => void; onChanged: () => void; notify: Notify; authorize: Authorize }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function reset() {
+    setBusy(true); setError('');
+    try { await api(`/accounts/${encodeURIComponent(email)}/two-step/reset`, {}); notify('Two-step sign-in reset.'); onChanged(); onClose(); }
+    catch (failure) {
+      // A confirmation request is answered by `authorize`, which runs this again.
+      if (!(failure instanceof ApiError && failure.code === 'password_confirmation_required')) setError((failure as Error).message);
+      throw failure;
+    }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="Reset Two-Step Sign-In" onClose={busy ? undefined : onClose} size="narrow"
+    actions={<><Button onClick={onClose} disabled={busy}>Cancel</Button>
+      <Button kind="danger" disabled={busy} onClick={() => authorize(reset)}>Reset Two-Step</Button></>}>
+    <div className="stack">
+      {error && <Alert tone="error">{error}</Alert>}
+      <InfoList items={[{ label: 'Mailbox', value: <span className="keep-case">{email}</span> }, { label: 'After', value: 'Password only; mail apps use the mailbox password' }]}/>
+    </div>
+  </Dialog>;
 }

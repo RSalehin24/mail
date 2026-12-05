@@ -33,6 +33,7 @@ pub(crate) fn routes(dashboard: &Dashboard) -> Router<Dashboard> {
         .route("/api/accounts/{email}/password", post(reset_password))
         .route("/api/accounts/{email}/metadata", patch(set_details))
         .route("/api/accounts/{email}/config", get(client_settings))
+        .route("/api/accounts/{email}/two-step/reset", post(reset_two_step))
         .route_layer(from_fn_with_state(dashboard.clone(), require_session))
 }
 
@@ -131,7 +132,9 @@ async fn details(
             .history(&address, (1, 20))
             .map(|page| page.items)
             .unwrap_or_default();
+        let two_step = mailboxes.two_step(&address)?;
         if let Some(fields) = body.as_object_mut() {
+            fields.insert("two_step".into(), json!(two_step));
             fields.insert("current_relay_revision".into(), json!(revision));
             let history: Vec<Value> = history.iter().map(test_json).collect();
             fields.insert("sender_history".into(), json!(history));
@@ -235,6 +238,25 @@ async fn reset_password(
     let id = request_id.clone();
     blocking(move || mailboxes.reset_password((&id, &address), &password, now())).await?;
     Ok(outcome_json(&request_id, PASSWORD_WARNING))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+/// The owner turns a mailbox's two-step sign-in off, for a user who lost the authenticator
+/// (D-261); confirmed with the master password, as a password reset is.
+async fn reset_two_step(
+    State(dashboard): State<Dashboard>,
+    headers: HeaderMap,
+    EmailPath(email): EmailPath,
+    _: Body<Empty>,
+) -> Reply {
+    authorized(&dashboard, &headers, (Need::Confirmed, true)).await?;
+    let address = mailbox_address(&email).map_err(refusal)?;
+    let mailboxes = dashboard.mailboxes.clone();
+    let was_on = blocking(move || mailboxes.reset_two_step(&address)).await?;
+    Ok(axum::Json(json!({ "two_step": false, "was_on": was_on })).into_response())
 }
 
 #[derive(Deserialize)]

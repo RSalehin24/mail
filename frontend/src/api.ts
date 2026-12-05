@@ -148,6 +148,8 @@ export interface Enrollment { secret: string; uri: string; qr: string }
 export interface Mailbox {
   created?: number; updated?: number; email: string; display_name: string; notes: string; status: string;
   credentials_present: boolean; storage_present: boolean; outbound_readiness: string;
+  /** Whether the mailbox's user signs in to the webmail with two steps (mailbox details only). */
+  two_step?: boolean;
   current_relay_revision?: number;
   sender_history?: { id: string; revision: number; connection_ok: number; accepted: number; confirmed: number; created: number }[];
   sender_tests?: { id: string; accepted: number; confirmed: number; created: number }[];

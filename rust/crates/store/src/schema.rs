@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     WEBMAIL_UPLOADS_SCHEMA,
     SIGNATURE_SCHEMA,
     LABEL_SENDERS_SCHEMA,
+    TWO_STEP_SCHEMA,
 ];
 
 const MAIL_SCHEMA: &str = "
@@ -415,6 +416,32 @@ CREATE TABLE label_senders (
 );
 ";
 
+/// Mailbox users' two-step sign-in (R9 10.5, D-261): a sealed TOTP secret (offered, then
+/// enabled), hashed one-time recovery codes, and hashed app passwords for mail apps, which
+/// replace the normal password there while two-step sign-in is on.
+const TWO_STEP_SCHEMA: &str = "
+CREATE TABLE account_two_step (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    sealed_secret TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    last_step INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL
+);
+CREATE TABLE account_recovery_codes (
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    PRIMARY KEY (account_id, code_hash)
+);
+CREATE TABLE app_passwords (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL UNIQUE,
+    created INTEGER NOT NULL,
+    last_used INTEGER
+);
+";
+
 /// Applies every migration the database does not have yet, each in its own transaction.
 ///
 /// The version is read inside the write transaction, so two openers cannot both apply one.
@@ -460,7 +487,7 @@ mod tests {
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .expect("query")
         };
-        assert_eq!(read("PRAGMA user_version"), 18);
+        assert_eq!(read("PRAGMA user_version"), 19);
         assert_eq!(read("SELECT value FROM meta WHERE key = 'uidvalidity'"), 7);
         assert_eq!(
             read("SELECT count(*) FROM admin_auth WHERE initialized = 0"),

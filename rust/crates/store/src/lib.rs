@@ -31,6 +31,7 @@ mod sign_in;
 mod site;
 mod snapshot;
 mod store;
+mod two_step;
 mod webmail;
 mod webmail_uploads;
 
@@ -57,6 +58,7 @@ pub use sign_in::{
 pub use site::{BackupSettings, SiteSettings};
 pub use snapshot::{DATABASE_FILE, referenced_files, snapshot_database};
 pub use store::{RepairReport, Store};
+pub use two_step::{AppPassword, TwoStep, secret_hash};
 pub use webmail::{FolderCounts, IndexEntry, Listed, Page, SearchText, WebmailSession};
 pub use webmail_uploads::Upload;
 

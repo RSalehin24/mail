@@ -544,6 +544,15 @@ async fn main() {
     };
     seed(&parts);
     webmail_seed::seed(&parts.store, now());
+    // The webmail names this server as the site does (mail apps connect to it; Message-IDs).
+    parts.dashboard.webmail = Some(support::webmail(
+        (data.path(), MAIL_HOST),
+        (&parts.store, &parts.keys),
+        (
+            Arc::new(mailadmin_auth::PasswordHasher::new()),
+            parts.stop.subscribe(),
+        ),
+    ));
     // Every domain checked at start, as `serve` does shortly after starting.
     parts.dashboard.domains.check_all(now()).await;
     if preview {
